@@ -310,12 +310,23 @@
       }>("uptime_alert", (ev) => {
         if (!ev) return;
         const isUp = ev.status === "up";
+        playAppSound(isUp ? "torrent_done" : "remote_disconnect");
         notifyToast(
           isUp ? `UP: ${ev.name}` : `DOWN: ${ev.name}`,
           isUp ? `${ev.target} (${ev.latency_ms}ms)` : `${ev.target} — ${ev.error_msg || "Unreachable"}`,
           isUp ? "emerald" : "rose",
-          6000
+          8000
         );
+        import("@tauri-apps/plugin-notification").then(async ({ isPermissionGranted, sendNotification }) => {
+          try {
+            if (await isPermissionGranted()) {
+              sendNotification({
+                title: isUp ? `Monitor UP: ${ev.name}` : `Monitor DOWN: ${ev.name}`,
+                body: isUp ? `${ev.target} (${ev.latency_ms}ms)` : `${ev.target} — ${ev.error_msg || "Unreachable"}`,
+              });
+            }
+          } catch (_) {}
+        }).catch(() => {});
       });
 
       await raydropApi.listenEvent<{

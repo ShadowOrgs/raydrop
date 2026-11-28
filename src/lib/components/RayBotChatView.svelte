@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import { marked } from "marked";
   import { raydropApi, type AiMcpConfig } from "../utils/tauri-ipc";
@@ -214,8 +215,18 @@
       applyAiConfig((e as CustomEvent<AiMcpConfig>).detail);
     };
     window.addEventListener("raybot-config-updated", onCfgUpdated);
+    let unlistenChatUpdated: UnlistenFn | null = null;
+    listen<string>("raybot_chat_updated", (ev) => {
+      loadSessions(false);
+      if (ev.payload && ev.payload === activeSessionId) {
+        selectSession(activeSessionId);
+      }
+    }).then((fn) => {
+      unlistenChatUpdated = fn;
+    });
     return () => {
       window.removeEventListener("raybot-config-updated", onCfgUpdated);
+      if (unlistenChatUpdated) unlistenChatUpdated();
       if (recordTimer) clearInterval(recordTimer);
     };
   });

@@ -250,9 +250,20 @@
         } catch (_) {}
       }, 40);
     }
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        if (node.clientWidth > 0 && node.clientHeight > 0) {
+          try {
+            entry?.fit.fit();
+          } catch (_) {}
+        }
+      });
+      ro.observe(node);
+    }
     return {
       destroy() {
-        // Disposed explicitly in closeTermTab / onDestroy
+        ro?.disconnect();
       },
     };
   }
@@ -972,9 +983,10 @@
           <div class="flex-1 min-h-0 relative overflow-hidden">
             {#each termTabs as tab (tab.sessionId)}
               <div
-                use:attachXterm={tab.sessionId}
-                class="absolute inset-0 p-2 overflow-hidden {activeTermId === tab.sessionId ? 'block' : 'hidden'}"
-              ></div>
+                class="absolute inset-0 p-2 pb-3 overflow-hidden {activeTermId === tab.sessionId ? 'block' : 'hidden'}"
+              >
+                <div use:attachXterm={tab.sessionId} class="w-full h-full overflow-hidden"></div>
+              </div>
             {/each}
           </div>
         </div>
@@ -1404,7 +1416,9 @@
                   <span class="text-sm font-bold text-white truncate">{mon.name}</span>
                 </div>
                 <div class="text-xs font-mono text-slate-400 truncate mt-0.5">
-                  {mon.target} • {mon.last_latency_ms}ms • every {mon.interval_minutes}m
+                  {mon.monitor_type === "database"
+                    ? `DB: ${dbConns.find((c) => c.id === mon.target)?.name || mon.target}`
+                    : mon.target} • {mon.last_latency_ms}ms • every {mon.interval_minutes}m
                 </div>
               </div>
               <div class="flex items-center gap-1 shrink-0">
@@ -1529,37 +1543,64 @@
 
 {#if showDbModal}
   <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-    <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-md space-y-2.5 text-xs">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-md max-h-[90vh] overflow-y-auto space-y-2.5 text-xs">
       <h3 class="text-sm font-bold text-white">Database Connection</h3>
-      <input type="text" bind:value={dbForm.name} placeholder="Connection Name" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+      <div class="space-y-1">
+        <label for="db-name" class="text-[11px] text-slate-400 font-semibold">Connection Name</label>
+        <input id="db-name" type="text" bind:value={dbForm.name} placeholder="e.g. Production MySQL" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+      </div>
       <div class="grid grid-cols-2 gap-2">
-        <select bind:value={dbForm.db_type} class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
-          <option value="mysql">MySQL / MariaDB</option>
-          <option value="postgres">PostgreSQL</option>
-          <option value="sqlite">SQLite</option>
-        </select>
-        <select bind:value={dbForm.admin_tool} class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
-          <option value="adminer">Adminer</option>
-          <option value="phpmyadmin">phpMyAdmin</option>
-          <option value="pgweb">pgweb</option>
-        </select>
+        <div class="space-y-1">
+          <label for="db-type" class="text-[11px] text-slate-400 font-semibold">Database Engine</label>
+          <select id="db-type" bind:value={dbForm.db_type} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+            <option value="mysql">MySQL / MariaDB</option>
+            <option value="postgres">PostgreSQL</option>
+            <option value="sqlite">SQLite</option>
+          </select>
+        </div>
+        <div class="space-y-1">
+          <label for="db-admin-tool" class="text-[11px] text-slate-400 font-semibold">Web DB Admin</label>
+          <select id="db-admin-tool" bind:value={dbForm.admin_tool} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+            <option value="adminer">Adminer</option>
+            <option value="phpmyadmin">phpMyAdmin</option>
+            <option value="pgweb">pgweb</option>
+          </select>
+        </div>
       </div>
       <div class="grid grid-cols-3 gap-2">
-        <input type="text" bind:value={dbForm.host} placeholder="Host" class="col-span-2 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-        <input type="number" bind:value={dbForm.port} placeholder="3306" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        <div class="col-span-2 space-y-1">
+          <label for="db-host" class="text-[11px] text-slate-400 font-semibold">Host / IP</label>
+          <input id="db-host" type="text" bind:value={dbForm.host} placeholder="127.0.0.1" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        </div>
+        <div class="space-y-1">
+          <label for="db-port" class="text-[11px] text-slate-400 font-semibold">Port</label>
+          <input id="db-port" type="number" bind:value={dbForm.port} placeholder="3306" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        </div>
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input type="text" bind:value={dbForm.username} placeholder="Username" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-        <input type="password" bind:value={dbForm.password} placeholder="Password" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        <div class="space-y-1">
+          <label for="db-user" class="text-[11px] text-slate-400 font-semibold">Username</label>
+          <input id="db-user" type="text" bind:value={dbForm.username} placeholder="root" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        </div>
+        <div class="space-y-1">
+          <label for="db-pass" class="text-[11px] text-slate-400 font-semibold">Password</label>
+          <input id="db-pass" type="password" bind:value={dbForm.password} placeholder="Password" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        </div>
       </div>
-      <input type="text" bind:value={dbForm.database_name} placeholder="Database name (or SQLite file path)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-      <select bind:value={dbForm.ssh_server_id} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
-        <option value="">Direct Connection (No SSH Tunnel)</option>
-        {#each sshServers as s}<option value={s.id}>SSH Tunnel: {s.name} ({s.host})</option>{/each}
-      </select>
+      <div class="space-y-1">
+        <label for="db-dbname" class="text-[11px] text-slate-400 font-semibold">Database Name / SQLite Path</label>
+        <input id="db-dbname" type="text" bind:value={dbForm.database_name} placeholder="e.g. app_prod" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+      </div>
+      <div class="space-y-1">
+        <label for="db-ssh" class="text-[11px] text-slate-400 font-semibold">SSH Tunnel (Opsional)</label>
+        <select id="db-ssh" bind:value={dbForm.ssh_server_id} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+          <option value="">Direct Connection (No SSH Tunnel)</option>
+          {#each sshServers as s}<option value={s.id}>SSH Tunnel: {s.name} ({s.host})</option>{/each}
+        </select>
+      </div>
       <div class="flex justify-end gap-2 pt-1">
-        <button type="button" on:click={() => (showDbModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300">Cancel</button>
-        <button type="button" on:click={saveDbConn} class="px-3 py-1.5 rounded-xl bg-cyan-500 text-slate-950 font-bold">Save</button>
+        <button type="button" on:click={() => (showDbModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer active:scale-95">Cancel</button>
+        <button type="button" on:click={saveDbConn} class="px-3 py-1.5 rounded-xl bg-cyan-500 text-slate-950 font-bold cursor-pointer active:scale-95">Save</button>
       </div>
     </div>
   </div>
@@ -1621,28 +1662,98 @@
 
 {#if showMonitorModal}
   <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-    <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-md space-y-2.5 text-xs">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-md max-h-[90vh] overflow-y-auto space-y-2.5 text-xs">
       <h3 class="text-sm font-bold text-white">Add Uptime Monitor</h3>
-      <input type="text" bind:value={monitorForm.name} placeholder="Service Name" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-      <div class="grid grid-cols-2 gap-2">
-        <select bind:value={monitorForm.group_id} class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
-          <option value="">No Group</option>
-          {#each uptimeGroups as g}<option value={g.id}>{g.name}</option>{/each}
-        </select>
-        <select bind:value={monitorForm.monitor_type} class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
-          <option value="http">HTTP / HTTPS</option>
-          <option value="tcp">TCP Port</option>
-        </select>
+      <div class="space-y-1">
+        <label for="mon-name" class="text-[11px] text-slate-400 font-semibold">Service / Monitor Name</label>
+        <input id="mon-name" type="text" bind:value={monitorForm.name} placeholder="e.g. API Server or Production DB" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
       </div>
-      <input type="text" bind:value={monitorForm.target} placeholder="https://example.com or 1.2.3.4:5432" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-      <div class="grid grid-cols-3 gap-2">
-        <input type="number" bind:value={monitorForm.interval_minutes} placeholder="Interval (min)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-        <input type="number" bind:value={monitorForm.timeout_secs} placeholder="Timeout (s)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-        <input type="number" bind:value={monitorForm.expected_status} placeholder="200" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+      <div class="grid grid-cols-2 gap-2">
+        <div class="space-y-1">
+          <label for="mon-group" class="text-[11px] text-slate-400 font-semibold">Monitor Group</label>
+          <select id="mon-group" bind:value={monitorForm.group_id} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+            <option value="">No Group</option>
+            {#each uptimeGroups as g}<option value={g.id}>{g.name}</option>{/each}
+          </select>
+        </div>
+        <div class="space-y-1">
+          <label for="mon-type" class="text-[11px] text-slate-400 font-semibold">Monitor Type</label>
+          <select
+            id="mon-type"
+            bind:value={monitorForm.monitor_type}
+            on:change={() => {
+              if (monitorForm.monitor_type === "database") {
+                const firstDb = dbConns[0];
+                monitorForm.target = firstDb ? firstDb.id : "";
+                if (!monitorForm.name && firstDb) monitorForm.name = `${firstDb.name} Health`;
+              } else if (monitorForm.monitor_type === "tcp") {
+                if (monitorForm.target === "https://" || monitorForm.target.startsWith("dbc_")) monitorForm.target = "";
+              } else {
+                if (!monitorForm.target || monitorForm.target.startsWith("dbc_")) monitorForm.target = "https://";
+              }
+            }}
+            class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
+          >
+            <option value="http">HTTP / HTTPS</option>
+            <option value="tcp">TCP Port</option>
+            <option value="database">Database (Saved Config)</option>
+          </select>
+        </div>
+      </div>
+
+      {#if monitorForm.monitor_type === "database"}
+        <div class="space-y-1">
+          <label for="mon-db-target" class="text-[11px] text-slate-400 font-semibold">Saved Database Config</label>
+          <select
+            id="mon-db-target"
+            bind:value={monitorForm.target}
+            on:change={() => {
+              const sel = dbConns.find((c) => c.id === monitorForm.target);
+              if (sel && !monitorForm.name.trim()) monitorForm.name = `${sel.name} Health`;
+            }}
+            class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
+          >
+            {#if dbConns.length === 0}
+              <option value="">Belum ada config database tersimpan</option>
+            {:else}
+              {#each dbConns as db}<option value={db.id}>{db.name} ({db.db_type} • {db.host}:{db.port})</option>{/each}
+            {/if}
+          </select>
+        </div>
+      {:else}
+        <div class="space-y-1">
+          <label for="mon-target" class="text-[11px] text-slate-400 font-semibold">
+            {monitorForm.monitor_type === "tcp" ? "Host & Port (host:port)" : "Endpoint URL"}
+          </label>
+          <input
+            id="mon-target"
+            type="text"
+            bind:value={monitorForm.target}
+            placeholder={monitorForm.monitor_type === "tcp" ? "127.0.0.1:3306" : "https://example.com"}
+            class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+          />
+        </div>
+      {/if}
+
+      <div class="grid {monitorForm.monitor_type === 'http' ? 'grid-cols-3' : 'grid-cols-2'} gap-2">
+        <div class="space-y-1">
+          <label for="mon-interval" class="text-[11px] text-slate-400 font-semibold">Check Interval (min)</label>
+          <input id="mon-interval" type="number" bind:value={monitorForm.interval_minutes} placeholder="5" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        </div>
+        <div class="space-y-1">
+          <label for="mon-timeout" class="text-[11px] text-slate-400 font-semibold">Timeout (sec)</label>
+          <input id="mon-timeout" type="number" bind:value={monitorForm.timeout_secs} placeholder="10" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        </div>
+        {#if monitorForm.monitor_type === "http"}
+          <div class="space-y-1">
+            <label for="mon-status" class="text-[11px] text-slate-400 font-semibold">Expected HTTP Status</label>
+            <input id="mon-status" type="number" bind:value={monitorForm.expected_status} placeholder="200" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+          </div>
+        {/if}
       </div>
       <div class="flex justify-end gap-2 pt-1">
-        <button type="button" on:click={() => (showMonitorModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300">Cancel</button>
-        <button type="button" on:click={saveMonitor} class="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-bold">Save</button>
+        <button type="button" on:click={() => (showMonitorModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer active:scale-95">Cancel</button>
+        <button type="button" on:click={saveMonitor} class="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-bold cursor-pointer active:scale-95">Save</button>
       </div>
     </div>
   </div>

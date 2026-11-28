@@ -843,6 +843,44 @@ fn insert_raybot_message(db: &Database, msg: &RaybotMessage) -> Result<(), Strin
     Ok(())
 }
 
+pub fn push_raybot_alert_message(app: &AppHandle, db: &Database, text: &str) {
+    let now = now_unix_secs();
+    let session_id = {
+        let Ok(conn) = db.conn.lock() else {
+            return;
+        };
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT id FROM raybot_sessions ORDER BY updated_at DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(sid) = existing {
+            sid
+        } else {
+            let sid = "uptime_alerts".to_string();
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO raybot_sessions (id, title, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![sid, "Uptime & System Alerts", now as i64, now as i64],
+            );
+            sid
+        }
+    };
+    let msg = RaybotMessage {
+        id: format!("rbm_{}", uuid::Uuid::new_v4().simple()),
+        session_id: session_id.clone(),
+        role: "assistant".to_string(),
+        content: text.to_string(),
+        attachments: vec![],
+        created_at: now,
+    };
+    if insert_raybot_message(db, &msg).is_ok() {
+        let _ = tauri::Emitter::emit(app, "raybot_chat_updated", session_id);
+    }
+}
+
 fn build_attachment_context(attachments: &[RaybotAttachment]) -> (String, Vec<String>) {
     let mut notes = Vec::new();
     let mut image_urls = Vec::new();

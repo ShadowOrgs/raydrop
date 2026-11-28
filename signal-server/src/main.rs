@@ -547,7 +547,7 @@ async fn uptime_publish_handler(
         .unwrap_or("all")
         .trim()
         .to_string();
-    if share_id.is_empty() || share_id.len() > 80 {
+    if share_id.is_empty() || share_id.len() > 160 {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid share_id" }))).into_response();
     }
     state.uptime_pages.insert(share_id.clone(), payload);

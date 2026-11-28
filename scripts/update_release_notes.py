@@ -95,15 +95,15 @@ def update_release(tag="v1.2.15", title=None, body=None, wait_for_assets=False):
 if __name__ == "__main__":
     wait_flag = "--wait" in sys.argv
     clean_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    tag = clean_args[0] if clean_args else "v1.2.102"
+    tag = clean_args[0] if clean_args else "v1.2.103"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: RayBot Stdin Fix, DB Isolation & Cron Presets, Device Versions & MCP Fix"
+    title = f"Raydrop {tag}: Database Uptime Monitor, RayBot Alerts, Per-Device Status URLs & SSH/LLM Fixes"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: RayBot Stdin Fix, DB Isolation & Cron Presets, Device Versions & MCP Fix</h2>
+<h2 align="center">Raydrop {tag}: Database Uptime Monitor, RayBot Alerts, Per-Device Status URLs & SSH/LLM Fixes</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, BitTorrent Swarm Engine & High-Speed Multi-Threaded Download Accelerator.</strong><br/>
@@ -126,17 +126,14 @@ if __name__ == "__main__":
 
 ### 🚀 What's New & Highlights in {tag}
 
-#### 🤖 RayBot & MCP Windows Fixes
-- **Long-Prompt `stdin` Piping (Fixes `os error 206`):** Prompts > 4,000 chars for `agy`, `claude`, `codex`, `gemini`, and custom CLIs are now piped via `stdin` instead of CLI arguments, eliminating Windows command-line length errors in RayBot Chat UI.
-- **MCP Library `npx` / `uvx` Windows Fix:** Automatic `.exe`/`.cmd`/`.bat` resolution and augmented `PATH` discovery across Node.js, npm, Volta, pnpm, Bun, `uv`/`uvx`, Python `Scripts`, WinGet, Scoop, and Chocolatey.
+#### 📊 Database Uptime Monitor, RayBot Auto-Alerts & Isolated Public Status
+- **Database Health Uptime Monitor:** Added **`Database (Saved Config)`** monitor type to Uptime Monitor (supporting MySQL, PostgreSQL, SQLite, and SSH-tunneled DBs) with labeled inputs across DevOps modals.
+- **RayBot Auto-Chat & App/OS Notifications:** Uptime **DOWN** and **UP** transitions now automatically post an alert message into **RayBot Chat UI** (`raybot_chat_updated`) and Telegram Bot, play an alert sound, show an in-app toast, and trigger an OS desktop notification.
+- **Per-Device Isolated Public Status URLs:** Public status links now include the host `device_id` (`/status/<device_id>-all` and `/status/<device_id>-<group_id>`) so multiple devices never collide.
 
-#### 🛠️ DB Admin Isolation, Cronjob Presets & Device Versions
-- **Isolated Multi-DB Admin & Readiness Probe:** phpMyAdmin and Adminer now use per-process env credentials (`RAYDROP_DB_*`) and unique PHP `session.name` per connection (preventing cross-port DB/cookie collisions) and wait for HTTP readiness before auto-opening the browser (no more 404).
-- **Cronjob Backup Presets & Strict Safe Restore:** Added standard Cronjob presets (`Every minute`, `Every 15 minutes`, `Every hour`, `Every day at midnight`, `Every Sunday`, `Every month on 1st`, `Every weekday`, `Custom`) with local-time matching, and strictly aborted Safe Restore whenever tables exist.
-- **Device Version Badges & Full-Close Self-Update:** LAN & Cloud devices now display their Raydrop version (`vX.Y.Z`), and in-app MSI upgrades terminate child DB/SSH processes and fully exit Raydrop before installing.
-
-#### 🔧 Remote SSH, Uptime, Game Mode & Copy History
-- **Remote SSH & Uptime Upgrades:** Added SSH Test Connection, loaders/toasts, `Ctrl+Shift+C`/`V`, persistent terminal tabs (no disappearing console on active tab click), 24h per-check Uptime bars, and Raydrop Server public group status URL (`/status/<group_id>`).
-- **Smooth Game Mode & Copy History Fix:** Game Mode uses the smooth Desktop-style cursor (no WebView2 pointer-lock freeze), and Copy History `Save & Copy` preserves the original image without creating duplicates.
+#### 🔧 SSH Terminal, RayBot `stdin` & DB Isolation Fixes
+- **SSH Terminal Bottom-Line Fix:** Separated outer padding from the `xterm.js` mount element and added `ResizeObserver` so the bottom prompt line is never clipped.
+- **RayBot & MCP Windows Fixes:** Piped long CLI prompts (> 4,000 chars) via `stdin` to eliminate Windows `os error 206` in `agy`/`claude`/`codex`/`gemini`, and resolved Windows `.cmd`/`.exe` shims & `PATH` for `npx` / `uvx` in MCP Library.
+- **DB Admin Isolation, Cronjob Presets & Device Versions:** Isolated phpMyAdmin/Adminer per process (`RAYDROP_DB_*` + unique `session.name`) with HTTP readiness wait, added Cronjob backup presets & strict Safe Restore, added Raydrop version badges on LAN & Cloud devices, and ensured full-close on MSI self-updates.
 """
     update_release(tag=tag, title=title, body=body, wait_for_assets=wait_flag)

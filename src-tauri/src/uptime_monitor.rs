@@ -277,12 +277,25 @@ async fn send_telegram_uptime_alert(db: &Database, text: &str) {
 pub async fn run_single_uptime_check(
     app: &AppHandle,
     db: &Database,
+    db_manager: &crate::db_manager::DbManagerState,
     mon: &UptimeMonitor,
 ) -> UptimeCheckRecord {
     let start = std::time::Instant::now();
     let timeout = std::time::Duration::from_secs(mon.timeout_secs.clamp(2, 60) as u64);
 
-    let (status, status_code, error_msg) = if mon.monitor_type == "tcp" {
+    let (status, status_code, error_msg) = if mon.monitor_type == "database" {
+        match tokio::time::timeout(
+            timeout,
+            crate::db_manager::check_connection_health_internal(db, db_manager, mon.target.trim()),
+        )
+        .await
+        {
+            Ok(Ok(h)) if h.ok => ("up".to_string(), 0i64, String::new()),
+            Ok(Ok(h)) => ("down".to_string(), 0i64, h.message),
+            Ok(Err(e)) => ("down".to_string(), 0i64, e),
+            Err(_) => ("down".to_string(), 0i64, "Database health check timed out".to_string()),
+        }
+    } else if mon.monitor_type == "tcp" {
         match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(mon.target.trim())).await {
             Ok(Ok(_)) => ("up".to_string(), 0i64, String::new()),
             Ok(Err(e)) => ("down".to_string(), 0i64, e.to_string()),
@@ -355,6 +368,7 @@ pub async fn run_single_uptime_check(
                 mon.name, mon.target, latency_ms
             )
         };
+        crate::ai_agent::push_raybot_alert_message(app, db, &tg_msg);
         send_telegram_uptime_alert(db, &tg_msg).await;
     }
 
@@ -379,7 +393,7 @@ pub async fn uptime_check_now(
         .into_iter()
         .find(|m| m.id == monitor_id)
         .ok_or_else(|| "Monitor not found".to_string())?;
-    Ok(run_single_uptime_check(&app, &state.db, &mon).await)
+    Ok(run_single_uptime_check(&app, &state.db, &state.db_manager, &mon).await)
 }
 
 #[tauri::command]
@@ -392,9 +406,14 @@ pub async fn uptime_publish_status_page(
     if base.is_empty() {
         return Err("Raydrop server URL is empty".to_string());
     }
+    let device_id = state.identity.device_id.clone();
     let gid = group_id.unwrap_or_default().trim().to_string();
     let (group_name, group_color, share_id) = if gid.is_empty() {
-        ("All Monitors".to_string(), "#10b981".to_string(), "all".to_string())
+        (
+            "All Monitors".to_string(),
+            "#10b981".to_string(),
+            format!("{}-all", device_id),
+        )
     } else {
         let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
         let row: Option<(String, String)> = conn
@@ -405,7 +424,7 @@ pub async fn uptime_publish_status_page(
             )
             .ok();
         let (gn, gc) = row.unwrap_or_else(|| ("Monitor Group".to_string(), "#10b981".to_string()));
-        (gn, gc, gid.clone())
+        (gn, gc, format!("{}-{}", device_id, gid))
     };
 
     let all_monitors = load_monitors(&state.db)?;
@@ -443,6 +462,7 @@ pub async fn uptime_publish_status_page(
     };
 
     let payload = serde_json::json!({
+        "device_id": device_id,
         "share_id": share_id,
         "group_name": group_name,
         "group_color": group_color,
@@ -507,7 +527,7 @@ pub fn start_uptime_monitor_loop(app: AppHandle, state: Arc<AppState>) {
                 if now - mon.last_checked_at < mon.interval_minutes * 60 {
                     continue;
                 }
-                run_single_uptime_check(&app, &state.db, &mon).await;
+                run_single_uptime_check(&app, &state.db, &state.db_manager, &mon).await;
             }
         }
     });

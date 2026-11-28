@@ -1198,9 +1198,17 @@ pub async fn dbm_check_health(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
 ) -> Result<DbHealthStatus, String> {
-    let conn = get_connection_by_id(&state.db, &connection_id)?;
-    let tools = detect_tools_status(&state.db_manager);
-    let (eff_host, eff_port, tunnel_handle) = maybe_open_ssh_tunnel(&state.db, &conn).await?;
+    check_connection_health_internal(&state.db, &state.db_manager, &connection_id).await
+}
+
+pub async fn check_connection_health_internal(
+    db: &Database,
+    db_manager: &DbManagerState,
+    connection_id: &str,
+) -> Result<DbHealthStatus, String> {
+    let conn = get_connection_by_id(db, connection_id)?;
+    let tools = detect_tools_status(db_manager);
+    let (eff_host, eff_port, tunnel_handle) = maybe_open_ssh_tunnel(db, &conn).await?;
     let start = std::time::Instant::now();
 
     let mut version = String::new();
@@ -1312,7 +1320,7 @@ pub async fn dbm_check_health(
     let latency_ms = start.elapsed().as_millis() as u64;
     match res {
         Ok(()) => Ok(DbHealthStatus {
-            connection_id,
+            connection_id: connection_id.to_string(),
             ok: true,
             latency_ms,
             version,
@@ -1324,7 +1332,7 @@ pub async fn dbm_check_health(
             checked_at: now_unix_secs(),
         }),
         Err(e) => Ok(DbHealthStatus {
-            connection_id,
+            connection_id: connection_id.to_string(),
             ok: false,
             latency_ms,
             version,
