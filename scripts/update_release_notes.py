@@ -95,15 +95,15 @@ def update_release(tag="v1.2.15", title=None, body=None, wait_for_assets=False):
 if __name__ == "__main__":
     wait_flag = "--wait" in sys.argv
     clean_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    tag = clean_args[0] if clean_args else "v1.2.101"
+    tag = clean_args[0] if clean_args else "v1.2.102"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: MCP npx/uvx Windows Fix, DevOps UX Polish & Smooth Game Mode"
+    title = f"Raydrop {tag}: RayBot Stdin Fix, DB Isolation & Cron Presets, Device Versions & MCP Fix"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: MCP npx/uvx Windows Fix, DevOps UX Polish & Smooth Game Mode</h2>
+<h2 align="center">Raydrop {tag}: RayBot Stdin Fix, DB Isolation & Cron Presets, Device Versions & MCP Fix</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, BitTorrent Swarm Engine & High-Speed Multi-Threaded Download Accelerator.</strong><br/>
@@ -126,19 +126,17 @@ if __name__ == "__main__":
 
 ### 🚀 What's New & Highlights in {tag}
 
-#### 🔌 MCP Library Windows `npx` / `uvx` Spawn Fix
-- **Automatic Windows `.cmd` & Tool PATH Discovery:** Fixed `Failed to spawn 'npx': program not found` on Windows by resolving `.exe`/`.cmd`/`.bat` shims (`npx`, `npm`, `pnpm`, `yarn`, `uvx`, `uv`, `python`, `pipx`) via an augmented `PATH` covering Node.js, npm, Volta, pnpm, Bun, `uv`, Python `Scripts`, WinGet, Scoop, and Chocolatey.
+#### 🤖 RayBot & MCP Windows Fixes
+- **Long-Prompt `stdin` Piping (Fixes `os error 206`):** Prompts > 4,000 chars for `agy`, `claude`, `codex`, `gemini`, and custom CLIs are now piped via `stdin` instead of CLI arguments, eliminating Windows command-line length errors in RayBot Chat UI.
+- **MCP Library `npx` / `uvx` Windows Fix:** Automatic `.exe`/`.cmd`/`.bat` resolution and augmented `PATH` discovery across Node.js, npm, Volta, pnpm, Bun, `uv`/`uvx`, Python `Scripts`, WinGet, Scoop, and Chocolatey.
 
-#### 🛠️ Remote SSH, DB Auto-Login & Uptime Status Upgrades
-- **Remote SSH UX & Terminal Fixes:** Added loading spinners, touch feedback, and error toasts on SSH connect/health; added **Test Connection** in the server modal; fixed clicking an active SSH tab hiding the console; fixed terminal downward overflow; and added **`Ctrl+Shift+C`** / **`Ctrl+Shift+V`** copy/paste shortcuts.
-- **DB Admin Auto-Login & Per-DB Backup History:** Launching **phpMyAdmin** or **Adminer** now auto-logs in with your configured host, port, username, password, and database; added button loaders and per-database **Backup History** (manual + scheduled `.sql.gz`) with one-click Restore.
-- **Uptime 24h Per-Check Bars & Public Group Status Page:** Replaced single bars with 24-hour per-check green/red vertical bars and added **Share Public Status** powered by Raydrop Server (`/status/<group_id>`).
+#### 🛠️ DB Admin Isolation, Cronjob Presets & Device Versions
+- **Isolated Multi-DB Admin & Readiness Probe:** phpMyAdmin and Adminer now use per-process env credentials (`RAYDROP_DB_*`) and unique PHP `session.name` per connection (preventing cross-port DB/cookie collisions) and wait for HTTP readiness before auto-opening the browser (no more 404).
+- **Cronjob Backup Presets & Strict Safe Restore:** Added standard Cronjob presets (`Every minute`, `Every 15 minutes`, `Every hour`, `Every day at midnight`, `Every Sunday`, `Every month on 1st`, `Every weekday`, `Custom`) with local-time matching, and strictly aborted Safe Restore whenever tables exist.
+- **Device Version Badges & Full-Close Self-Update:** LAN & Cloud devices now display their Raydrop version (`vX.Y.Z`), and in-app MSI upgrades terminate child DB/SSH processes and fully exit Raydrop before installing.
 
-#### 🎮 Smooth Game Mode Cursor & Copy History Image Editor Fix
-- **Game Mode Smooth Cursor:** Switched Game Mode to use the same lightweight, freeze-free absolute cursor as Desktop Mode while keeping 60 FPS DXGI, 30 Mbps bitrate, Gamepad support, and Auto Fullscreen.
-- **Copy History Save & Copy Fix:** Saving an edited image now preserves the original image and saves + copies the edited image as a single new entry without creating duplicates.
-
-#### 📞 Previous Highlights (Discord-Style Calls, FloatingRail & DevOps Suite)
-- **Discord-Style 1-on-1 & Group Voice/Video Calls with Looping Ringtone, FloatingRail "Menu Lainnya" Popover, Global Host Remote Approval Popup, and Full DevOps Suite.**
+#### 🔧 Remote SSH, Uptime, Game Mode & Copy History
+- **Remote SSH & Uptime Upgrades:** Added SSH Test Connection, loaders/toasts, `Ctrl+Shift+C`/`V`, persistent terminal tabs (no disappearing console on active tab click), 24h per-check Uptime bars, and Raydrop Server public group status URL (`/status/<group_id>`).
+- **Smooth Game Mode & Copy History Fix:** Game Mode uses the smooth Desktop-style cursor (no WebView2 pointer-lock freeze), and Copy History `Save & Copy` preserves the original image without creating duplicates.
 """
     update_release(tag=tag, title=title, body=body, wait_for_assets=wait_flag)

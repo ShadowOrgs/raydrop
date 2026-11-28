@@ -240,6 +240,15 @@ fn resolve_windows_cli_path(program: &str) -> Option<String> {
 }
 
 fn build_hidden_command(program: &str, args: &[&str]) -> std::process::Command {
+    build_hidden_command_inner(program, args, false)
+}
+
+fn build_hidden_command_inner(program: &str, args: &[&str], pipe_stdin: bool) -> std::process::Command {
+    let stdin_cfg = if pipe_stdin {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    };
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -252,7 +261,7 @@ fn build_hidden_command(program: &str, args: &[&str]) -> std::process::Command {
             for a in args {
                 cmd.arg(a);
             }
-            cmd.stdin(std::process::Stdio::null());
+            cmd.stdin(stdin_cfg);
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd
         } else {
@@ -260,7 +269,7 @@ fn build_hidden_command(program: &str, args: &[&str]) -> std::process::Command {
             for a in args {
                 cmd.arg(a);
             }
-            cmd.stdin(std::process::Stdio::null());
+            cmd.stdin(stdin_cfg);
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd
         }
@@ -271,8 +280,28 @@ fn build_hidden_command(program: &str, args: &[&str]) -> std::process::Command {
         for a in args {
             cmd.arg(a);
         }
-        cmd.stdin(std::process::Stdio::null());
+        cmd.stdin(stdin_cfg);
         cmd
+    }
+}
+
+fn run_hidden_command_with_optional_stdin(
+    program: &str,
+    args: &[&str],
+    stdin_text: Option<&str>,
+) -> std::io::Result<std::process::Output> {
+    if let Some(text) = stdin_text {
+        use std::io::Write;
+        let mut cmd = build_hidden_command_inner(program, args, true);
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        child.wait_with_output()
+    } else {
+        build_hidden_command(program, args).output()
     }
 }
 
@@ -1512,11 +1541,17 @@ fn run_cli_prompt(
         prompt.to_string()
     };
 
+    // On Windows, CLI args > ~8KB (cmd.exe) or > 32KB (CreateProcessW) fail with OS error 206.
+    // Pipe long prompts via stdin instead of passing them as command-line arguments.
+    let use_stdin = effective_prompt.len() > 4000;
+
     let mut args: Vec<String> = Vec::new();
     match provider.id.as_str() {
         "agy" => {
             args.push("-p".to_string());
-            args.push(effective_prompt.clone());
+            if !use_stdin {
+                args.push(effective_prompt.clone());
+            }
             args.push("--disable-slash-commands".to_string());
             if mode == "yolo" {
                 args.push("--dangerously-skip-permissions".to_string());
@@ -1528,7 +1563,9 @@ fn run_cli_prompt(
         }
         "claude" => {
             args.push("-p".to_string());
-            args.push(effective_prompt.clone());
+            if !use_stdin {
+                args.push(effective_prompt.clone());
+            }
             args.push("--output-format".to_string());
             args.push("text".to_string());
             match mode {
@@ -1563,11 +1600,11 @@ fn run_cli_prompt(
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
-            args.push(effective_prompt.clone());
+            args.push(if use_stdin { "-".to_string() } else { effective_prompt.clone() });
         }
         "gemini" => {
             args.push("-p".to_string());
-            args.push(effective_prompt.clone());
+            args.push(if use_stdin { String::new() } else { effective_prompt.clone() });
             match mode {
                 "yolo" => args.push("--yolo".to_string()),
                 "auto" => {
@@ -1583,7 +1620,9 @@ fn run_cli_prompt(
         }
         _ => {
             args.push("-p".to_string());
-            args.push(effective_prompt.clone());
+            if !use_stdin {
+                args.push(effective_prompt.clone());
+            }
             if !model.is_empty() && model != "default" {
                 args.push("--model".to_string());
                 args.push(model.to_string());
@@ -1596,9 +1635,12 @@ fn run_cli_prompt(
     }
 
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let out = build_hidden_command(&provider.cli_command, &arg_refs)
-        .output()
-        .map_err(|e| format!("Failed to spawn '{}': {}", provider.cli_command, e))?;
+    let out = run_hidden_command_with_optional_stdin(
+        &provider.cli_command,
+        &arg_refs,
+        if use_stdin { Some(effective_prompt.as_str()) } else { None },
+    )
+    .map_err(|e| format!("Failed to spawn '{}': {}", provider.cli_command, e))?;
 
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
