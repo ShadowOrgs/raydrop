@@ -236,8 +236,19 @@ pub fn ssh_save_group(
 #[tauri::command]
 pub fn ssh_delete_group(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
-    conn.execute("UPDATE ssh_servers SET group_id = '' WHERE group_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ssh_servers WHERE group_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if count > 0 {
+        return Err(format!(
+            "Group masih memiliki {} server SSH. Hapus atau pindahkan server terlebih dahulu.",
+            count
+        ));
+    }
     conn.execute("DELETE FROM ssh_groups WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     Ok(())

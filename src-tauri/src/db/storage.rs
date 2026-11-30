@@ -339,6 +339,7 @@ fn open_and_migrate_db(db_path: &std::path::Path) -> Result<Connection, String> 
     let _ = conn.execute("ALTER TABLE contacts ADD COLUMN mesh_status TEXT DEFAULT 'none'", []);
     let _ = conn.execute("ALTER TABLE contacts ADD COLUMN app_version TEXT", []);
     let _ = conn.execute("ALTER TABLE db_backup_schedules ADD COLUMN cron_expr TEXT NOT NULL DEFAULT ''", []);
+    let _ = conn.execute("ALTER TABLE db_connections ADD COLUMN group_id TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE transfer_history ADD COLUMN source_paths TEXT", []);
     let _ = conn.execute("ALTER TABLE transfer_history ADD COLUMN error_reason TEXT", []);
     let _ = conn.execute("ALTER TABLE chat_messages ADD COLUMN sender_device_id TEXT", []);
@@ -568,8 +569,16 @@ fn open_and_migrate_db(db_path: &std::path::Path) -> Result<Connection, String> 
             created_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS db_groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#10b981',
+            created_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS db_connections (
             id TEXT PRIMARY KEY,
+            group_id TEXT NOT NULL DEFAULT '',
             name TEXT NOT NULL,
             db_type TEXT NOT NULL,
             host TEXT NOT NULL DEFAULT '127.0.0.1',
@@ -609,6 +618,14 @@ fn open_and_migrate_db(db_path: &std::path::Path) -> Result<Connection, String> 
             name TEXT NOT NULL,
             color TEXT NOT NULL DEFAULT '#10b981',
             created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS uptime_shares (
+            share_key TEXT PRIMARY KEY,
+            group_id TEXT NOT NULL DEFAULT '',
+            share_id TEXT NOT NULL,
+            server_base_url TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS uptime_monitors (

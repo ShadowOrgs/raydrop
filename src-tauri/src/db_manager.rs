@@ -14,8 +14,18 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DbGroup {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbConnection {
     pub id: String,
+    #[serde(default)]
+    pub group_id: String,
     pub name: String,
     pub db_type: String,
     pub host: String,
@@ -79,6 +89,7 @@ pub struct RunningDbAdmin {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbOverview {
+    pub groups: Vec<DbGroup>,
     pub connections: Vec<DbConnection>,
     pub schedules: Vec<DbBackupSchedule>,
     pub history: Vec<DbBackupRecord>,
@@ -267,34 +278,53 @@ fn hidden_cmd(bin: &str) -> Command {
 pub fn get_connection_by_id(db: &Database, id: &str) -> Result<DbConnection, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.query_row(
-        "SELECT id, name, db_type, host, port, username, password, database_name, ssh_server_id, admin_tool, backup_dir, created_at
+        "SELECT id, COALESCE(group_id, ''), name, db_type, host, port, username, password, database_name, ssh_server_id, admin_tool, backup_dir, created_at
          FROM db_connections WHERE id = ?1",
         params![id],
         |r| {
             Ok(DbConnection {
                 id: r.get(0)?,
-                name: r.get(1)?,
-                db_type: r.get(2)?,
-                host: r.get(3)?,
-                port: r.get::<_, i64>(4)? as u16,
-                username: r.get(5)?,
-                password: r.get(6)?,
-                database_name: r.get(7)?,
-                ssh_server_id: r.get(8)?,
-                admin_tool: r.get(9)?,
-                backup_dir: r.get(10)?,
-                created_at: r.get(11)?,
+                group_id: r.get(1)?,
+                name: r.get(2)?,
+                db_type: r.get(3)?,
+                host: r.get(4)?,
+                port: r.get::<_, i64>(5)? as u16,
+                username: r.get(6)?,
+                password: r.get(7)?,
+                database_name: r.get(8)?,
+                ssh_server_id: r.get(9)?,
+                admin_tool: r.get(10)?,
+                backup_dir: r.get(11)?,
+                created_at: r.get(12)?,
             })
         },
     )
     .map_err(|e| format!("Database connection '{}' not found: {}", id, e))
 }
 
+fn list_groups(db: &Database) -> Result<Vec<DbGroup>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT id, name, color, created_at FROM db_groups ORDER BY name ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(DbGroup {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                color: r.get(2)?,
+                created_at: r.get(3)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
 fn list_connections(db: &Database) -> Result<Vec<DbConnection>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, name, db_type, host, port, username, password, database_name, ssh_server_id, admin_tool, backup_dir, created_at
+            "SELECT id, COALESCE(group_id, ''), name, db_type, host, port, username, password, database_name, ssh_server_id, admin_tool, backup_dir, created_at
              FROM db_connections ORDER BY name ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -302,17 +332,18 @@ fn list_connections(db: &Database) -> Result<Vec<DbConnection>, String> {
         .query_map([], |r| {
             Ok(DbConnection {
                 id: r.get(0)?,
-                name: r.get(1)?,
-                db_type: r.get(2)?,
-                host: r.get(3)?,
-                port: r.get::<_, i64>(4)? as u16,
-                username: r.get(5)?,
-                password: r.get(6)?,
-                database_name: r.get(7)?,
-                ssh_server_id: r.get(8)?,
-                admin_tool: r.get(9)?,
-                backup_dir: r.get(10)?,
-                created_at: r.get(11)?,
+                group_id: r.get(1)?,
+                name: r.get(2)?,
+                db_type: r.get(3)?,
+                host: r.get(4)?,
+                port: r.get::<_, i64>(5)? as u16,
+                username: r.get(6)?,
+                password: r.get(7)?,
+                database_name: r.get(8)?,
+                ssh_server_id: r.get(9)?,
+                admin_tool: r.get(10)?,
+                backup_dir: r.get(11)?,
+                created_at: r.get(12)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -372,6 +403,7 @@ fn list_history(db: &Database) -> Result<Vec<DbBackupRecord>, String> {
 #[tauri::command]
 pub fn dbm_list_overview(state: State<'_, Arc<AppState>>) -> Result<DbOverview, String> {
     Ok(DbOverview {
+        groups: list_groups(&state.db)?,
         connections: list_connections(&state.db)?,
         schedules: list_schedules(&state.db)?,
         history: list_history(&state.db)?,
@@ -379,9 +411,61 @@ pub fn dbm_list_overview(state: State<'_, Arc<AppState>>) -> Result<DbOverview, 
     })
 }
 
+#[tauri::command]
+pub fn dbm_save_group(
+    state: State<'_, Arc<AppState>>,
+    id: Option<String>,
+    name: String,
+    color: Option<String>,
+) -> Result<DbGroup, String> {
+    if name.trim().is_empty() {
+        return Err("Group name is required".to_string());
+    }
+    let gid = id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("dbg_{}", uuid::Uuid::new_v4().simple()));
+    let col = color.unwrap_or_else(|| "#10b981".to_string());
+    let now = now_unix_secs() as i64;
+    let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO db_groups (id, name, color, created_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color",
+        params![gid, name.trim(), col, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(DbGroup {
+        id: gid,
+        name: name.trim().to_string(),
+        color: col,
+        created_at: now,
+    })
+}
+
+#[tauri::command]
+pub fn dbm_delete_group(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM db_connections WHERE group_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if count > 0 {
+        return Err(format!(
+            "Group masih memiliki {} database. Hapus atau pindahkan database terlebih dahulu.",
+            count
+        ));
+    }
+    conn.execute("DELETE FROM db_groups WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SaveDbConnInput {
     pub id: Option<String>,
+    pub group_id: Option<String>,
     pub name: String,
     pub db_type: String,
     pub host: Option<String>,
@@ -413,6 +497,7 @@ pub fn dbm_save_connection(
         "sqlite" => 0,
         _ => 3306,
     };
+    let group_id = input.group_id.unwrap_or_default();
     let host = input.host.unwrap_or_else(|| "127.0.0.1".to_string());
     let port = input.port.unwrap_or(default_port);
     let username = input.username.unwrap_or_else(|| "root".to_string());
@@ -427,9 +512,10 @@ pub fn dbm_save_connection(
 
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
-        "INSERT INTO db_connections (id, name, db_type, host, port, username, password, database_name, ssh_server_id, admin_tool, backup_dir, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "INSERT INTO db_connections (id, group_id, name, db_type, host, port, username, password, database_name, ssh_server_id, admin_tool, backup_dir, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(id) DO UPDATE SET
+           group_id = excluded.group_id,
            name = excluded.name,
            db_type = excluded.db_type,
            host = excluded.host,
@@ -442,6 +528,7 @@ pub fn dbm_save_connection(
            backup_dir = excluded.backup_dir",
         params![
             cid,
+            group_id.trim(),
             input.name.trim(),
             db_type,
             host.trim(),
@@ -523,6 +610,25 @@ fn extract_zip_bytes(bytes: &[u8], dest_dir: &Path, strip_top_dir: bool) -> Resu
     Ok(())
 }
 
+const ADMINER_INDEX_PHP: &str = r#"<?php
+$connId = preg_replace('/[^a-zA-Z0-9]/', '', getenv('RAYDROP_CONN_ID') ?: '');
+if ($connId !== '') {
+    ini_set('session.name', 'ADM_' . $connId);
+}
+function adminer_object() {
+    if (class_exists('Adminer\\Adminer')) {
+        eval('class RaydropAdminer extends \\Adminer\\Adminer { function login($login, $password) { return true; } }');
+        return new RaydropAdminer();
+    }
+    if (class_exists('Adminer')) {
+        eval('class RaydropAdminer extends \\Adminer { function login($login, $password) { return true; } }');
+        return new RaydropAdminer();
+    }
+    return null;
+}
+include __DIR__ . '/adminer.php';
+"#;
+
 #[tauri::command]
 pub async fn dbm_install_tool(
     app: AppHandle,
@@ -545,8 +651,7 @@ pub async fn dbm_install_tool(
                 Err(_) => download_bytes("https://github.com/vrana/adminer/releases/latest/download/adminer.php").await?,
             };
             std::fs::write(dir.join("adminer.php"), &bytes).map_err(|e| e.to_string())?;
-            // Create index.php wrapper that redirects to adminer.php
-            let _ = std::fs::write(dir.join("index.php"), b"<?php include __DIR__ . '/adminer.php';");
+            let _ = std::fs::write(dir.join("index.php"), ADMINER_INDEX_PHP.as_bytes());
         }
         "phpmyadmin" => {
             let dir = root.join("phpmyadmin");
@@ -711,7 +816,8 @@ pub async fn dbm_launch_admin(
             } else {
                 format!("{}:{}", conn.host, conn.port)
             };
-            let autologin_php = "<?php\n$connId = preg_replace('/[^a-zA-Z0-9]/', '', getenv('RAYDROP_CONN_ID') ?: '1');\nini_set('session.name', 'ADM_' . $connId);\nheader('Content-Type: text/html; charset=utf-8');\n$e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');\n?>\n<!DOCTYPE html><html><body style=\"background:#020617;color:#e2e8f0;font-family:system-ui;padding:24px\">\n<p>Logging in to Adminer...</p>\n<form id=\"f\" method=\"post\" action=\"adminer.php\">\n<input type=\"hidden\" name=\"auth[driver]\" value=\"<?= $e(getenv('RAYDROP_DB_DRIVER')) ?>\">\n<input type=\"hidden\" name=\"auth[server]\" value=\"<?= $e(getenv('RAYDROP_DB_SERVER')) ?>\">\n<input type=\"hidden\" name=\"auth[username]\" value=\"<?= $e(getenv('RAYDROP_DB_USER')) ?>\">\n<input type=\"hidden\" name=\"auth[password]\" value=\"<?= $e(getenv('RAYDROP_DB_PASS')) ?>\">\n<input type=\"hidden\" name=\"auth[db]\" value=\"<?= $e(getenv('RAYDROP_DB_NAME')) ?>\">\n</form>\n<script>document.getElementById('f').submit();</script>\n</body></html>";
+            let autologin_php = "<?php\n$connId = preg_replace('/[^a-zA-Z0-9]/', '', getenv('RAYDROP_CONN_ID') ?: '1');\nini_set('session.name', 'ADM_' . $connId);\nheader('Content-Type: text/html; charset=utf-8');\n$e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');\n?>\n<!DOCTYPE html><html><body style=\"background:#020617;color:#e2e8f0;font-family:system-ui;padding:24px\">\n<p>Logging in to Adminer...</p>\n<form id=\"f\" method=\"post\" action=\"index.php\">\n<input type=\"hidden\" name=\"auth[driver]\" value=\"<?= $e(getenv('RAYDROP_DB_DRIVER')) ?>\">\n<input type=\"hidden\" name=\"auth[server]\" value=\"<?= $e(getenv('RAYDROP_DB_SERVER')) ?>\">\n<input type=\"hidden\" name=\"auth[username]\" value=\"<?= $e(getenv('RAYDROP_DB_USER')) ?>\">\n<input type=\"hidden\" name=\"auth[password]\" value=\"<?= $e(getenv('RAYDROP_DB_PASS')) ?>\">\n<input type=\"hidden\" name=\"auth[db]\" value=\"<?= $e(getenv('RAYDROP_DB_NAME')) ?>\">\n</form>\n<script>document.getElementById('f').submit();</script>\n</body></html>";
+            let _ = std::fs::write(adm_dir.join("index.php"), ADMINER_INDEX_PHP.as_bytes());
             let _ = std::fs::write(adm_dir.join("_raydrop_autologin.php"), autologin_php);
             (adm_dir, driver.to_string(), server_str)
         };

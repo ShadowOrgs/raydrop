@@ -133,6 +133,19 @@
     }
   }
 
+  async function deleteSshGroup(g: SshGroup) {
+    try {
+      await invoke("ssh_delete_group", { id: g.id });
+      if (selectedSshGroupId === g.id) {
+        selectedSshGroupId = "";
+      }
+      await loadSshWorkspace();
+      notifyToast("SSH Group Dihapus", `Group '${g.name}' telah dihapus.`, "amber");
+    } catch (e) {
+      notifyToast("Gagal Hapus Group", String(e), "rose");
+    }
+  }
+
   async function saveSshServer() {
     try {
       await invoke("ssh_save_server", {
@@ -342,8 +355,14 @@
   }
 
   // ===================== STAGE 2: DATABASE MANAGER =====================
+  interface DbGroup {
+    id: string;
+    name: string;
+    color: string;
+  }
   interface DbConnection {
     id: string;
+    group_id: string;
     name: string;
     db_type: string;
     host: string;
@@ -398,6 +417,10 @@
     message: string;
   }
 
+  let dbGroups: DbGroup[] = [];
+  let selectedDbGroupId = "";
+  let showDbGroupModal = false;
+  let dbGroupForm = { id: "", name: "", color: "#10b981" };
   let dbConns: DbConnection[] = [];
   let dbSchedules: DbSchedule[] = [];
   let dbHistory: DbBackupRecord[] = [];
@@ -405,7 +428,7 @@
   let installingTool = "";
   let dbHealthMap: Record<string, DbHealth> = {};
   let checkingDbId = "";
-  let backingUpDbId = "";
+  let backingUpDbIds: Record<string, boolean> = {};
   let launchingDbId = "";
   let restoringDbId = "";
   let showDbToolsPanel = false;
@@ -415,6 +438,7 @@
   let showDbModal = false;
   let dbForm = {
     id: "",
+    group_id: "",
     name: "",
     db_type: "mysql",
     host: "127.0.0.1",
@@ -465,17 +489,47 @@
   async function loadDbOverview() {
     try {
       const ov = await invoke<{
+        groups: DbGroup[];
         connections: DbConnection[];
         schedules: DbSchedule[];
         history: DbBackupRecord[];
         tools: DbToolsStatus;
       }>("dbm_list_overview");
+      dbGroups = ov.groups || [];
       dbConns = ov.connections;
       dbSchedules = ov.schedules;
       dbHistory = ov.history;
       dbTools = ov.tools;
     } catch (e) {
       notifyToast("DB Error", String(e), "rose");
+    }
+  }
+
+  async function saveDbGroup() {
+    try {
+      await invoke("dbm_save_group", {
+        id: dbGroupForm.id || null,
+        name: dbGroupForm.name,
+        color: dbGroupForm.color,
+      });
+      showDbGroupModal = false;
+      await loadDbOverview();
+      notifyToast("Database Group", "Group berhasil disimpan", "emerald");
+    } catch (e) {
+      notifyToast("Error", String(e), "rose");
+    }
+  }
+
+  async function deleteDbGroup(g: DbGroup) {
+    try {
+      await invoke("dbm_delete_group", { id: g.id });
+      if (selectedDbGroupId === g.id) {
+        selectedDbGroupId = "";
+      }
+      await loadDbOverview();
+      notifyToast("Database Group Dihapus", `Group '${g.name}' telah dihapus.`, "amber");
+    } catch (e) {
+      notifyToast("Gagal Hapus Group", String(e), "rose");
     }
   }
 
@@ -547,7 +601,8 @@
   }
 
   async function backupDbNow(connId: string) {
-    backingUpDbId = connId;
+    if (backingUpDbIds[connId]) return;
+    backingUpDbIds = { ...backingUpDbIds, [connId]: true };
     try {
       const rec = await invoke<DbBackupRecord>("dbm_backup_now", { connectionId: connId });
       await loadDbOverview();
@@ -555,7 +610,9 @@
     } catch (e) {
       notifyToast("Backup Failed", String(e), "rose", 6000);
     } finally {
-      backingUpDbId = "";
+      const next = { ...backingUpDbIds };
+      delete next[connId];
+      backingUpDbIds = next;
     }
   }
 
@@ -799,6 +856,25 @@
     }
   }
 
+  async function deleteUptimeGroup(g: UptimeGroup) {
+    try {
+      await invoke("uptime_delete_group", { id: g.id });
+      if (sharedStatusUrls[g.id]) {
+        const next = { ...sharedStatusUrls };
+        delete next[g.id];
+        sharedStatusUrls = next;
+        persistSharedStatusUrls();
+      }
+      if (selectedUptimeGroupId === g.id) {
+        selectedUptimeGroupId = "";
+      }
+      await loadUptimeOverview();
+      notifyToast("Group Dihapus", `Group '${g.name}' telah dihapus.`, "amber");
+    } catch (e) {
+      notifyToast("Gagal Hapus Group", String(e), "rose");
+    }
+  }
+
   onMount(async () => {
     await Promise.all([loadSshWorkspace(), loadDbOverview(), loadUptimeOverview()]);
     unlistenSshOut = await listen<{ session_id: string; data_b64: string }>("ssh_output", (ev) => {
@@ -939,16 +1015,31 @@
             All ({sshServers.length})
           </button>
           {#each sshGroups as g}
-            <button
-              type="button"
-              on:click={() => (selectedSshGroupId = g.id)}
-              class="px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer border {selectedSshGroupId === g.id
+            {@const count = sshServers.filter((s) => s.group_id === g.id).length}
+            <div
+              class="inline-flex items-center rounded-full text-[10px] font-semibold border overflow-hidden {selectedSshGroupId === g.id
                 ? 'bg-slate-800 text-white border-cyan-400'
                 : 'bg-slate-900 text-slate-400 border-slate-700'}"
               style="border-left-color: {g.color}; border-left-width: 3px;"
             >
-              {g.name}
-            </button>
+              <button
+                type="button"
+                on:click={() => (selectedSshGroupId = g.id)}
+                class="px-2 py-0.5 cursor-pointer hover:text-white transition"
+              >
+                {g.name}
+              </button>
+              {#if count === 0}
+                <button
+                  type="button"
+                  on:click|stopPropagation={() => deleteSshGroup(g)}
+                  class="pr-1.5 pl-0.5 py-0.5 text-slate-500 hover:text-rose-400 cursor-pointer transition"
+                  title="Hapus group {g.name}"
+                >
+                  <X class="w-2.5 h-2.5" />
+                </button>
+              {/if}
+            </div>
           {/each}
         </div>
 
@@ -1125,7 +1216,7 @@
           <h3 class="text-sm font-bold text-white">Databases ({dbConns.length})</h3>
           <p class="text-[11px] text-slate-400">Kelola koneksi, auto-login DB Admin, backup jadwal &amp; restore per database.</p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <button
             type="button"
             on:click={() => (showDbToolsPanel = !showDbToolsPanel)}
@@ -1137,8 +1228,19 @@
           <button
             type="button"
             on:click={() => {
+              dbGroupForm = { id: "", name: "", color: "#10b981" };
+              showDbGroupModal = true;
+            }}
+            class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+          >
+            <FolderPlus class="w-3.5 h-3.5" /> + Group
+          </button>
+          <button
+            type="button"
+            on:click={() => {
               dbForm = {
                 id: "",
+                group_id: selectedDbGroupId,
                 name: "",
                 db_type: "mysql",
                 host: "127.0.0.1",
@@ -1158,6 +1260,48 @@
           </button>
         </div>
       </div>
+
+      <!-- Database Group Pills -->
+      {#if dbGroups.length > 0}
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            on:click={() => (selectedDbGroupId = "")}
+            class="px-2.5 py-1 rounded-full text-xs font-semibold cursor-pointer {selectedDbGroupId === ''
+              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+              : 'bg-slate-800 text-slate-400'}"
+          >
+            All ({dbConns.length})
+          </button>
+          {#each dbGroups as g}
+            {@const count = dbConns.filter((c) => c.group_id === g.id).length}
+            <div
+              class="inline-flex items-center rounded-full text-xs font-semibold border overflow-hidden {selectedDbGroupId === g.id
+                ? 'bg-slate-800 text-white border-cyan-400'
+                : 'bg-slate-900 text-slate-400 border-slate-700'}"
+              style="border-left-color: {g.color}; border-left-width: 3px;"
+            >
+              <button
+                type="button"
+                on:click={() => (selectedDbGroupId = g.id)}
+                class="px-2.5 py-1 cursor-pointer hover:text-white transition"
+              >
+                {g.name}
+              </button>
+              {#if count === 0}
+                <button
+                  type="button"
+                  on:click|stopPropagation={() => deleteDbGroup(g)}
+                  class="pr-2 pl-0.5 py-1 text-slate-500 hover:text-rose-400 cursor-pointer transition"
+                  title="Hapus group {g.name}"
+                >
+                  <X class="w-3 h-3" />
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
 
       <!-- Collapsible On-Demand Clients & DB Admin Installer -->
       {#if showDbToolsPanel && dbTools}
@@ -1209,7 +1353,7 @@
 
       <!-- DB Cards -->
       <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
-        {#each dbConns as conn (conn.id)}
+        {#each dbConns.filter((c) => !selectedDbGroupId || c.group_id === selectedDbGroupId) as conn (conn.id)}
           {@const running = dbTools?.running_admins.find((a) => a.connection_id === conn.id)}
           {@const health = dbHealthMap[conn.id]}
           {@const connBackups = dbHistory.filter((b) => b.connection_id === conn.id)}
@@ -1314,11 +1458,11 @@
 
               <button
                 type="button"
-                disabled={backingUpDbId === conn.id}
+                disabled={!!backingUpDbIds[conn.id]}
                 on:click={() => backupDbNow(conn.id)}
                 class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1 cursor-pointer transition active:scale-95 disabled:opacity-60"
               >
-                {#if backingUpDbId === conn.id}
+                {#if backingUpDbIds[conn.id]}
                   <Loader2 class="w-3.5 h-3.5 animate-spin" />
                 {:else}
                   <Download class="w-3.5 h-3.5" />
@@ -1380,16 +1524,31 @@
             All ({uptimeMonitors.length})
           </button>
           {#each uptimeGroups as g}
-            <button
-              type="button"
-              on:click={() => (selectedUptimeGroupId = g.id)}
-              class="px-2.5 py-1 rounded-full text-xs font-semibold cursor-pointer border {selectedUptimeGroupId === g.id
+            {@const count = uptimeMonitors.filter((m) => m.group_id === g.id).length}
+            <div
+              class="inline-flex items-center rounded-full text-xs font-semibold border overflow-hidden {selectedUptimeGroupId === g.id
                 ? 'bg-slate-800 text-white border-emerald-400'
                 : 'bg-slate-900 text-slate-400 border-slate-700'}"
               style="border-left-color: {g.color}; border-left-width: 3px;"
             >
-              {g.name}
-            </button>
+              <button
+                type="button"
+                on:click={() => (selectedUptimeGroupId = g.id)}
+                class="px-2.5 py-1 cursor-pointer hover:text-white transition"
+              >
+                {g.name}
+              </button>
+              {#if count === 0}
+                <button
+                  type="button"
+                  on:click|stopPropagation={() => deleteUptimeGroup(g)}
+                  class="pr-2 pl-0.5 py-1 text-slate-500 hover:text-rose-400 cursor-pointer transition"
+                  title="Hapus group {g.name}"
+                >
+                  <X class="w-3 h-3" />
+                </button>
+              {/if}
+            </div>
           {/each}
         </div>
 
@@ -1629,6 +1788,20 @@
   </div>
 {/if}
 
+{#if showDbGroupModal}
+  <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-sm space-y-3">
+      <h3 class="text-sm font-bold text-white">Database Group</h3>
+      <input type="text" bind:value={dbGroupForm.name} placeholder="Group name (e.g. Production)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+      <input type="color" bind:value={dbGroupForm.color} class="w-12 h-8 rounded bg-transparent cursor-pointer" />
+      <div class="flex justify-end gap-2">
+        <button type="button" on:click={() => (showDbGroupModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-xs text-slate-300 cursor-pointer">Cancel</button>
+        <button type="button" on:click={saveDbGroup} class="px-3 py-1.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs cursor-pointer">Save</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if showDbModal}
   <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-md max-h-[90vh] overflow-y-auto space-y-2.5 text-xs">
@@ -1636,6 +1809,13 @@
       <div class="space-y-1">
         <label for="db-name" class="text-[11px] text-slate-400 font-semibold">Connection Name</label>
         <input id="db-name" type="text" bind:value={dbForm.name} placeholder="e.g. Production MySQL" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+      </div>
+      <div class="space-y-1">
+        <label for="db-group" class="text-[11px] text-slate-400 font-semibold">Group</label>
+        <select id="db-group" bind:value={dbForm.group_id} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+          <option value="">No Group</option>
+          {#each dbGroups as g}<option value={g.id}>{g.name}</option>{/each}
+        </select>
       </div>
       <div class="grid grid-cols-2 gap-2">
         <div class="space-y-1">
@@ -1695,7 +1875,7 @@
 {/if}
 
 {#if showSchedModal}
-  <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+  <div class="fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-sm space-y-2.5 text-xs">
       <h3 class="text-sm font-bold text-white">
         {schedForm.id ? "Edit Auto-Backup Schedule" : "Auto-Backup Schedule (.sql.gz)"}
@@ -1983,11 +2163,11 @@
       <div class="flex justify-between items-center pt-2 border-t border-slate-800">
         <button
           type="button"
-          disabled={backingUpDbId === activeBackupDb.id}
+          disabled={!!backingUpDbIds[activeBackupDb.id]}
           on:click={() => activeBackupDb && backupDbNow(activeBackupDb.id)}
           class="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-bold flex items-center gap-1 cursor-pointer active:scale-95 disabled:opacity-60"
         >
-          {#if backingUpDbId === activeBackupDb.id}
+          {#if backingUpDbIds[activeBackupDb.id]}
             <Loader2 class="w-3.5 h-3.5 animate-spin" />
           {:else}
             <Download class="w-3.5 h-3.5" />

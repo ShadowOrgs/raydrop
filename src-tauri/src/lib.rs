@@ -876,6 +876,8 @@ pub fn run() {
             ssh_manager::ssh_disconnect,
             ssh_manager::ssh_check_server_health,
             db_manager::dbm_list_overview,
+            db_manager::dbm_save_group,
+            db_manager::dbm_delete_group,
             db_manager::dbm_save_connection,
             db_manager::dbm_delete_connection,
             db_manager::dbm_install_tool,

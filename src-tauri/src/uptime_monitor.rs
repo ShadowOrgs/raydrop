@@ -163,10 +163,51 @@ pub fn uptime_save_group(
 #[tauri::command]
 pub fn uptime_delete_group(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
-    conn.execute("UPDATE uptime_monitors SET group_id = '' WHERE group_id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM uptime_monitors WHERE group_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if count > 0 {
+        return Err(format!(
+            "Group masih memiliki {} monitor. Hapus atau pindahkan monitor terlebih dahulu.",
+            count
+        ));
+    }
     conn.execute("DELETE FROM uptime_groups WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    let removed_share: Option<(String, String)> = conn
+        .query_row(
+            "SELECT share_id, server_base_url FROM uptime_shares WHERE share_key = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let _ = conn.execute("DELETE FROM uptime_shares WHERE share_key = ?1", params![id]);
+    drop(conn);
+    let st = state.inner().clone();
+    let device_id = state.identity.device_id.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some((share_id, base_url)) = removed_share {
+            if let Ok(client) = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+            {
+                let _ = client
+                    .delete(format!(
+                        "{}/api/uptime/status/{}?device_id={}",
+                        base_url.trim_end_matches('/'),
+                        share_id,
+                        device_id
+                    ))
+                    .send()
+                    .await;
+            }
+        }
+        sync_active_uptime_shares(&st).await;
+    });
     Ok(())
 }
 
@@ -232,10 +273,15 @@ pub fn uptime_save_monitor(
     .map_err(|e| e.to_string())?;
 
     drop(conn);
-    load_monitors(&state.db)?
+    let saved = load_monitors(&state.db)?
         .into_iter()
         .find(|m| m.id == mid)
-        .ok_or_else(|| "Monitor not found".to_string())
+        .ok_or_else(|| "Monitor not found".to_string())?;
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        sync_active_uptime_shares(&st).await;
+    });
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -245,6 +291,11 @@ pub fn uptime_delete_monitor(state: State<'_, Arc<AppState>>, id: String) -> Res
         .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM uptime_monitors WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    drop(conn);
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        sync_active_uptime_shares(&st).await;
+    });
     Ok(())
 }
 
@@ -393,26 +444,27 @@ pub async fn uptime_check_now(
         .into_iter()
         .find(|m| m.id == monitor_id)
         .ok_or_else(|| "Monitor not found".to_string())?;
-    Ok(run_single_uptime_check(&app, &state.db, &state.db_manager, &mon).await)
+    let rec = run_single_uptime_check(&app, &state.db, &state.db_manager, &mon).await;
+    sync_active_uptime_shares(&state).await;
+    Ok(rec)
 }
 
-#[tauri::command]
-pub async fn uptime_publish_status_page(
-    state: State<'_, Arc<AppState>>,
-    group_id: Option<String>,
-    server_base_url: String,
-    share_id: Option<String>,
-) -> Result<String, String> {
+async fn publish_status_page_inner(
+    state: &AppState,
+    group_id: Option<&str>,
+    server_base_url: &str,
+    share_id: Option<&str>,
+) -> Result<(String, String), String> {
     let base = server_base_url.trim().trim_end_matches('/').to_string();
     if base.is_empty() {
         return Err("Raydrop server URL is empty".to_string());
     }
     let device_id = state.identity.device_id.clone();
-    let gid = group_id.unwrap_or_default().trim().to_string();
+    let gid = group_id.unwrap_or("").trim().to_string();
     let scope = if gid.is_empty() { "all".to_string() } else { gid.clone() };
     let expected_prefix = format!("{}-{}-", device_id, scope);
-    let resolved_share_id = match share_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        Some(existing) if existing.starts_with(&expected_prefix) => existing,
+    let resolved_share_id = match share_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(existing) if existing.starts_with(&expected_prefix) => existing.to_string(),
         _ => {
             let tok = uuid::Uuid::new_v4().simple().to_string();
             format!("{}{}", expected_prefix, &tok[..12])
@@ -494,7 +546,63 @@ pub async fn uptime_publish_status_page(
     if !resp.status().is_success() {
         return Err(format!("Server returned HTTP {}", resp.status()));
     }
-    Ok(format!("{}/status/{}", base, share_id))
+    Ok((format!("{}/status/{}", base, share_id), share_id))
+}
+
+async fn sync_active_uptime_shares(state: &AppState) {
+    let shares: Vec<(String, String, String)> = {
+        let Ok(conn) = state.db.conn.lock() else {
+            return;
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT group_id, share_id, server_base_url FROM uptime_shares",
+        ) else {
+            return;
+        };
+        let Ok(rows) = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) else {
+            return;
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    };
+
+    for (gid, share_id, base_url) in shares {
+        let gid_opt = if gid.is_empty() { None } else { Some(gid.as_str()) };
+        let _ = publish_status_page_inner(state, gid_opt, &base_url, Some(&share_id)).await;
+    }
+}
+
+#[tauri::command]
+pub async fn uptime_publish_status_page(
+    state: State<'_, Arc<AppState>>,
+    group_id: Option<String>,
+    server_base_url: String,
+    share_id: Option<String>,
+) -> Result<String, String> {
+    let base = server_base_url.trim().trim_end_matches('/').to_string();
+    let gid = group_id.unwrap_or_default().trim().to_string();
+    let share_key = if gid.is_empty() { "all".to_string() } else { gid.clone() };
+    let (url, resolved_share_id) = publish_status_page_inner(
+        &state,
+        if gid.is_empty() { None } else { Some(gid.as_str()) },
+        &base,
+        share_id.as_deref(),
+    )
+    .await?;
+
+    if let Ok(conn) = state.db.conn.lock() {
+        let _ = conn.execute(
+            "INSERT INTO uptime_shares (share_key, group_id, share_id, server_base_url, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(share_key) DO UPDATE SET
+               group_id = excluded.group_id,
+               share_id = excluded.share_id,
+               server_base_url = excluded.server_base_url,
+               updated_at = excluded.updated_at",
+            params![share_key, gid, resolved_share_id, base, now_unix_secs() as i64],
+        );
+    }
+
+    Ok(url)
 }
 
 #[tauri::command]
@@ -510,6 +618,10 @@ pub async fn uptime_unpublish_status_page(
     }
     let device_id = state.identity.device_id.clone();
     let gid = group_id.unwrap_or_default().trim().to_string();
+    let share_key = if gid.is_empty() { "all".to_string() } else { gid.clone() };
+    if let Ok(conn) = state.db.conn.lock() {
+        let _ = conn.execute("DELETE FROM uptime_shares WHERE share_key = ?1", params![share_key]);
+    }
     let device_prefix = format!("{}-", device_id);
     let share_id = match share_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
         Some(explicit) if explicit.starts_with(&device_prefix) => explicit,
@@ -569,10 +681,12 @@ pub fn uptime_export_status_html(state: State<'_, Arc<AppState>>) -> Result<Stri
 pub fn start_uptime_monitor_loop(app: AppHandle, state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        let mut first_sync = true;
         loop {
             interval.tick().await;
             let monitors = load_monitors(&state.db).unwrap_or_default();
             let now = now_unix_secs() as i64;
+            let mut any_checked = false;
             for mon in monitors {
                 if !mon.enabled {
                     continue;
@@ -581,6 +695,11 @@ pub fn start_uptime_monitor_loop(app: AppHandle, state: Arc<AppState>) {
                     continue;
                 }
                 run_single_uptime_check(&app, &state.db, &state.db_manager, &mon).await;
+                any_checked = true;
+            }
+            if first_sync || any_checked {
+                first_sync = false;
+                sync_active_uptime_shares(&state).await;
             }
         }
     });
