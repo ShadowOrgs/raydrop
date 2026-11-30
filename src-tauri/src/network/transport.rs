@@ -64,14 +64,16 @@ pub fn show_incoming_chat_notification(
 
     let preview_body = if chat_msg.content.starts_with("data:image/") {
         "🖼️ [Image Received]".to_string()
+    } else if chat_msg.msg_type == "audio" || chat_msg.content.starts_with("data:audio/") {
+        "🎤 [Send Voice]".to_string()
     } else if chat_msg.msg_type == "clipboard" {
         "📋 [Clipboard Content]".to_string()
     } else if chat_msg.msg_type == "file_transfer" {
         "📎 [Sent a file]".to_string()
     } else {
-        let mut t = chat_msg.content.trim().to_string();
-        if t.len() > 100 {
-            t.truncate(100);
+        let trimmed = chat_msg.content.trim();
+        let mut t: String = trimmed.chars().take(100).collect();
+        if trimmed.chars().count() > 100 {
             t.push_str("...");
         }
         t

@@ -1546,12 +1546,9 @@ fn run_cli_prompt(
     let use_stdin = effective_prompt.len() > 4000;
 
     let mut args: Vec<String> = Vec::new();
+    let extra_args = split_extra_args(&provider.extra_args);
     match provider.id.as_str() {
         "agy" => {
-            args.push("-p".to_string());
-            if !use_stdin {
-                args.push(effective_prompt.clone());
-            }
             args.push("--disable-slash-commands".to_string());
             if mode == "yolo" {
                 args.push("--dangerously-skip-permissions".to_string());
@@ -1560,12 +1557,14 @@ fn run_cli_prompt(
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
+            args.extend(extra_args);
+            if use_stdin {
+                args.push("-p".to_string());
+            } else {
+                args.push(format!("-p={}", effective_prompt));
+            }
         }
         "claude" => {
-            args.push("-p".to_string());
-            if !use_stdin {
-                args.push(effective_prompt.clone());
-            }
             args.push("--output-format".to_string());
             args.push("text".to_string());
             match mode {
@@ -1584,6 +1583,11 @@ fn run_cli_prompt(
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
+            args.extend(extra_args);
+            args.push("-p".to_string());
+            if !use_stdin {
+                args.push(effective_prompt.clone());
+            }
         }
         "codex" => {
             args.push("exec".to_string());
@@ -1600,11 +1604,10 @@ fn run_cli_prompt(
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
+            args.extend(extra_args);
             args.push(if use_stdin { "-".to_string() } else { effective_prompt.clone() });
         }
         "gemini" => {
-            args.push("-p".to_string());
-            args.push(if use_stdin { String::new() } else { effective_prompt.clone() });
             match mode {
                 "yolo" => args.push("--yolo".to_string()),
                 "auto" => {
@@ -1617,21 +1620,21 @@ fn run_cli_prompt(
                 args.push("-m".to_string());
                 args.push(model.to_string());
             }
+            args.extend(extra_args);
+            args.push("-p".to_string());
+            args.push(if use_stdin { String::new() } else { effective_prompt.clone() });
         }
         _ => {
-            args.push("-p".to_string());
-            if !use_stdin {
-                args.push(effective_prompt.clone());
-            }
             if !model.is_empty() && model != "default" {
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
+            args.extend(extra_args);
+            args.push("-p".to_string());
+            if !use_stdin {
+                args.push(effective_prompt.clone());
+            }
         }
-    }
-
-    for extra in split_extra_args(&provider.extra_args) {
-        args.push(extra);
     }
 
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();

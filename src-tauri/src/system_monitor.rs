@@ -169,6 +169,9 @@ pub fn collect_system_telemetry() -> SystemTelemetry {
     let lock = MONITOR.get_or_init(|| {
         let mut sys = System::new_all();
         sys.refresh_all();
+        // sysinfo requires at least MINIMUM_CPU_UPDATE_INTERVAL between refreshes
+        // to compute an accurate non-zero CPU usage on the very first call.
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let networks = Networks::new_with_refreshed_list();
         let disks = Disks::new_with_refreshed_list();
         let components = Components::new_with_refreshed_list();
@@ -196,7 +199,7 @@ pub fn collect_system_telemetry() -> SystemTelemetry {
     st.sys.refresh_cpu_all();
     st.sys.refresh_memory();
     st.networks.refresh();
-    st.disks.refresh();
+    st.disks.refresh_list();
     st.components.refresh();
 
     let elapsed_secs = st.last_net_sample.elapsed().as_secs_f64().max(0.25);
@@ -247,17 +250,39 @@ pub fn collect_system_telemetry() -> SystemTelemetry {
         .map(|c| c.temperature());
 
     let mut disks = Vec::new();
+    let mut seen_mounts = std::collections::HashSet::new();
     for d in st.disks.list() {
         let total = d.total_space();
         if total == 0 {
             continue;
         }
+        let mount_point = d.mount_point().to_string_lossy().to_string();
+        if mount_point.is_empty() || !seen_mounts.insert(mount_point.clone()) {
+            continue;
+        }
+        // Skip pseudo/virtual mounts on Linux and macOS APFS system helper volumes
+        if mount_point.starts_with("/snap/")
+            || mount_point.starts_with("/sys")
+            || mount_point.starts_with("/proc")
+            || mount_point.starts_with("/dev")
+            || (mount_point.starts_with("/run") && !mount_point.starts_with("/run/media"))
+            || (mount_point.starts_with("/System/Volumes/")
+                && mount_point != "/System/Volumes/Data")
+        {
+            continue;
+        }
+        let raw_name = d.name().to_string_lossy().trim().to_string();
+        let name = if raw_name.is_empty() {
+            mount_point.clone()
+        } else {
+            raw_name
+        };
         let avail = d.available_space();
         let used = total.saturating_sub(avail);
         let pct = ((used as f64 / total as f64) * 100.0) as f32;
         disks.push(DiskTelemetry {
-            name: d.name().to_string_lossy().to_string(),
-            mount_point: d.mount_point().to_string_lossy().to_string(),
+            name,
+            mount_point,
             total_bytes: total,
             available_bytes: avail,
             used_bytes: used,

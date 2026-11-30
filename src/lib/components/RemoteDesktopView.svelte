@@ -37,6 +37,8 @@
     Gamepad2,
   } from "lucide-svelte";
   import QRCode from "qrcode";
+  import { invoke } from "@tauri-apps/api/core";
+  import { notifyToast } from "../stores/presence";
   import AnnotationOverlay from "./AnnotationOverlay.svelte";
   import { triggerWakeOnLan } from "../stores/wol";
   import { isDraggingFiles } from "../stores/state";
@@ -123,6 +125,29 @@
   let isPointerLocked = false;
   let pointerLockedAt = 0;
   let showGameModeToast = false;
+  let vigemInstalled = false;
+  let installingVigem = false;
+
+  async function refreshVigemStatus() {
+    try {
+      vigemInstalled = await invoke<boolean>("check_vigem_installed");
+    } catch (_) {
+      vigemInstalled = false;
+    }
+  }
+
+  async function handleInstallVigemDriver() {
+    installingVigem = true;
+    try {
+      const msg = await invoke<string>("install_vigem_driver");
+      await refreshVigemStatus();
+      notifyToast("Gamepad Driver Ready", msg, "emerald");
+    } catch (e) {
+      notifyToast("Gamepad Driver Failed", String(e), "rose", 6000);
+    } finally {
+      installingVigem = false;
+    }
+  }
 
   function triggerGameModeHintToast() {
     showGameModeToast = true;
@@ -489,6 +514,7 @@
 
   onMount(async () => {
     initRemoteDesktopListener();
+    refreshVigemStatus();
     await loadRemoteDesktopSettings();
     hostEnabled = $remoteHostSettings.enabled;
     hostPin = $remoteHostSettings.pin;
@@ -2058,12 +2084,29 @@
                   class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'game'
                     ? 'bg-purple-500/25 text-purple-300 border border-purple-500/40'
                     : 'text-slate-400 hover:text-white border border-transparent'}"
-                  title="Game Mode: 60 FPS GPU capture, 35 Mbps, Pointer Lock & Gamepad/Joystick"
+                  title="Game Mode: 60 FPS GPU capture, 35 Mbps & Virtual Xbox 360 Gamepad"
                 >
                   <Gamepad2 class="w-3 h-3" />
                   <span>Game Mode (60 FPS)</span>
                 </button>
               </div>
+              {#if vigemInstalled}
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold flex items-center gap-1" title="ViGEmBus Virtual Xbox 360 Controller aktif di Host">
+                  <Gamepad2 class="w-3 h-3" />
+                  <span>Xbox Gamepad Ready</span>
+                </span>
+              {:else}
+                <button
+                  type="button"
+                  disabled={installingVigem}
+                  on:click={handleInstallVigemDriver}
+                  class="px-2.5 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition active:scale-95 disabled:opacity-60"
+                  title="Install ViGEmBus driver agar Gamepad/Joystick terdeteksi sebagai Xbox 360 Controller di game PC"
+                >
+                  <Gamepad2 class="w-3 h-3 {installingVigem ? 'animate-spin' : ''}" />
+                  <span>{installingVigem ? "Installing Driver..." : "Install Gamepad Driver"}</span>
+                </button>
+              {/if}
               <!-- Admin / UIPI Elevated Control Badge -->
               {#if windowsServiceStatus !== "unsupported"}
                 {#if isBootServiceInstalled}

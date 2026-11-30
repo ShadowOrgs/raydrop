@@ -31,6 +31,8 @@
     Share2,
     Loader2,
     X,
+    Maximize2,
+    Minimize2,
   } from "lucide-svelte";
 
   let activeSubTab: "ssh" | "db" | "uptime" = "ssh";
@@ -80,6 +82,8 @@
   }
   let termTabs: SshTermTab[] = [];
   let activeTermId = "";
+  let termPanelEl: HTMLDivElement | null = null;
+  let isTermFullscreen = false;
   const termInstances = new Map<string, { term: XTerm; fit: FitAddon }>();
   let connectingSshId = "";
   let testingSsh = false;
@@ -202,6 +206,22 @@
         entry.term.focus();
       } catch (_) {}
     }, 30);
+  }
+
+  async function toggleTermFullscreen() {
+    if (!isTermFullscreen) {
+      isTermFullscreen = true;
+      try {
+        await termPanelEl?.requestFullscreen?.();
+      } catch (_) {}
+    } else {
+      isTermFullscreen = false;
+      if (document.fullscreenElement) {
+        await document.exitFullscreen?.().catch(() => {});
+      }
+    }
+    await tick();
+    fitActiveTerminal();
   }
 
   function attachXterm(node: HTMLDivElement, sessionId: string) {
@@ -388,6 +408,9 @@
   let backingUpDbId = "";
   let launchingDbId = "";
   let restoringDbId = "";
+  let showDbToolsPanel = false;
+  let activeBackupDb: DbConnection | null = null;
+  let activeSchedDb: DbConnection | null = null;
 
   let showDbModal = false;
   let dbForm = {
@@ -404,8 +427,19 @@
     backup_dir: "",
   };
 
+  const CRON_PRESETS = [
+    "* * * * *",
+    "*/15 * * * *",
+    "0 * * * *",
+    "0 0 * * *",
+    "0 0 * * 0",
+    "0 0 1 * *",
+    "0 0 * * 1-5",
+  ];
+
   let showSchedModal = false;
   let schedForm = {
+    id: "",
     connection_id: "",
     cronPreset: "0 0 * * *",
     cron_expr: "0 0 * * *",
@@ -413,6 +447,20 @@
     keep_last: 7,
     enabled: true,
   };
+
+  function openEditSchedule(sc: DbSchedule) {
+    const expr = (sc.cron_expr || "").trim() || "0 0 * * *";
+    schedForm = {
+      id: sc.id,
+      connection_id: sc.connection_id,
+      cronPreset: CRON_PRESETS.includes(expr) ? expr : "custom",
+      cron_expr: expr,
+      interval_minutes: sc.interval_minutes || 1440,
+      keep_last: sc.keep_last || 7,
+      enabled: sc.enabled,
+    };
+    showSchedModal = true;
+  }
 
   async function loadDbOverview() {
     try {
@@ -546,7 +594,7 @@
     const finalCron = schedForm.cronPreset === "custom" ? schedForm.cron_expr.trim() : schedForm.cronPreset;
     try {
       await invoke("dbm_save_schedule", {
-        id: null,
+        id: schedForm.id || null,
         connectionId: schedForm.connection_id,
         intervalMinutes: Number(schedForm.interval_minutes) || 1440,
         cronExpr: finalCron,
@@ -731,6 +779,14 @@
 </script>
 
 <svelte:window on:resize={fitActiveTerminal} />
+<svelte:document
+  on:fullscreenchange={() => {
+    if (!document.fullscreenElement && isTermFullscreen) {
+      isTermFullscreen = false;
+      fitActiveTerminal();
+    }
+  }}
+/>
 
 <div class="h-full flex flex-col gap-3 overflow-hidden">
   <!-- Top Sub-Navigation -->
@@ -934,9 +990,14 @@
           </div>
         {/if}
 
-        <div class="flex-1 min-h-0 bg-[#050912] border border-slate-800 rounded-2xl flex flex-col overflow-hidden">
-          <!-- Terminal Tabs & Copy/Paste Toolbar -->
-          <div class="px-3 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+        <div
+          bind:this={termPanelEl}
+          class="{isTermFullscreen
+            ? 'fixed inset-0 z-[80] rounded-none border-0'
+            : 'flex-1 min-h-0 rounded-2xl border border-slate-800'} bg-[#050912] flex flex-col overflow-hidden"
+        >
+          <!-- Terminal Tabs & Copy/Paste/Fullscreen Toolbar -->
+          <div class="px-3 py-2 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap shrink-0">
             <div class="flex items-center gap-1 overflow-x-auto">
               {#each termTabs as tab (tab.sessionId)}
                 <div
@@ -976,6 +1037,18 @@
                 >
                   <ClipboardPaste class="w-3 h-3" /> Paste (Ctrl+Shift+V)
                 </button>
+                <button
+                  type="button"
+                  on:click={toggleTermFullscreen}
+                  title={isTermFullscreen ? "Exit Fullscreen" : "Fullscreen Terminal"}
+                  class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[11px] flex items-center gap-1 cursor-pointer transition active:scale-95"
+                >
+                  {#if isTermFullscreen}
+                    <Minimize2 class="w-3 h-3" /> Exit
+                  {:else}
+                    <Maximize2 class="w-3 h-3" /> Fullscreen
+                  {/if}
+                </button>
               </div>
             {/if}
           </div>
@@ -996,14 +1069,54 @@
   <!-- TAB 2: DATABASE MANAGER -->
   {:else if activeSubTab === "db"}
     <div class="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
-      <!-- On-Demand Clients & DB Admin Installer -->
-      {#if dbTools}
+      <!-- Clean Connections Header -->
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-bold text-white">Databases ({dbConns.length})</h3>
+          <p class="text-[11px] text-slate-400">Kelola koneksi, auto-login DB Admin, backup jadwal &amp; restore per database.</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            on:click={() => (showDbToolsPanel = !showDbToolsPanel)}
+            class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition active:scale-95 border {showDbToolsPanel ? 'border-cyan-500/40 text-cyan-300' : 'border-slate-700'}"
+          >
+            <Download class="w-3.5 h-3.5" />
+            <span>{showDbToolsPanel ? "Tutup Tools" : "Install DB Tools"}</span>
+          </button>
+          <button
+            type="button"
+            on:click={() => {
+              dbForm = {
+                id: "",
+                name: "",
+                db_type: "mysql",
+                host: "127.0.0.1",
+                port: 3306,
+                username: "root",
+                password: "",
+                database_name: "",
+                ssh_server_id: "",
+                admin_tool: "adminer",
+                backup_dir: "",
+              };
+              showDbModal = true;
+            }}
+            class="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition active:scale-95"
+          >
+            <Plus class="w-3.5 h-3.5" /> Add Database
+          </button>
+        </div>
+      </div>
+
+      <!-- Collapsible On-Demand Clients & DB Admin Installer -->
+      {#if showDbToolsPanel && dbTools}
         <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-3.5 space-y-2">
           <div class="flex items-center justify-between flex-wrap gap-2">
             <div>
               <h3 class="text-xs font-bold text-white">On-Demand DB Clients &amp; Lightweight DB Admin</h3>
               <p class="text-[11px] text-slate-400">
-                Tidak di-bundle agar app ringan. Install sesuai kebutuhan — port DB Admin otomatis di 48910–48999 (bebas bentrok WAMP/XAMPP).
+                Tidak di-bundle agar app ringan. Port DB Admin otomatis di 48910–48999 (bebas bentrok WAMP/XAMPP).
               </p>
             </div>
             <button type="button" on:click={loadDbOverview} class="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer">
@@ -1037,59 +1150,12 @@
                 {:else}
                   <Download class="w-3 h-3" />
                 {/if}
-                <span>{tool.label}: {tool.ok ? "Installed (Reinstall)" : "Install"}</span>
+                <span>{tool.label}: {tool.ok ? "Installed" : "Install"}</span>
               </button>
             {/each}
           </div>
         </div>
       {/if}
-
-      <!-- Connections Header -->
-      <div class="flex items-center justify-between">
-        <h3 class="text-sm font-bold text-white">Saved Database Configs ({dbConns.length})</h3>
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            on:click={() => {
-              schedForm = {
-                connection_id: dbConns[0]?.id || "",
-                cronPreset: "0 0 * * *",
-                cron_expr: "0 0 * * *",
-                interval_minutes: 1440,
-                keep_last: 7,
-                enabled: true,
-              };
-              showSchedModal = true;
-            }}
-            disabled={dbConns.length === 0}
-            class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-          >
-            <Clock class="w-3.5 h-3.5" /> + Auto-Backup Schedule
-          </button>
-          <button
-            type="button"
-            on:click={() => {
-              dbForm = {
-                id: "",
-                name: "",
-                db_type: "mysql",
-                host: "127.0.0.1",
-                port: 3306,
-                username: "root",
-                password: "",
-                database_name: "",
-                ssh_server_id: "",
-                admin_tool: "adminer",
-                backup_dir: "",
-              };
-              showDbModal = true;
-            }}
-            class="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus class="w-3.5 h-3.5" /> Add Database
-          </button>
-        </div>
-      </div>
 
       <!-- DB Cards -->
       <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
@@ -1223,86 +1289,30 @@
                 {/if}
                 <span>Safe Restore</span>
               </button>
-            </div>
 
-            <!-- Per-Database Backup History (Manual + Scheduled) -->
-            <div class="pt-2 border-t border-slate-800/80 space-y-1.5">
-              <div class="flex items-center justify-between text-[11px]">
-                <span class="font-semibold text-slate-300">
-                  Backup History ({connBackups.length})
-                </span>
-                {#if connSched}
-                  <span class="text-amber-300 font-mono">
-                    Auto: {connSched.cron_expr || `every ${connSched.interval_minutes}m`} (keep {connSched.keep_last})
-                  </span>
-                {/if}
-              </div>
-              {#if connBackups.length === 0}
-                <div class="text-[11px] text-slate-500">Belum ada riwayat backup manual/otomatis.</div>
-              {:else}
-                <div class="max-h-28 overflow-y-auto space-y-1 pr-1">
-                  {#each connBackups.slice(0, 6) as bk (bk.id)}
-                    <div class="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-slate-950/75 border border-slate-800/80 text-[10px]">
-                      <div class="min-w-0">
-                        <div class="font-mono text-slate-300 truncate">{bk.file_path.split(/[\\/]/).pop()}</div>
-                        <div class="text-slate-500">
-                          {new Date(bk.created_at * 1000).toLocaleString()} • {Math.round(bk.size_bytes / 1024)} KB
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={restoringDbId === conn.id}
-                        on:click={() => restoreSpecificBackup(conn, bk.file_path)}
-                        class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 font-semibold shrink-0 cursor-pointer transition active:scale-95"
-                      >
-                        Restore
-                      </button>
-                    </div>
-                  {/each}
-                </div>
-              {/if}
+              <button
+                type="button"
+                on:click={() => (activeSchedDb = conn)}
+                class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold flex items-center gap-1 cursor-pointer transition active:scale-95"
+                title="Kelola jadwal auto-backup untuk database ini"
+              >
+                <Clock class="w-3.5 h-3.5" />
+                <span>Auto-Backup {connSched ? `(${connSched.cron_expr || `${connSched.interval_minutes}m`})` : ""}</span>
+              </button>
+
+              <button
+                type="button"
+                on:click={() => (activeBackupDb = conn)}
+                class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer transition active:scale-95"
+                title="Lihat riwayat backup manual & otomatis"
+              >
+                <Database class="w-3.5 h-3.5" />
+                <span>Backups ({connBackups.length})</span>
+              </button>
             </div>
           </div>
         {/each}
       </div>
-
-      <!-- Schedules & Backup History -->
-      {#if dbSchedules.length > 0 || dbHistory.length > 0}
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <div class="bg-slate-900/75 border border-slate-800 rounded-2xl p-3.5 space-y-2">
-            <h4 class="text-xs font-bold text-white">Auto-Backup Schedules</h4>
-            {#each dbSchedules as sc (sc.id)}
-              {@const cname = dbConns.find((c) => c.id === sc.connection_id)?.name || sc.connection_id}
-              <div class="flex items-center justify-between text-xs p-2 rounded-lg bg-slate-950/70 border border-slate-800">
-                <div>
-                  <span class="font-semibold text-white">{cname}</span>
-                  <span class="text-slate-400"> • {sc.cron_expr || `every ${sc.interval_minutes}m`} (keep {sc.keep_last})</span>
-                </div>
-                <button
-                  type="button"
-                  on:click={async () => {
-                    await invoke("dbm_delete_schedule", { id: sc.id });
-                    await loadDbOverview();
-                  }}
-                  class="text-rose-400 hover:text-rose-300 cursor-pointer"
-                >
-                  <Trash2 class="w-3.5 h-3.5" />
-                </button>
-              </div>
-            {/each}
-          </div>
-
-          <div class="bg-slate-900/75 border border-slate-800 rounded-2xl p-3.5 space-y-2">
-            <h4 class="text-xs font-bold text-white">Recent Backups (.sql.gz)</h4>
-            {#each dbHistory.slice(0, 8) as bk (bk.id)}
-              <div class="flex items-center justify-between text-[11px] p-2 rounded-lg bg-slate-950/70 border border-slate-800 font-mono">
-                <span class="truncate text-slate-300">{bk.file_path}</span>
-                <span class="text-emerald-300 shrink-0 ml-2">{Math.round(bk.size_bytes / 1024)} KB</span>
-              </div>
-            {/each}
-          </div>
-        </div>
-      {/if}
     </div>
 
   <!-- TAB 3: UPTIME MONITOR -->
@@ -1609,13 +1619,18 @@
 {#if showSchedModal}
   <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-sm space-y-2.5 text-xs">
-      <h3 class="text-sm font-bold text-white">Auto-Backup Schedule (.sql.gz)</h3>
-      <select bind:value={schedForm.connection_id} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
-        {#each dbConns as c}<option value={c.id}>{c.name}</option>{/each}
-      </select>
+      <h3 class="text-sm font-bold text-white">
+        {schedForm.id ? "Edit Auto-Backup Schedule" : "Auto-Backup Schedule (.sql.gz)"}
+      </h3>
       <div class="space-y-1">
-        <label class="text-[11px] text-slate-400 font-semibold">Cron Schedule</label>
-        <select bind:value={schedForm.cronPreset} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+        <label for="sched-conn" class="text-[11px] text-slate-400 font-semibold">Database</label>
+        <select id="sched-conn" bind:value={schedForm.connection_id} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+          {#each dbConns as c}<option value={c.id}>{c.name}</option>{/each}
+        </select>
+      </div>
+      <div class="space-y-1">
+        <label for="sched-cron" class="text-[11px] text-slate-400 font-semibold">Cron Schedule</label>
+        <select id="sched-cron" bind:value={schedForm.cronPreset} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
           <option value="* * * * *">Every minute (* * * * *)</option>
           <option value="*/15 * * * *">Every 15 minutes (*/15 * * * *)</option>
           <option value="0 * * * *">Every hour (0 * * * *)</option>
@@ -1627,17 +1642,25 @@
         </select>
       </div>
       {#if schedForm.cronPreset === "custom"}
-        <input
-          type="text"
-          bind:value={schedForm.cron_expr}
-          placeholder="min hour dom mon dow (e.g. 30 2 * * *)"
-          class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
-        />
+        <div class="space-y-1">
+          <label for="sched-custom" class="text-[11px] text-slate-400 font-semibold">Custom Cron (min hour dom mon dow)</label>
+          <input
+            id="sched-custom"
+            type="text"
+            bind:value={schedForm.cron_expr}
+            placeholder="min hour dom mon dow (e.g. 30 2 * * *)"
+            class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+          />
+        </div>
       {/if}
       <div class="space-y-1">
-        <label class="text-[11px] text-slate-400 font-semibold">Keep Last N Backups</label>
-        <input type="number" bind:value={schedForm.keep_last} placeholder="Keep last N" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        <label for="sched-keep" class="text-[11px] text-slate-400 font-semibold">Keep Last N Backups</label>
+        <input id="sched-keep" type="number" bind:value={schedForm.keep_last} placeholder="Keep last N" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
       </div>
+      <label class="flex items-center gap-2 text-slate-300 cursor-pointer pt-0.5">
+        <input type="checkbox" bind:checked={schedForm.enabled} class="rounded border-slate-600 bg-slate-950 text-cyan-500" />
+        <span>Schedule Enabled (Active)</span>
+      </label>
       <div class="flex justify-end gap-2 pt-1">
         <button type="button" on:click={() => (showSchedModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer active:scale-95">Cancel</button>
         <button type="button" on:click={saveDbSchedule} class="px-3 py-1.5 rounded-xl bg-cyan-500 text-slate-950 font-bold cursor-pointer active:scale-95">Save</button>
@@ -1754,6 +1777,148 @@
       <div class="flex justify-end gap-2 pt-1">
         <button type="button" on:click={() => (showMonitorModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer active:scale-95">Cancel</button>
         <button type="button" on:click={saveMonitor} class="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-bold cursor-pointer active:scale-95">Save</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if activeSchedDb}
+  {@const modalScheds = dbSchedules.filter((s) => s.connection_id === activeSchedDb?.id)}
+  <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-md max-h-[85vh] flex flex-col gap-3 text-xs">
+      <div class="flex items-center justify-between pb-2 border-b border-slate-800">
+        <div>
+          <h3 class="text-sm font-bold text-white">Auto-Backup: {activeSchedDb.name}</h3>
+          <p class="text-[11px] text-slate-400">{activeSchedDb.database_name}</p>
+        </div>
+        <button type="button" on:click={() => (activeSchedDb = null)} class="text-slate-400 hover:text-white cursor-pointer">
+          <X class="w-4 h-4" />
+        </button>
+      </div>
+      <div class="flex-1 overflow-y-auto space-y-2">
+        {#if modalScheds.length === 0}
+          <div class="p-4 text-center text-slate-400 bg-slate-950/60 rounded-xl border border-slate-800">
+            Belum ada jadwal auto-backup untuk database ini.
+          </div>
+        {:else}
+          {#each modalScheds as sc (sc.id)}
+            <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+              <div>
+                <div class="font-mono font-bold text-amber-300">{sc.cron_expr || `every ${sc.interval_minutes}m`}</div>
+                <div class="text-[11px] text-slate-400">
+                  Keep last {sc.keep_last} • {sc.enabled ? "Active" : "Paused"}
+                  {sc.last_status ? ` • ${sc.last_status}` : ""}
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  on:click={() => openEditSchedule(sc)}
+                  class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 cursor-pointer active:scale-95"
+                  title="Edit"
+                >
+                  <Edit3 class="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  on:click={async () => {
+                    await invoke("dbm_delete_schedule", { id: sc.id });
+                    await loadDbOverview();
+                  }}
+                  class="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-rose-400 cursor-pointer active:scale-95"
+                  title="Delete"
+                >
+                  <Trash2 class="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          {/each}
+        {/if}
+      </div>
+      <div class="flex justify-between items-center pt-2 border-t border-slate-800">
+        <button
+          type="button"
+          on:click={() => {
+            if (!activeSchedDb) return;
+            schedForm = {
+              id: "",
+              connection_id: activeSchedDb.id,
+              cronPreset: "0 0 * * *",
+              cron_expr: "0 0 * * *",
+              interval_minutes: 1440,
+              keep_last: 7,
+              enabled: true,
+            };
+            showSchedModal = true;
+          }}
+          class="px-3 py-1.5 rounded-xl bg-cyan-500 text-slate-950 font-bold flex items-center gap-1 cursor-pointer active:scale-95"
+        >
+          <Plus class="w-3.5 h-3.5" /> Tambah Jadwal
+        </button>
+        <button type="button" on:click={() => (activeSchedDb = null)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer">
+          Tutup
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if activeBackupDb}
+  {@const modalBackups = dbHistory.filter((b) => b.connection_id === activeBackupDb?.id)}
+  <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-lg max-h-[85vh] flex flex-col gap-3 text-xs">
+      <div class="flex items-center justify-between pb-2 border-b border-slate-800">
+        <div>
+          <h3 class="text-sm font-bold text-white">Backup History: {activeBackupDb.name}</h3>
+          <p class="text-[11px] text-slate-400">Riwayat backup manual &amp; terjadwal (.sql.gz)</p>
+        </div>
+        <button type="button" on:click={() => (activeBackupDb = null)} class="text-slate-400 hover:text-white cursor-pointer">
+          <X class="w-4 h-4" />
+        </button>
+      </div>
+      <div class="flex-1 overflow-y-auto space-y-1.5">
+        {#if modalBackups.length === 0}
+          <div class="p-4 text-center text-slate-400 bg-slate-950/60 rounded-xl border border-slate-800">
+            Belum ada riwayat backup untuk database ini.
+          </div>
+        {:else}
+          {#each modalBackups as bk (bk.id)}
+            <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+              <div class="min-w-0">
+                <div class="font-mono text-slate-200 truncate">{bk.file_path.split(/[\\/]/).pop()}</div>
+                <div class="text-[11px] text-slate-400">
+                  {new Date(bk.created_at * 1000).toLocaleString()} • {Math.round(bk.size_bytes / 1024)} KB
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={restoringDbId === activeBackupDb.id}
+                on:click={() => activeBackupDb && restoreSpecificBackup(activeBackupDb, bk.file_path)}
+                class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 font-semibold shrink-0 cursor-pointer active:scale-95"
+              >
+                {restoringDbId === activeBackupDb.id ? "Restoring..." : "Restore"}
+              </button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+      <div class="flex justify-between items-center pt-2 border-t border-slate-800">
+        <button
+          type="button"
+          disabled={backingUpDbId === activeBackupDb.id}
+          on:click={() => activeBackupDb && backupDbNow(activeBackupDb.id)}
+          class="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-bold flex items-center gap-1 cursor-pointer active:scale-95 disabled:opacity-60"
+        >
+          {#if backingUpDbId === activeBackupDb.id}
+            <Loader2 class="w-3.5 h-3.5 animate-spin" />
+          {:else}
+            <Download class="w-3.5 h-3.5" />
+          {/if}
+          <span>Backup Sekarang</span>
+        </button>
+        <button type="button" on:click={() => (activeBackupDb = null)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer">
+          Tutup
+        </button>
       </div>
     </div>
   </div>

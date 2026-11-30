@@ -544,6 +544,7 @@
         },
       );
 
+      let pendingNotifChatRoom: { peerId: string; at: number } | null = null;
       await raydropApi.listenEvent<ChatMessage>(
         "chat_message_received",
         async (msg) => {
@@ -577,7 +578,12 @@
                 win.isVisible().catch(() => true),
                 win.isMinimized().catch(() => false),
               ]);
-              if (!isVis || isMin) {
+              const hasFocus = typeof document !== "undefined" ? document.hasFocus() : true;
+              if (!isVis || isMin || !hasFocus) {
+                pendingNotifChatRoom = {
+                  peerId: msg.peer_device_id,
+                  at: Date.now(),
+                };
                 activeMainTab.set("chat");
                 activeChatPeerId.set(msg.peer_device_id);
               }
@@ -758,19 +764,40 @@
       30 * 60 * 1000,
     );
 
-    // Re-check whenever the user unhides or focuses the Raydrop window from tray (with 60s cooldown)
+    // Re-check whenever the user unhides or focuses the Raydrop window from tray/notification
+    const focusPendingChatRoom = () => {
+      if (pendingNotifChatRoom && Date.now() - pendingNotifChatRoom.at < 120_000) {
+        const pid = pendingNotifChatRoom.peerId;
+        pendingNotifChatRoom = null;
+        activeMainTab.set("chat");
+        activeChatPeerId.set(pid);
+        markChatRead(pid).catch(() => {});
+      }
+    };
+
     let lastFocusUpdateCheck = Date.now();
     const handleWindowFocus = () => {
+      focusPendingChatRoom();
       const now = Date.now();
       if (now - lastFocusUpdateCheck < 60_000) return;
       lastFocusUpdateCheck = now;
       checkForUpdates(false).catch(() => {});
     };
     window.addEventListener("focus", handleWindowFocus);
+    let unlistenNativeFocus: (() => void) | null = null;
+    getCurrentWindow()
+      .onFocusChanged(({ payload: focused }) => {
+        if (focused) focusPendingChatRoom();
+      })
+      .then((unlisten) => {
+        unlistenNativeFocus = unlisten;
+      })
+      .catch(() => {});
 
     return () => {
       clearInterval(updateInterval);
       window.removeEventListener("focus", handleWindowFocus);
+      if (unlistenNativeFocus) unlistenNativeFocus();
       window.removeEventListener("dragenter", preventBrowserDragDefault);
       window.removeEventListener("dragover", preventBrowserDragDefault);
       window.removeEventListener("drop", preventBrowserDragDefault);

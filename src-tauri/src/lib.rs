@@ -894,6 +894,8 @@ pub fn run() {
             uptime_monitor::uptime_check_now,
             uptime_monitor::uptime_export_status_html,
             uptime_monitor::uptime_publish_status_page,
+            remote_input::check_vigem_installed,
+            remote_input::install_vigem_driver,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Raydrop Tauri application")

@@ -2,6 +2,12 @@
   import { onMount, tick, onDestroy } from "svelte";
   import { openWithLastDir } from "../utils/filePicker";
   import { convertFileSrc } from "@tauri-apps/api/core";
+  import VoiceRecorderBar from "./VoiceRecorderBar.svelte";
+  import {
+    createInitialVoiceLevels,
+    startVoiceMeter,
+    type VoiceMeterHandle,
+  } from "../utils/voice-meter";
   import {
     Send,
     Paperclip,
@@ -180,23 +186,21 @@
   let isSavingGroupSettings = false;
 
   let isRecordingVoice = false;
+  let isRecordingPaused = false;
   let isSendingVoice = false;
   let recordingDuration = 0;
   let recordingTimer: any = null;
   let mediaRecorder: MediaRecorder | null = null;
   let audioStream: MediaStream | null = null;
   let audioChunks: Blob[] = [];
-
-  function formatVoiceDuration(sec: number): string {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m}:${s < 10 ? "0" : ""}${s}`;
-  }
+  let voiceLevels: number[] = createInitialVoiceLevels();
+  let voiceMeter: VoiceMeterHandle | null = null;
 
   async function startVoiceRecording() {
     if (isRecordingVoice || isSendingVoice) return;
     try {
       audioChunks = [];
+      voiceLevels = createInitialVoiceLevels();
       audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
       try {
         mediaRecorder = new MediaRecorder(audioStream, {
@@ -210,18 +214,52 @@
       };
       mediaRecorder.start(200);
       isRecordingVoice = true;
+      isRecordingPaused = false;
       recordingDuration = 0;
       recordingTimer = setInterval(() => {
-        recordingDuration += 1;
+        if (!isRecordingPaused) {
+          recordingDuration += 1;
+        }
       }, 1000);
+      voiceMeter = startVoiceMeter(audioStream, (level) => {
+        if (!isRecordingPaused) {
+          voiceLevels = [...voiceLevels.slice(1), level];
+        }
+      });
     } catch (err: any) {
       console.error("Microphone error:", err);
       alert("Could not access microphone: " + (err?.message || String(err)));
     }
   }
 
+  function toggleVoicePause() {
+    if (!mediaRecorder || !isRecordingVoice || isSendingVoice) return;
+    try {
+      if (isRecordingPaused) {
+        if (mediaRecorder.state === "paused") mediaRecorder.resume();
+        isRecordingPaused = false;
+      } else {
+        if (mediaRecorder.state === "recording") mediaRecorder.pause();
+        isRecordingPaused = true;
+      }
+    } catch (err) {
+      console.warn("Pause/resume voice recording failed:", err);
+    }
+  }
+
+  function stopVoiceMeterAndTimer() {
+    if (recordingTimer) {
+      clearInterval(recordingTimer);
+      recordingTimer = null;
+    }
+    if (voiceMeter) {
+      voiceMeter.stop();
+      voiceMeter = null;
+    }
+  }
+
   function cancelVoiceRecording() {
-    if (recordingTimer) clearInterval(recordingTimer);
+    stopVoiceMeterAndTimer();
     if (mediaRecorder && mediaRecorder.state !== "inactive") {
       mediaRecorder.onstop = null;
       mediaRecorder.stop();
@@ -233,7 +271,9 @@
     mediaRecorder = null;
     audioChunks = [];
     isRecordingVoice = false;
+    isRecordingPaused = false;
     recordingDuration = 0;
+    voiceLevels = createInitialVoiceLevels();
   }
 
   function blobToDataUrl(blob: Blob): Promise<string> {
@@ -253,7 +293,7 @@
 
   function sendVoiceRecording() {
     if (!mediaRecorder || !audioStream || isSendingVoice) return;
-    if (recordingTimer) clearInterval(recordingTimer);
+    stopVoiceMeterAndTimer();
 
     const recorder = mediaRecorder;
     const stream = audioStream;
@@ -279,13 +319,15 @@
         mediaRecorder = null;
         audioChunks = [];
         isRecordingVoice = false;
+        isRecordingPaused = false;
         isSendingVoice = false;
         recordingDuration = 0;
+        voiceLevels = createInitialVoiceLevels();
       }
     };
 
     try {
-      if (recorder.state === "recording") {
+      if (recorder.state === "recording" || recorder.state === "paused") {
         try {
           recorder.requestData();
         } catch (_) {}
@@ -3056,48 +3098,15 @@
           </div>
         {:else if isRecordingVoice}
           <!-- Voice Recording Active Bar -->
-          <div
-            class="flex items-center justify-between gap-3 p-2.5 sm:p-3 bg-slate-900 border border-rose-500/40 rounded-2xl shadow-xl shadow-rose-950/20"
-          >
-            <div class="flex items-center gap-3">
-              <span class="relative flex h-3 w-3">
-                <span
-                  class="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"
-                ></span>
-                <span
-                  class="relative inline-flex rounded-full h-3 w-3 bg-rose-500"
-                ></span>
-              </span>
-              <span class="text-xs font-mono font-bold text-rose-400">
-                REC {formatVoiceDuration(recordingDuration)}
-              </span>
-              <span class="text-[11px] text-slate-400 hidden sm:inline"
-                >Recording Quick Voice Note...</span
-              >
-            </div>
-
-            <div class="flex items-center gap-2">
-              <button
-                type="button"
-                on:click={cancelVoiceRecording}
-                class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-rose-400 text-xs transition flex items-center gap-1.5 cursor-pointer border border-slate-700"
-                title="Discard voice note"
-              >
-                <Trash2 class="w-3.5 h-3.5" />
-                <span>Discard</span>
-              </button>
-              <button
-                type="button"
-                disabled={isSendingVoice}
-                on:click={sendVoiceRecording}
-                class="px-4 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 hover:from-rose-500 hover:to-rose-400 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-rose-600/30 transition flex items-center gap-1.5 cursor-pointer active:scale-95"
-                title="Send voice note"
-              >
-                <Send class="w-3.5 h-3.5" />
-                <span>{isSendingVoice ? "Sending..." : "Send Note"}</span>
-              </button>
-            </div>
-          </div>
+          <VoiceRecorderBar
+            durationSecs={recordingDuration}
+            levels={voiceLevels}
+            paused={isRecordingPaused}
+            sending={isSendingVoice}
+            on:cancel={cancelVoiceRecording}
+            on:togglePause={toggleVoicePause}
+            on:send={sendVoiceRecording}
+          />
         {:else}
           <form
             on:submit|preventDefault={handleSendMessage}

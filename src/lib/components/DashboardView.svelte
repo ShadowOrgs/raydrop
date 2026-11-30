@@ -17,6 +17,8 @@
     Minus,
     Globe,
     ShieldCheck,
+    HardDrive,
+    Thermometer,
   } from "lucide-svelte";
   import {
     raydropApi,
@@ -43,7 +45,7 @@
   let telemetry: SystemTelemetry | null = null;
   let analytics: TransferAnalytics | null = null;
   let loading = false;
-  let liveMonitorEnabled = false;
+  let liveMonitorEnabled = true;
   let nowTime = "";
   let dialMode: "reliability" | "cpu" | "ram" = "reliability";
 
@@ -60,12 +62,13 @@
     clockTimer = setInterval(updateClock, 15000);
   });
 
-  async function fetchTelemetry() {
+  async function fetchTelemetry(silent = false) {
     if (!isTauriRuntime) return;
-    loading = true;
+    if (!silent || !telemetry) loading = true;
     try {
       telemetry = await raydropApi.getSystemTelemetry();
-    } catch (_) {
+    } catch (err) {
+      console.error("Failed to fetch system telemetry:", err);
     } finally {
       loading = false;
     }
@@ -80,8 +83,8 @@
 
   function startTelemetryPolling() {
     if (!isTauriRuntime || telemetryTimer) return;
-    fetchTelemetry();
-    telemetryTimer = setInterval(fetchTelemetry, 2000);
+    fetchTelemetry(!telemetry ? false : true);
+    telemetryTimer = setInterval(() => fetchTelemetry(true), 2000);
   }
 
   function stopTelemetryPolling() {
@@ -114,6 +117,8 @@
     }
     if (liveMonitorEnabled) {
       startTelemetryPolling();
+    } else if (!telemetry && isTauriRuntime) {
+      fetchTelemetry(false);
     }
   } else {
     stopPolling();
@@ -325,6 +330,133 @@
           {telemetry ? `${telemetry.cpu_usage_percent.toFixed(1)} %` : "0.0 %"}
         </div>
       </div>
+    </div>
+
+    <!-- Hardware & Storage Monitoring -->
+    <div class="spatial-card rounded-[22px] bg-white/[0.07] backdrop-blur-xl border border-white/[0.14] p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <Cpu class="w-4 h-4 text-sky-400" />
+          <h3 class="text-xs font-bold text-white uppercase tracking-wider">Hardware &amp; Storage</h3>
+        </div>
+        {#if telemetry}
+          <span class="text-[11px] font-mono text-white/60">
+            {telemetry.os_name} {telemetry.os_version} • {telemetry.arch}
+          </span>
+        {:else}
+          <span class="text-[11px] font-mono text-white/50">Memuat data hardware...</span>
+        {/if}
+      </div>
+
+      {#if telemetry}
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <!-- CPU Detail -->
+          <div class="rounded-xl bg-black/25 border border-white/[0.08] p-3 space-y-2">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="text-white/65 flex items-center gap-1.5">
+                <Cpu class="w-3.5 h-3.5 text-sky-400" /> CPU
+              </span>
+              <span class="font-mono font-bold text-white">{telemetry.cpu_usage_percent.toFixed(1)}%</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div
+                class="h-full rounded-full bg-sky-400 transition-all duration-300"
+                style="width: {Math.min(100, Math.max(2, telemetry.cpu_usage_percent))}%"
+              ></div>
+            </div>
+            <div class="text-[10px] text-white/60 truncate" title={telemetry.cpu_brand}>
+              {telemetry.cpu_brand}
+            </div>
+            <div class="flex items-center justify-between text-[10px] font-mono text-white/55">
+              <span>{telemetry.cpu_cores_physical}C / {telemetry.cpu_cores_logical}T • {telemetry.cpu_freq_mhz} MHz</span>
+              {#if telemetry.cpu_temp_celsius != null}
+                <span class="inline-flex items-center gap-0.5 text-amber-300">
+                  <Thermometer class="w-3 h-3" /> {telemetry.cpu_temp_celsius.toFixed(0)}°C
+                </span>
+              {/if}
+            </div>
+          </div>
+
+          <!-- RAM Detail -->
+          <div class="rounded-xl bg-black/25 border border-white/[0.08] p-3 space-y-2">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="text-white/65 flex items-center gap-1.5">
+                <MemoryStick class="w-3.5 h-3.5 text-emerald-400" /> Memory (RAM)
+              </span>
+              <span class="font-mono font-bold text-white">{telemetry.ram_usage_percent.toFixed(1)}%</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div
+                class="h-full rounded-full bg-emerald-400 transition-all duration-300"
+                style="width: {Math.min(100, Math.max(2, telemetry.ram_usage_percent))}%"
+              ></div>
+            </div>
+            <div class="text-[11px] font-mono text-white/85">
+              {formatBytes(telemetry.ram_used_bytes)} / {formatBytes(telemetry.ram_total_bytes)}
+            </div>
+            <div class="text-[10px] font-mono text-white/55">
+              Swap: {telemetry.swap_total_bytes > 0
+                ? `${formatBytes(telemetry.swap_used_bytes)} / ${formatBytes(telemetry.swap_total_bytes)}`
+                : "N/A"}
+            </div>
+          </div>
+
+          <!-- GPU & System -->
+          <div class="rounded-xl bg-black/25 border border-white/[0.08] p-3 space-y-2">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="text-white/65 flex items-center gap-1.5">
+                <Activity class="w-3.5 h-3.5 text-indigo-400" /> GPU &amp; Host
+              </span>
+              {#if telemetry.gpu_usage_percent > 0}
+                <span class="font-mono font-bold text-white">{telemetry.gpu_usage_percent.toFixed(1)}%</span>
+              {/if}
+            </div>
+            <div class="text-[11px] font-medium text-white/90 truncate" title={telemetry.gpu_name}>
+              {telemetry.gpu_name}
+            </div>
+            <div class="text-[10px] font-mono text-white/60 truncate">
+              Host: {telemetry.hostname}
+            </div>
+            <div class="text-[10px] font-mono text-white/55 truncate">
+              Kernel: {telemetry.kernel_version || "-"}
+            </div>
+          </div>
+        </div>
+
+        <!-- Disks / Storage -->
+        {#if telemetry.disks && telemetry.disks.length > 0}
+          <div class="space-y-2 pt-1">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-white/55 flex items-center gap-1.5">
+              <HardDrive class="w-3.5 h-3.5 text-cyan-400" />
+              <span>Storage ({telemetry.disks.length})</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {#each telemetry.disks as d (d.mount_point)}
+                <div class="rounded-xl bg-black/25 border border-white/[0.08] p-2.5 space-y-1.5">
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <span class="font-mono font-semibold text-white truncate" title="{d.name} ({d.mount_point})">
+                      {d.mount_point}
+                    </span>
+                    <span class="font-mono text-[10px] {d.usage_percent > 90 ? 'text-rose-400' : 'text-cyan-300'} shrink-0">
+                      {d.usage_percent.toFixed(0)}%
+                    </span>
+                  </div>
+                  <div class="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      class="h-full rounded-full transition-all duration-300 {d.usage_percent > 90 ? 'bg-rose-400' : 'bg-cyan-400'}"
+                      style="width: {Math.min(100, Math.max(2, d.usage_percent))}%"
+                    ></div>
+                  </div>
+                  <div class="flex items-center justify-between text-[10px] font-mono text-white/55">
+                    <span>{formatBytes(d.used_bytes)} / {formatBytes(d.total_bytes)}</span>
+                    <span>Free {formatBytes(d.available_bytes)}</span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      {/if}
     </div>
 
     <!-- Bottom Row: 4 Interactive Spatial Quick-Tiles (with visionOS pill switches) -->

@@ -5426,7 +5426,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "raydrop"
-version = "1.2.103"
+version = "1.2.104"
 dependencies = [
  "arboard",
  "async-trait",
@@ -5474,6 +5474,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "vigem-client",
  "walkdir",
  "winreg 0.52.0",
  "x25519-dalek",
@@ -7897,6 +7898,15 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vigem-client"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b857e6f99efe1e1eb1e4dfb035de8ae7ec8ec56bd1928edcbd7c6e4427634d52"
+dependencies = [
+ "winapi",
+]
 
 [[package]]
 name = "vswhom"

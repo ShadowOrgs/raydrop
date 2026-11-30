@@ -540,9 +540,10 @@ pub async fn dbm_install_tool(
         "adminer" => {
             let dir = root.join("adminer");
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let bytes = download_bytes("https://github.com/vrana/adminer/releases/latest/download/adminer.php")
-                .await
-                .or(download_bytes("https://www.adminer.org/latest.php").await)?;
+            let bytes = match download_bytes("https://www.adminer.org/latest.php").await {
+                Ok(b) => b,
+                Err(_) => download_bytes("https://github.com/vrana/adminer/releases/latest/download/adminer.php").await?,
+            };
             std::fs::write(dir.join("adminer.php"), &bytes).map_err(|e| e.to_string())?;
             // Create index.php wrapper that redirects to adminer.php
             let _ = std::fs::write(dir.join("index.php"), b"<?php include __DIR__ . '/adminer.php';");
@@ -559,24 +560,45 @@ pub async fn dbm_install_tool(
             let url = if cfg!(target_os = "windows") {
                 "https://github.com/sosedoff/pgweb/releases/latest/download/pgweb_windows_amd64.zip"
             } else if cfg!(target_os = "macos") {
-                "https://github.com/sosedoff/pgweb/releases/latest/download/pgweb_darwin_arm64.zip"
+                if cfg!(target_arch = "aarch64") {
+                    "https://github.com/sosedoff/pgweb/releases/latest/download/pgweb_darwin_arm64.zip"
+                } else {
+                    "https://github.com/sosedoff/pgweb/releases/latest/download/pgweb_darwin_amd64.zip"
+                }
+            } else if cfg!(target_arch = "aarch64") {
+                "https://github.com/sosedoff/pgweb/releases/latest/download/pgweb_linux_arm64.zip"
             } else {
                 "https://github.com/sosedoff/pgweb/releases/latest/download/pgweb_linux_amd64.zip"
             };
             let bytes = download_bytes(url).await?;
             extract_zip_bytes(&bytes, &dir, false)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for e in entries.flatten() {
+
+            // pgweb release zips contain `pgweb_windows_amd64` (no .exe) / `pgweb_linux_amd64` / `pgweb_darwin_arm64`.
+            // Rename the extracted binary to `pgweb.exe` (Windows) or `pgweb` (Unix) so detection & execution succeed.
+            let target_bin = dir.join(if cfg!(target_os = "windows") { "pgweb.exe" } else { "pgweb" });
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    let path = e.path();
+                    if path.is_file() && path != target_bin {
                         if let Some(n) = e.file_name().to_str() {
                             if n.starts_with("pgweb") {
-                                let _ = std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o755));
+                                if target_bin.exists() {
+                                    let _ = std::fs::remove_file(&target_bin);
+                                }
+                                std::fs::rename(&path, &target_bin).map_err(|err| err.to_string())?;
+                                break;
                             }
                         }
                     }
                 }
+            }
+            if !target_bin.is_file() {
+                return Err("pgweb binary was not found after extracting archive.".to_string());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755));
             }
         }
         "sqlite_client" => {
@@ -594,9 +616,10 @@ pub async fn dbm_install_tool(
                 return Err("Please install PHP CLI via apt/brew (`sudo apt install php-cli php-mysqli php-pgsql` or `brew install php`).".to_string());
             }
             let dir = root.join("php");
-            let bytes = download_bytes("https://windows.php.net/downloads/releases/latest/php-8.3-nts-Win32-vs16-x64.zip")
-                .await
-                .or(download_bytes("https://windows.php.net/downloads/releases/archives/php-8.3.14-nts-Win32-vs16-x64.zip").await)?;
+            let bytes = match download_bytes("https://windows.php.net/downloads/releases/archives/php-8.3.14-nts-Win32-vs16-x64.zip").await {
+                Ok(b) => b,
+                Err(_) => download_bytes("https://windows.php.net/downloads/releases/latest/php-8.3-nts-Win32-vs16-x64.zip").await?,
+            };
             extract_zip_bytes(&bytes, &dir, false)?;
             let ini = "extension_dir = \"ext\"\nextension=mysqli\nextension=pdo_mysql\nextension=pdo_pgsql\nextension=pgsql\nextension=pdo_sqlite\nextension=sqlite3\nextension=mbstring\nextension=openssl\n";
             let _ = std::fs::write(dir.join("php.ini"), ini.as_bytes());

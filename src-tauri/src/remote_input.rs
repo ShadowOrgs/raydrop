@@ -1058,7 +1058,135 @@ pub fn simulate_mouse_move_relative(dx: i32, dy: i32) -> Result<(), String> {
     }
 }
 
-/// Maps Gamepad state (from Web Gamepad API) to native WASD + Mouse + Gaming keys on Windows host
+#[cfg(target_os = "windows")]
+static VIGEM_TARGET: std::sync::OnceLock<
+    std::sync::Mutex<Option<vigem_client::Xbox360Wired<vigem_client::Client>>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn try_send_vigem_gamepad(
+    buttons: u32,
+    lx: f32,
+    ly: f32,
+    rx: f32,
+    ry: f32,
+    lt: f32,
+    rt: f32,
+) -> bool {
+    let lock = VIGEM_TARGET.get_or_init(|| std::sync::Mutex::new(None));
+    let Ok(mut guard) = lock.lock() else {
+        return false;
+    };
+    if guard.is_none() {
+        if let Ok(client) = vigem_client::Client::connect() {
+            let mut target =
+                vigem_client::Xbox360Wired::new(client, vigem_client::TargetId::XBOX360_WIRED);
+            if target.plugin().is_ok() && target.wait_ready().is_ok() {
+                *guard = Some(target);
+            }
+        }
+    }
+    let Some(target) = guard.as_mut() else {
+        return false;
+    };
+
+    let mut xbtn: u16 = 0;
+    if (buttons & (1 << 0)) != 0 { xbtn |= vigem_client::XButtons::A; }
+    if (buttons & (1 << 1)) != 0 { xbtn |= vigem_client::XButtons::B; }
+    if (buttons & (1 << 2)) != 0 { xbtn |= vigem_client::XButtons::X; }
+    if (buttons & (1 << 3)) != 0 { xbtn |= vigem_client::XButtons::Y; }
+    if (buttons & (1 << 4)) != 0 { xbtn |= vigem_client::XButtons::LB; }
+    if (buttons & (1 << 5)) != 0 { xbtn |= vigem_client::XButtons::RB; }
+    if (buttons & (1 << 8)) != 0 { xbtn |= vigem_client::XButtons::BACK; }
+    if (buttons & (1 << 9)) != 0 { xbtn |= vigem_client::XButtons::START; }
+    if (buttons & (1 << 10)) != 0 { xbtn |= vigem_client::XButtons::LTHUMB; }
+    if (buttons & (1 << 11)) != 0 { xbtn |= vigem_client::XButtons::RTHUMB; }
+    if (buttons & (1 << 12)) != 0 { xbtn |= vigem_client::XButtons::UP; }
+    if (buttons & (1 << 13)) != 0 { xbtn |= vigem_client::XButtons::DOWN; }
+    if (buttons & (1 << 14)) != 0 { xbtn |= vigem_client::XButtons::LEFT; }
+    if (buttons & (1 << 15)) != 0 { xbtn |= vigem_client::XButtons::RIGHT; }
+    if (buttons & (1 << 16)) != 0 { xbtn |= vigem_client::XButtons::GUIDE; }
+
+    let l_trig = if (buttons & (1 << 6)) != 0 {
+        255u8
+    } else {
+        (lt.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    let r_trig = if (buttons & (1 << 7)) != 0 {
+        255u8
+    } else {
+        (rt.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+
+    let gamepad = vigem_client::XGamepad {
+        buttons: vigem_client::XButtons { raw: xbtn },
+        left_trigger: l_trig,
+        right_trigger: r_trig,
+        thumb_lx: (lx.clamp(-1.0, 1.0) * 32767.0).round() as i16,
+        thumb_ly: (-ly.clamp(-1.0, 1.0) * 32767.0).round() as i16,
+        thumb_rx: (rx.clamp(-1.0, 1.0) * 32767.0).round() as i16,
+        thumb_ry: (-ry.clamp(-1.0, 1.0) * 32767.0).round() as i16,
+    };
+
+    if target.update(&gamepad).is_err() {
+        *guard = None;
+        return false;
+    }
+    true
+}
+
+#[tauri::command]
+pub fn check_vigem_installed() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        vigem_client::Client::connect().is_ok()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+pub async fn install_vigem_driver() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let url = "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe";
+        let resp = reqwest::get(url)
+            .await
+            .map_err(|e| format!("Failed to download ViGEmBus driver: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("Download failed: HTTP {}", resp.status()));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        let exe_path = std::env::temp_dir().join("ViGEmBusSetup.exe");
+        std::fs::write(&exe_path, &bytes).map_err(|e| e.to_string())?;
+        let escaped = exe_path.to_string_lossy().replace('\'', "''");
+        let ps = format!(
+            "$p = Start-Process -FilePath '{}' -ArgumentList '/passive','/norestart' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+            escaped
+        );
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|e| format!("Failed to run ViGEmBus installer: {}", e))?;
+        let _ = std::fs::remove_file(&exe_path);
+        if out.status.success() || check_vigem_installed() {
+            Ok("ViGEmBus Xbox 360 Virtual Gamepad Driver installed!".to_string())
+        } else {
+            Err("ViGEmBus installation was cancelled or failed.".to_string())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("ViGEmBus is only required on Windows Host.".to_string())
+    }
+}
+
+/// Maps Gamepad state (from Web Gamepad API) to real Virtual Xbox 360 Controller (ViGEmBus)
+/// or falls back to native WASD + Mouse + Gaming keys if ViGEmBus is not installed.
 pub fn simulate_gamepad_input(
     buttons: u32,
     lx: f32,
@@ -1070,6 +1198,9 @@ pub fn simulate_gamepad_input(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        if try_send_vigem_gamepad(buttons, lx, ly, rx, ry, lt, rt) {
+            return Ok(());
+        }
         use std::sync::atomic::{AtomicU32, Ordering};
         static PREV_MASK: AtomicU32 = AtomicU32::new(0);
 

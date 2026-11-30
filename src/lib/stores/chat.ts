@@ -153,7 +153,9 @@ export function addChatToast(msg: ChatMessage, peerName: string) {
     peerName,
     content: msg.content?.startsWith('data:image/')
       ? '🖼️ [Clipboard Image]'
-      : msg.content || (msg.msg_type === 'file_transfer' ? '📎 Sent a file' : 'New message'),
+      : msg.msg_type === 'audio' || msg.content?.startsWith('data:audio/')
+        ? '🎤 [Send Voice]'
+        : msg.content || (msg.msg_type === 'file_transfer' ? '📎 Sent a file' : 'New message'),
     timestamp: Date.now(),
   };
 

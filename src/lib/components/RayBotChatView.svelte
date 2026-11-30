@@ -1,11 +1,17 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, onDestroy, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import { marked } from "marked";
   import { raydropApi, type AiMcpConfig } from "../utils/tauri-ipc";
   import { cloudMyDevices, appSettings } from "../stores/state";
+  import VoiceRecorderBar from "./VoiceRecorderBar.svelte";
+  import {
+    createInitialVoiceLevels,
+    startVoiceMeter,
+    type VoiceMeterHandle,
+  } from "../utils/voice-meter";
   import {
     Bot,
     Laptop,
@@ -174,11 +180,16 @@
 
   // Voice recording state
   let recording = false;
+  let recordingPaused = false;
+  let sendingVoice = false;
   let mediaRecorder: MediaRecorder | null = null;
+  let voiceStream: MediaStream | null = null;
   let voiceChunks: Blob[] = [];
   let speechRec: any = null;
   let recordSecs = 0;
   let recordTimer: any = null;
+  let voiceLevels: number[] = createInitialVoiceLevels();
+  let voiceMeter: VoiceMeterHandle | null = null;
 
   const QUICK_PROMPTS = [
     "Putar lagu lo-fi chill di RayAmp",
@@ -398,50 +409,139 @@
     }
   }
 
+  function stopVoiceHelpers() {
+    if (recordTimer) {
+      clearInterval(recordTimer);
+      recordTimer = null;
+    }
+    if (voiceMeter) {
+      voiceMeter.stop();
+      voiceMeter = null;
+    }
+    try {
+      speechRec?.stop();
+    } catch {}
+    speechRec = null;
+  }
+
+  function cancelVoiceRecord() {
+    stopVoiceHelpers();
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      mediaRecorder.onstop = null;
+      mediaRecorder.stop();
+    }
+    if (voiceStream) {
+      voiceStream.getTracks().forEach((t) => t.stop());
+    }
+    voiceStream = null;
+    mediaRecorder = null;
+    voiceChunks = [];
+    recording = false;
+    recordingPaused = false;
+    recordSecs = 0;
+    voiceLevels = createInitialVoiceLevels();
+  }
+
+  function toggleVoicePause() {
+    if (!mediaRecorder || !recording || sendingVoice) return;
+    try {
+      if (recordingPaused) {
+        if (mediaRecorder.state === "paused") mediaRecorder.resume();
+        recordingPaused = false;
+      } else {
+        if (mediaRecorder.state === "recording") mediaRecorder.pause();
+        recordingPaused = true;
+      }
+    } catch {}
+  }
+
+  function sendVoiceRecord() {
+    if (!mediaRecorder || !recording || sendingVoice) return;
+    stopVoiceHelpers();
+    sendingVoice = true;
+    const durationAtSend = recordSecs;
+    const recorder = mediaRecorder;
+    const stream = voiceStream;
+    const mime = recorder.mimeType || "audio/webm";
+
+    recorder.onstop = async () => {
+      try {
+        stream?.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(voiceChunks, { type: mime });
+        if (blob.size > 0) {
+          const dataUrl = await readBlobAsDataUrl(blob);
+          pendingAttachments = [
+            ...pendingAttachments,
+            {
+              kind: "voice",
+              name: `voice-${durationAtSend}s.webm`,
+              path: "",
+              mime,
+              data_url: dataUrl,
+              size_bytes: blob.size,
+            },
+          ];
+          await tick();
+          await sendMessage();
+        }
+      } catch (e) {
+        errorMsg = `Failed to send voice: ${e}`;
+      } finally {
+        voiceStream = null;
+        mediaRecorder = null;
+        voiceChunks = [];
+        recording = false;
+        recordingPaused = false;
+        sendingVoice = false;
+        recordSecs = 0;
+        voiceLevels = createInitialVoiceLevels();
+      }
+    };
+
+    try {
+      if (recorder.state === "recording" || recorder.state === "paused") {
+        try {
+          recorder.requestData();
+        } catch {}
+        recorder.stop();
+      } else {
+        sendingVoice = false;
+      }
+    } catch (e) {
+      sendingVoice = false;
+      errorMsg = `Failed to stop recording: ${e}`;
+    }
+  }
+
   async function toggleVoiceRecord() {
     if (recording) {
-      mediaRecorder?.stop();
-      try {
-        speechRec?.stop();
-      } catch {}
-      recording = false;
-      if (recordTimer) {
-        clearInterval(recordTimer);
-        recordTimer = null;
-      }
+      sendVoiceRecord();
       return;
     }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voiceStream = stream;
       voiceChunks = [];
+      voiceLevels = createInitialVoiceLevels();
       mediaRecorder = new MediaRecorder(stream);
       mediaRecorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) voiceChunks.push(ev.data);
       };
-      mediaRecorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(voiceChunks, { type: "audio/webm" });
-        const dataUrl = await readBlobAsDataUrl(blob);
-        pendingAttachments = [
-          ...pendingAttachments,
-          {
-            kind: "voice",
-            name: `voice-${recordSecs}s.webm`,
-            path: "",
-            mime: "audio/webm",
-            data_url: dataUrl,
-            size_bytes: blob.size,
-          },
-        ];
-        recordSecs = 0;
-      };
-      mediaRecorder.start();
+      mediaRecorder.start(200);
       recording = true;
+      recordingPaused = false;
       recordSecs = 0;
       recordTimer = setInterval(() => {
-        recordSecs += 1;
+        if (!recordingPaused) {
+          recordSecs += 1;
+        }
       }, 1000);
+      voiceMeter = startVoiceMeter(stream, (level) => {
+        if (!recordingPaused) {
+          voiceLevels = [...voiceLevels.slice(1), level];
+        }
+      });
 
       // Optional live speech-to-text if supported by WebView
       const SpeechRecognitionCtor =
@@ -469,6 +569,10 @@
       errorMsg = `Microphone unavailable: ${e}`;
     }
   }
+
+  onDestroy(() => {
+    cancelVoiceRecord();
+  });
 
   function removeAttachment(idx: number) {
     pendingAttachments = pendingAttachments.filter((_, i) => i !== idx);
@@ -901,66 +1005,71 @@
         </div>
       {/if}
 
-      <div class="flex items-end gap-2">
-        <button
-          type="button"
-          on:click={handleAttachFile}
-          title="Attach File"
-          class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition active:scale-95 cursor-pointer"
-        >
-          <Paperclip class="w-4 h-4" />
-        </button>
-        <label
-          title="Attach Image"
-          class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition active:scale-95 cursor-pointer"
-        >
-          <ImageIcon class="w-4 h-4" />
-          <input type="file" accept="image/*" multiple class="hidden" on:change={handleImageInputChange} />
-        </label>
-        <button
-          type="button"
-          on:click={toggleVoiceRecord}
-          title={recording ? "Stop Voice Recording" : "Record Voice / Dictate"}
-          class="p-2.5 rounded-xl transition active:scale-95 flex items-center gap-1 cursor-pointer {recording
-            ? 'bg-rose-600 text-white animate-pulse'
-            : 'bg-slate-800 hover:bg-slate-700 text-slate-300'}"
-        >
-          {#if recording}
-            <Square class="w-4 h-4" />
-            <span class="text-[11px] font-mono">{recordSecs}s</span>
-          {:else}
-            <Mic class="w-4 h-4" />
-          {/if}
-        </button>
-
-        <textarea
-          bind:value={inputText}
-          rows="1"
-          on:paste={handlePaste}
-          on:keydown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              sendMessage();
-            }
-          }}
-          placeholder="Message RayBot... (Ctrl+V to paste image, Enter to send)"
-          class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white resize-none max-h-32 focus:outline-none focus:border-cyan-500"
+      {#if recording}
+        <VoiceRecorderBar
+          durationSecs={recordSecs}
+          levels={voiceLevels}
+          paused={recordingPaused}
+          sending={sendingVoice}
+          on:cancel={cancelVoiceRecord}
+          on:togglePause={toggleVoicePause}
+          on:send={sendVoiceRecord}
         />
+      {:else}
+        <div class="flex items-end gap-2">
+          <button
+            type="button"
+            on:click={handleAttachFile}
+            title="Attach File"
+            class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition active:scale-95 cursor-pointer"
+          >
+            <Paperclip class="w-4 h-4" />
+          </button>
+          <label
+            title="Attach Image"
+            class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition active:scale-95 cursor-pointer"
+          >
+            <ImageIcon class="w-4 h-4" />
+            <input type="file" accept="image/*" multiple class="hidden" on:change={handleImageInputChange} />
+          </label>
+          <button
+            type="button"
+            on:click={toggleVoiceRecord}
+            title="Record Voice / Dictate"
+            class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition active:scale-95 flex items-center gap-1 cursor-pointer"
+          >
+            <Mic class="w-4 h-4" />
+          </button>
 
-        <button
-          type="button"
-          disabled={sending || (!inputText.trim() && pendingAttachments.length === 0)}
-          on:click={() => sendMessage()}
-          class="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer"
-        >
-          {#if sending}
-            <Loader2 class="w-4 h-4 animate-spin" />
-          {:else}
-            <Send class="w-4 h-4" />
-          {/if}
-          <span>Send</span>
-        </button>
-      </div>
+          <textarea
+            bind:value={inputText}
+            rows="1"
+            on:paste={handlePaste}
+            on:keydown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+              }
+            }}
+            placeholder="Message RayBot... (Ctrl+V to paste image, Enter to send)"
+            class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white resize-none max-h-32 focus:outline-none focus:border-cyan-500"
+          />
+
+          <button
+            type="button"
+            disabled={sending || (!inputText.trim() && pendingAttachments.length === 0)}
+            on:click={() => sendMessage()}
+            class="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer"
+          >
+            {#if sending}
+              <Loader2 class="w-4 h-4 animate-spin" />
+            {:else}
+              <Send class="w-4 h-4" />
+            {/if}
+            <span>Send</span>
+          </button>
+        </div>
+      {/if}
     </div>
   </div>
 </div>
