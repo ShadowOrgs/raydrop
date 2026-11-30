@@ -1559,7 +1559,7 @@ fn run_cli_prompt(
             }
             args.extend(extra_args);
             if use_stdin {
-                args.push("-p=".to_string());
+                args.push("-p=-".to_string());
             } else {
                 args.push(format!("-p={}", effective_prompt));
             }

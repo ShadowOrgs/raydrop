@@ -726,7 +726,7 @@ pub async fn dbm_install_tool(
                 Err(_) => download_bytes("https://windows.php.net/downloads/releases/latest/php-8.3-nts-Win32-vs16-x64.zip").await?,
             };
             extract_zip_bytes(&bytes, &dir, false)?;
-            let ini = "extension_dir = \"ext\"\nextension=mysqli\nextension=pdo_mysql\nextension=pdo_pgsql\nextension=pgsql\nextension=pdo_sqlite\nextension=sqlite3\nextension=mbstring\nextension=openssl\n";
+            let ini = "extension_dir = \"ext\"\nextension=mysqli\nextension=pdo_mysql\nextension=pdo_pgsql\nextension=pgsql\nextension=pdo_sqlite\nextension=sqlite3\nextension=mbstring\nextension=openssl\nupload_max_filesize = 2G\npost_max_size = 2G\nmemory_limit = 2G\nmax_execution_time = 600\nmax_input_time = 600\n";
             let _ = std::fs::write(dir.join("php.ini"), ini.as_bytes());
         }
         _ => {
@@ -823,6 +823,16 @@ pub async fn dbm_launch_admin(
         };
         let child = hidden_cmd(&php)
             .args([
+                "-d",
+                "upload_max_filesize=2G",
+                "-d",
+                "post_max_size=2G",
+                "-d",
+                "memory_limit=2G",
+                "-d",
+                "max_execution_time=600",
+                "-d",
+                "max_input_time=600",
                 "-S",
                 &format!("127.0.0.1:{}", port),
                 "-t",
