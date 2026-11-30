@@ -84,7 +84,7 @@
   function startTelemetryPolling() {
     if (!isTauriRuntime || telemetryTimer) return;
     fetchTelemetry(!telemetry ? false : true);
-    telemetryTimer = setInterval(() => fetchTelemetry(true), 2000);
+    telemetryTimer = setInterval(() => fetchTelemetry(true), 3000);
   }
 
   function stopTelemetryPolling() {

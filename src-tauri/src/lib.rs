@@ -104,10 +104,7 @@ pub fn run() {
             "--auto-select-desktop-capture-source=\"Entire screen\"",
             "--use-fake-ui-for-media-stream",
             "--autoplay-policy=no-user-gesture-required",
-            "--disable-background-timer-throttling",
-            "--disable-backgrounding-occluded-windows",
-            "--disable-renderer-backgrounding",
-            "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes,WebRtcHideLocalIpsWithMdns",
+            "--disable-features=WebRtcHideLocalIpsWithMdns",
         ];
         let mut combined = current_args;
         for switch in &background_and_capture_switches {
@@ -570,11 +567,12 @@ pub fn run() {
             start_mdns_daemon(handle.clone(), state_for_setup.clone());
             start_signaling_daemon(handle.clone(), state_for_setup.clone());
 
-            // Initialize Continuous Real-Time Folder Mirroring (Background Sync) off main thread
+            // Initialize Continuous Real-Time Folder Mirroring (staggered off main thread)
             let handle_sync = handle.clone();
             let state_sync = state_for_setup.clone();
             let fsm = folder_sync_mgr.clone();
             std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
                 fsm.init_all_auto_tasks(handle_sync, state_sync);
             });
 
@@ -593,22 +591,27 @@ pub fn run() {
                 {
                     let handle_ytdlp = handle.clone();
                     tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
                         let _ = crate::media_player::ensure_ytdlp_installed(Some(&handle_ytdlp)).await;
                     });
                 }
                 let handle_llm = handle.clone();
                 let state_llm = state_for_setup.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
                     let _ = tokio::task::spawn_blocking(move || {
                         state_llm.llm_bridge.init_from_db(&handle_llm, &state_llm.db);
                     })
                     .await;
                 });
                 browser_bridge::start_browser_bridge_daemon(handle.clone(), state_for_setup.clone());
-                db_manager::start_db_backup_scheduler(handle.clone(), state_for_setup.clone());
-                uptime_monitor::start_uptime_monitor_loop(handle, state_for_setup);
+                let handle_bg = handle.clone();
+                let state_bg = state_for_setup.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                    db_manager::start_db_backup_scheduler(handle_bg.clone(), state_bg.clone());
+                    uptime_monitor::start_uptime_monitor_loop(handle_bg, state_bg);
+                });
             }
 
             Ok(())

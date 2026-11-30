@@ -95,15 +95,15 @@ def update_release(tag="v1.2.15", title=None, body=None, wait_for_assets=False):
 if __name__ == "__main__":
     wait_flag = "--wait" in sys.argv
     clean_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    tag = clean_args[0] if clean_args else "v1.2.108"
+    tag = clean_args[0] if clean_args else "v1.2.109"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: Live Voice Waveform, Realtime Uptime Sharing, WAMP-Style PHP Settings & DevOps Polish"
+    title = f"Raydrop {tag}: Startup Freeze Fix, Live Voice Waveform, Realtime Uptime & WAMP PHP Settings"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: Live Voice Waveform, Realtime Uptime Sharing, WAMP-Style PHP Settings & DevOps Polish</h2>
+<h2 align="center">Raydrop {tag}: Startup Freeze Fix, Live Voice Waveform, Realtime Uptime & WAMP PHP Settings</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, BitTorrent Swarm Engine & High-Speed Multi-Threaded Download Accelerator.</strong><br/>
@@ -128,7 +128,7 @@ if __name__ == "__main__":
 
 #### 🎙️ Voice Recorder Waveform, Hardware Monitor & UI Polish
 - **Live Voice Waveform (User Chat & RayBot):** Redesigned voice recording with a WhatsApp-style live scrolling audio waveform, timer, pause/resume, cancel, and clean `[Send Voice]` notifications instead of raw base64/MD5 previews.
-- **Dashboard Hardware & Storage Monitor:** Auto-starts live hardware telemetry on Windows, Linux, and macOS with CPU (cores, freq, temp), RAM/Swap, GPU, and per-drive Storage bars.
+- **Dashboard Hardware & Storage Monitor + Startup Freeze Fix:** Auto-starts live hardware telemetry on Windows, Linux, and macOS (CPU, RAM/Swap, GPU, Storage) without process-list overhead, staggered background startup on 4-thread CPUs, and removed WebView2 occlusion-bypass flags to prevent DWM/DXGI freezes on Dual-GPU + Virtual Display systems.
 - **Simplified LLM Bridge & SSH Fullscreen:** Streamlined LLM Bridge into a clean provider list with View/Edit, Remote Peers, and Live Logs modals; added SSH Terminal Fullscreen with persistent top session tabs.
 
 #### 🗄️ Database Manager, SSH & Uptime Realtime Upgrades

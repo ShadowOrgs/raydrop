@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
-use sysinfo::{Components, Disks, Networks, System};
+use sysinfo::{Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiskTelemetry {
@@ -44,6 +44,8 @@ struct MonitorState {
     disks: Disks,
     components: Components,
     last_net_sample: std::time::Instant,
+    last_disk_list_refresh: std::time::Instant,
+    last_sensor_refresh: std::time::Instant,
     gpu_name: String,
     #[cfg(target_os = "windows")]
     pdh_gpu: Option<win_gpu::PdhGpuSampler>,
@@ -53,7 +55,6 @@ static MONITOR: OnceLock<Mutex<MonitorState>> = OnceLock::new();
 
 #[cfg(target_os = "windows")]
 mod win_gpu {
-    use std::ffi::c_void;
     use winreg::enums::*;
     use winreg::RegKey;
 
@@ -167,8 +168,14 @@ mod win_gpu {
 
 pub fn collect_system_telemetry() -> SystemTelemetry {
     let lock = MONITOR.get_or_init(|| {
-        let mut sys = System::new_all();
-        sys.refresh_all();
+        // Only initialize CPU and memory (never enumerate all OS processes/threads).
+        let mut sys = System::new_with_specifics(
+            RefreshKind::new()
+                .with_cpu(CpuRefreshKind::everything())
+                .with_memory(MemoryRefreshKind::everything()),
+        );
+        sys.refresh_cpu_all();
+        sys.refresh_memory();
         // sysinfo requires at least MINIMUM_CPU_UPDATE_INTERVAL between refreshes
         // to compute an accurate non-zero CPU usage on the very first call.
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
@@ -183,12 +190,15 @@ pub fn collect_system_telemetry() -> SystemTelemetry {
         #[cfg(target_os = "windows")]
         let pdh_gpu = win_gpu::PdhGpuSampler::new();
 
+        let now = std::time::Instant::now();
         Mutex::new(MonitorState {
             sys,
             networks,
             disks,
             components,
-            last_net_sample: std::time::Instant::now(),
+            last_net_sample: now,
+            last_disk_list_refresh: now,
+            last_sensor_refresh: now,
             gpu_name,
             #[cfg(target_os = "windows")]
             pdh_gpu,
@@ -199,8 +209,16 @@ pub fn collect_system_telemetry() -> SystemTelemetry {
     st.sys.refresh_cpu_all();
     st.sys.refresh_memory();
     st.networks.refresh();
-    st.disks.refresh_list();
-    st.components.refresh();
+    if st.last_disk_list_refresh.elapsed().as_secs() >= 30 {
+        st.disks.refresh_list();
+        st.last_disk_list_refresh = std::time::Instant::now();
+    } else if st.last_sensor_refresh.elapsed().as_secs() >= 6 {
+        st.disks.refresh();
+    }
+    if st.last_sensor_refresh.elapsed().as_secs() >= 10 {
+        st.components.refresh();
+        st.last_sensor_refresh = std::time::Instant::now();
+    }
 
     let elapsed_secs = st.last_net_sample.elapsed().as_secs_f64().max(0.25);
     st.last_net_sample = std::time::Instant::now();
