@@ -1542,13 +1542,15 @@ fn run_cli_prompt(
     };
 
     // On Windows, CLI args > ~8KB (cmd.exe) or > 32KB (CreateProcessW) fail with OS error 206.
-    // Pipe long prompts via stdin instead of passing them as command-line arguments.
-    let use_stdin = effective_prompt.len() > 4000;
+    // Pipe long prompts via stdin for CLIs that support stdin, or use a temp prompt file for `agy`.
+    let mut use_stdin = effective_prompt.len() > 4000;
+    let mut temp_prompt_file: Option<std::path::PathBuf> = None;
 
     let mut args: Vec<String> = Vec::new();
     let extra_args = split_extra_args(&provider.extra_args);
     match provider.id.as_str() {
         "agy" => {
+            use_stdin = false;
             args.push("--disable-slash-commands".to_string());
             if mode == "yolo" {
                 args.push("--dangerously-skip-permissions".to_string());
@@ -1558,10 +1560,34 @@ fn run_cli_prompt(
                 args.push(model.to_string());
             }
             args.extend(extra_args);
-            if use_stdin {
-                args.push("-p=-".to_string());
-            } else {
+            #[cfg(target_os = "windows")]
+            let max_inline = {
+                let resolved = resolve_windows_cli_path(&provider.cli_command)
+                    .unwrap_or_else(|| provider.cli_command.clone())
+                    .to_lowercase();
+                if resolved.ends_with(".cmd") || resolved.ends_with(".bat") {
+                    6000
+                } else {
+                    24000
+                }
+            };
+            #[cfg(not(target_os = "windows"))]
+            let max_inline = 64000;
+
+            if effective_prompt.len() <= max_inline {
                 args.push(format!("-p={}", effective_prompt));
+            } else {
+                let path = std::env::temp_dir().join(format!(
+                    "raydrop_agy_prompt_{}.txt",
+                    uuid::Uuid::new_v4().simple()
+                ));
+                std::fs::write(&path, effective_prompt.as_bytes())
+                    .map_err(|e| format!("Failed to write temp prompt file: {}", e))?;
+                args.push(format!(
+                    "-p=Read and respond directly to the prompt and conversation in file: {}",
+                    path.to_string_lossy()
+                ));
+                temp_prompt_file = Some(path);
             }
         }
         "claude" => {
@@ -1638,12 +1664,15 @@ fn run_cli_prompt(
     }
 
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let out = run_hidden_command_with_optional_stdin(
+    let out_res = run_hidden_command_with_optional_stdin(
         &provider.cli_command,
         &arg_refs,
         if use_stdin { Some(effective_prompt.as_str()) } else { None },
-    )
-    .map_err(|e| format!("Failed to spawn '{}': {}", provider.cli_command, e))?;
+    );
+    if let Some(ref path) = temp_prompt_file {
+        let _ = std::fs::remove_file(path);
+    }
+    let out = out_res.map_err(|e| format!("Failed to spawn '{}': {}", provider.cli_command, e))?;
 
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();

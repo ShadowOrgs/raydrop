@@ -95,7 +95,7 @@ def update_release(tag="v1.2.15", title=None, body=None, wait_for_assets=False):
 if __name__ == "__main__":
     wait_flag = "--wait" in sys.argv
     clean_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    tag = clean_args[0] if clean_args else "v1.2.109"
+    tag = clean_args[0] if clean_args else "v1.2.110"
     ver = tag.lstrip("v")
     title = f"Raydrop {tag}: Startup Freeze Fix, Live Voice Waveform, Realtime Uptime & WAMP PHP Settings"
     
@@ -134,6 +134,6 @@ if __name__ == "__main__":
 #### 🗄️ Database Manager, SSH & Uptime Realtime Upgrades
 - **Database Groups, PHP Settings & Adminer SSH Tunnel:** Added Database Groups, WAMP-style **PHP Settings** (configurable up to `2048M` / 2 GB for `upload_max_filesize` & `post_max_size`), passwordless Adminer auto-login, automatic SSH Tunneling for DB Admin, `pgweb` installer binary fix, concurrent per-DB backup loading states, and modal z-index fix.
 - **Realtime Uptime Share URLs & Empty-Group Deletion:** Public status links now include random UUID tokens, auto-sync in real time on every manual/scheduled check or monitor edit/delete, can be deleted/revoked (`404 Not Found`), and empty groups can now be deleted across Uptime Monitor, SSH Terminal, and Database Manager.
-- **RayBot `agy` CLI Fix:** Fixed `-p=-` stdin argument handling for long RayBot prompts on Windows.
+- **RayBot `agy` CLI Fix:** Fixed long-prompt passing for `agy` (including Prompt-based Tool Mode) by sending up to 24,000 chars inline via `-p=<prompt>` and automatically falling back to a temp prompt file when longer.
 """
     update_release(tag=tag, title=title, body=body, wait_for_assets=wait_flag)
