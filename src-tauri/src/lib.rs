@@ -881,6 +881,8 @@ pub fn run() {
             db_manager::dbm_save_connection,
             db_manager::dbm_delete_connection,
             db_manager::dbm_install_tool,
+            db_manager::dbm_get_php_settings,
+            db_manager::dbm_save_php_settings,
             db_manager::dbm_launch_admin,
             db_manager::dbm_stop_admin,
             db_manager::dbm_backup_now,

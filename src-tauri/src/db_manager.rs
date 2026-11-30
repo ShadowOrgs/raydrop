@@ -113,6 +113,91 @@ pub struct DbHealthStatus {
 pub struct AdminProc {
     pub info: RunningDbAdmin,
     pub child: Child,
+    pub tunnel_handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DbPhpSettings {
+    pub upload_max_filesize: String,
+    pub post_max_size: String,
+    pub memory_limit: String,
+    pub max_execution_time: u32,
+    pub max_input_time: u32,
+    pub display_errors: bool,
+}
+
+impl Default for DbPhpSettings {
+    fn default() -> Self {
+        Self {
+            upload_max_filesize: "2048M".to_string(),
+            post_max_size: "2048M".to_string(),
+            memory_limit: "2048M".to_string(),
+            max_execution_time: 600,
+            max_input_time: 600,
+            display_errors: false,
+        }
+    }
+}
+
+fn load_php_settings(db: &Database) -> DbPhpSettings {
+    db.get_setting("dbm_php_settings")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<DbPhpSettings>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_managed_php_ini(settings: &DbPhpSettings) {
+    let dir = devops_tools_dir().join("php");
+    if !dir.is_dir() {
+        return;
+    }
+    let ini = format!(
+        "extension_dir = \"ext\"\nextension=mysqli\nextension=pdo_mysql\nextension=pdo_pgsql\nextension=pgsql\nextension=pdo_sqlite\nextension=sqlite3\nextension=mbstring\nextension=openssl\nupload_max_filesize = {}\npost_max_size = {}\nmemory_limit = {}\nmax_execution_time = {}\nmax_input_time = {}\ndisplay_errors = {}\n",
+        settings.upload_max_filesize,
+        settings.post_max_size,
+        settings.memory_limit,
+        settings.max_execution_time,
+        settings.max_input_time,
+        if settings.display_errors { "On" } else { "Off" }
+    );
+    let _ = std::fs::write(dir.join("php.ini"), ini.as_bytes());
+}
+
+#[tauri::command]
+pub fn dbm_get_php_settings(state: State<'_, Arc<AppState>>) -> DbPhpSettings {
+    load_php_settings(&state.db)
+}
+
+#[tauri::command]
+pub fn dbm_save_php_settings(
+    state: State<'_, Arc<AppState>>,
+    settings: DbPhpSettings,
+) -> Result<DbPhpSettings, String> {
+    let clean = DbPhpSettings {
+        upload_max_filesize: if settings.upload_max_filesize.trim().is_empty() {
+            "2048M".to_string()
+        } else {
+            settings.upload_max_filesize.trim().to_string()
+        },
+        post_max_size: if settings.post_max_size.trim().is_empty() {
+            "2048M".to_string()
+        } else {
+            settings.post_max_size.trim().to_string()
+        },
+        memory_limit: if settings.memory_limit.trim().is_empty() {
+            "2048M".to_string()
+        } else {
+            settings.memory_limit.trim().to_string()
+        },
+        max_execution_time: settings.max_execution_time.clamp(30, 3600),
+        max_input_time: settings.max_input_time.clamp(30, 3600),
+        display_errors: settings.display_errors,
+    };
+    let json = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
+    state.db.set_setting("dbm_php_settings", &json)?;
+    write_managed_php_ini(&clean);
+    Ok(clean)
 }
 
 #[derive(Default)]
@@ -726,8 +811,8 @@ pub async fn dbm_install_tool(
                 Err(_) => download_bytes("https://windows.php.net/downloads/releases/latest/php-8.3-nts-Win32-vs16-x64.zip").await?,
             };
             extract_zip_bytes(&bytes, &dir, false)?;
-            let ini = "extension_dir = \"ext\"\nextension=mysqli\nextension=pdo_mysql\nextension=pdo_pgsql\nextension=pgsql\nextension=pdo_sqlite\nextension=sqlite3\nextension=mbstring\nextension=openssl\nupload_max_filesize = 2G\npost_max_size = 2G\nmemory_limit = 2G\nmax_execution_time = 600\nmax_input_time = 600\n";
-            let _ = std::fs::write(dir.join("php.ini"), ini.as_bytes());
+            let settings = load_php_settings(&state.db);
+            write_managed_php_ini(&settings);
         }
         _ => {
             return Err(format!(
@@ -757,9 +842,16 @@ pub async fn dbm_launch_admin(
             if let Ok(None) = existing.child.try_wait() {
                 return Ok(existing.info.clone());
             }
-            admins.remove(&connection_id);
+            if let Some(removed) = admins.remove(&connection_id) {
+                if let Some(h) = removed.tunnel_handle {
+                    h.abort();
+                }
+            }
         }
     }
+
+    let (effective_host, effective_port, tunnel_handle) =
+        maybe_open_ssh_tunnel(&state.db, &conn).await?;
 
     let tools = detect_tools_status(&state.db_manager);
     let root = devops_tools_dir();
@@ -772,7 +864,7 @@ pub async fn dbm_launch_admin(
             .ok_or_else(|| "pgweb is not installed yet. Click 'Install pgweb' first.".to_string())?;
         let pg_url = format!(
             "postgres://{}:{}@{}:{}/{}?sslmode=disable",
-            conn.username, conn.password, conn.host, conn.port, conn.database_name
+            conn.username, conn.password, effective_host, effective_port, conn.database_name
         );
         let child = hidden_cmd(&bin)
             .args([
@@ -790,6 +882,7 @@ pub async fn dbm_launch_admin(
         let php = tools
             .php_bin
             .ok_or_else(|| "PHP CLI is required to run Adminer/phpMyAdmin. Click 'Install PHP' first.".to_string())?;
+        let php_cfg = load_php_settings(&state.db);
         let (doc_root, env_driver, env_server) = if tool == "phpmyadmin" {
             if !tools.phpmyadmin_installed {
                 return Err("phpMyAdmin is not installed yet. Click 'Install phpMyAdmin' first.".to_string());
@@ -798,7 +891,7 @@ pub async fn dbm_launch_admin(
             // Read per-process env vars and isolate PHP session name per connection so multiple ports never collide
             let pma_cfg = "<?php\n$connId = preg_replace('/[^a-zA-Z0-9]/', '', getenv('RAYDROP_CONN_ID') ?: '1');\nini_set('session.name', 'PMA_' . $connId);\n$cfg['blowfish_secret'] = 'raydrop_pma_autologin_secret_key_32b';\n$i = 0;\n$i++;\n$cfg['Servers'][$i]['auth_type'] = 'config';\n$cfg['Servers'][$i]['host'] = getenv('RAYDROP_DB_HOST') ?: '127.0.0.1';\n$cfg['Servers'][$i]['port'] = getenv('RAYDROP_DB_PORT') ?: '3306';\n$cfg['Servers'][$i]['user'] = getenv('RAYDROP_DB_USER') ?: 'root';\n$cfg['Servers'][$i]['password'] = getenv('RAYDROP_DB_PASS') !== false ? getenv('RAYDROP_DB_PASS') : '';\n$cfg['Servers'][$i]['AllowNoPassword'] = true;\n$cfg['Servers'][$i]['compress'] = false;\n";
             let _ = std::fs::write(pma_dir.join("config.inc.php"), pma_cfg);
-            (pma_dir, "server".to_string(), format!("{}:{}", conn.host, conn.port))
+            (pma_dir, "server".to_string(), format!("{}:{}", effective_host, effective_port))
         } else {
             if !tools.adminer_installed {
                 return Err("Adminer is not installed yet. Click 'Install Adminer' first.".to_string());
@@ -814,7 +907,7 @@ pub async fn dbm_launch_admin(
             let server_str = if driver == "sqlite" {
                 String::new()
             } else {
-                format!("{}:{}", conn.host, conn.port)
+                format!("{}:{}", effective_host, effective_port)
             };
             let autologin_php = "<?php\n$connId = preg_replace('/[^a-zA-Z0-9]/', '', getenv('RAYDROP_CONN_ID') ?: '1');\nini_set('session.name', 'ADM_' . $connId);\nheader('Content-Type: text/html; charset=utf-8');\n$e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');\n?>\n<!DOCTYPE html><html><body style=\"background:#020617;color:#e2e8f0;font-family:system-ui;padding:24px\">\n<p>Logging in to Adminer...</p>\n<form id=\"f\" method=\"post\" action=\"index.php\">\n<input type=\"hidden\" name=\"auth[driver]\" value=\"<?= $e(getenv('RAYDROP_DB_DRIVER')) ?>\">\n<input type=\"hidden\" name=\"auth[server]\" value=\"<?= $e(getenv('RAYDROP_DB_SERVER')) ?>\">\n<input type=\"hidden\" name=\"auth[username]\" value=\"<?= $e(getenv('RAYDROP_DB_USER')) ?>\">\n<input type=\"hidden\" name=\"auth[password]\" value=\"<?= $e(getenv('RAYDROP_DB_PASS')) ?>\">\n<input type=\"hidden\" name=\"auth[db]\" value=\"<?= $e(getenv('RAYDROP_DB_NAME')) ?>\">\n</form>\n<script>document.getElementById('f').submit();</script>\n</body></html>";
             let _ = std::fs::write(adm_dir.join("index.php"), ADMINER_INDEX_PHP.as_bytes());
@@ -824,23 +917,25 @@ pub async fn dbm_launch_admin(
         let child = hidden_cmd(&php)
             .args([
                 "-d",
-                "upload_max_filesize=2G",
+                &format!("upload_max_filesize={}", php_cfg.upload_max_filesize),
                 "-d",
-                "post_max_size=2G",
+                &format!("post_max_size={}", php_cfg.post_max_size),
                 "-d",
-                "memory_limit=2G",
+                &format!("memory_limit={}", php_cfg.memory_limit),
                 "-d",
-                "max_execution_time=600",
+                &format!("max_execution_time={}", php_cfg.max_execution_time),
                 "-d",
-                "max_input_time=600",
+                &format!("max_input_time={}", php_cfg.max_input_time),
+                "-d",
+                &format!("display_errors={}", if php_cfg.display_errors { "1" } else { "0" }),
                 "-S",
                 &format!("127.0.0.1:{}", port),
                 "-t",
                 &doc_root.to_string_lossy(),
             ])
             .env("RAYDROP_CONN_ID", &conn.id)
-            .env("RAYDROP_DB_HOST", &conn.host)
-            .env("RAYDROP_DB_PORT", conn.port.to_string())
+            .env("RAYDROP_DB_HOST", &effective_host)
+            .env("RAYDROP_DB_PORT", effective_port.to_string())
             .env("RAYDROP_DB_USER", &conn.username)
             .env("RAYDROP_DB_PASS", &conn.password)
             .env("RAYDROP_DB_NAME", &conn.database_name)
@@ -890,6 +985,7 @@ pub async fn dbm_launch_admin(
         AdminProc {
             info: info.clone(),
             child,
+            tunnel_handle,
         },
     );
     Ok(info)
@@ -900,6 +996,9 @@ pub fn dbm_stop_admin(state: State<'_, Arc<AppState>>, connection_id: String) ->
     let mut admins = state.db_manager.admins.lock().map_err(|e| e.to_string())?;
     if let Some(mut proc) = admins.remove(&connection_id) {
         let _ = proc.child.kill();
+        if let Some(h) = proc.tunnel_handle {
+            h.abort();
+        }
     }
     Ok(())
 }

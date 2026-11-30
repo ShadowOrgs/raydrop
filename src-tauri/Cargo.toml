@@ -1,6 +1,6 @@
 [package]
 name = "raydrop"
-version = "1.2.107"
+version = "1.2.108"
 description = "Universal Zero-Server P2P File Transfer System (LAN + WAN)"
 authors = ["Raydrop Team"]
 edition = "2021"

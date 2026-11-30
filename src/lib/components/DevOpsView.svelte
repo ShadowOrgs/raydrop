@@ -33,6 +33,7 @@
     X,
     Maximize2,
     Minimize2,
+    SlidersHorizontal,
   } from "lucide-svelte";
 
   let activeSubTab: "ssh" | "db" | "uptime" = "ssh";
@@ -432,6 +433,16 @@
   let launchingDbId = "";
   let restoringDbId = "";
   let showDbToolsPanel = false;
+  let showPhpSettingsModal = false;
+  let savingPhpSettings = false;
+  let phpSettings = {
+    upload_max_filesize: "2048M",
+    post_max_size: "2048M",
+    memory_limit: "2048M",
+    max_execution_time: 600,
+    max_input_time: 600,
+    display_errors: false,
+  };
   let activeBackupDb: DbConnection | null = null;
   let activeSchedDb: DbConnection | null = null;
 
@@ -530,6 +541,37 @@
       notifyToast("Database Group Dihapus", `Group '${g.name}' telah dihapus.`, "amber");
     } catch (e) {
       notifyToast("Gagal Hapus Group", String(e), "rose");
+    }
+  }
+
+  async function openPhpSettings() {
+    try {
+      phpSettings = await invoke<typeof phpSettings>("dbm_get_php_settings");
+    } catch (_) {}
+    showPhpSettingsModal = true;
+  }
+
+  async function savePhpSettings() {
+    savingPhpSettings = true;
+    try {
+      phpSettings = await invoke<typeof phpSettings>("dbm_save_php_settings", {
+        settings: {
+          ...phpSettings,
+          max_execution_time: Number(phpSettings.max_execution_time) || 600,
+          max_input_time: Number(phpSettings.max_input_time) || 600,
+        },
+      });
+      showPhpSettingsModal = false;
+      notifyToast(
+        "PHP Settings Disimpan",
+        "Limit upload/import PHP diperbarui. Tutup & buka ulang phpMyAdmin/Adminer jika sedang berjalan.",
+        "emerald",
+        5000,
+      );
+    } catch (e) {
+      notifyToast("Gagal Simpan PHP Settings", String(e), "rose");
+    } finally {
+      savingPhpSettings = false;
     }
   }
 
@@ -1227,6 +1269,15 @@
           </button>
           <button
             type="button"
+            on:click={openPhpSettings}
+            class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition active:scale-95 border border-slate-700"
+            title="Atur limit upload/import PHP untuk phpMyAdmin & Adminer"
+          >
+            <SlidersHorizontal class="w-3.5 h-3.5 text-cyan-400" />
+            <span>PHP Settings</span>
+          </button>
+          <button
+            type="button"
             on:click={() => {
               dbGroupForm = { id: "", name: "", color: "#10b981" };
               showDbGroupModal = true;
@@ -1783,6 +1834,99 @@
           <button type="button" on:click={() => (showServerModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer active:scale-95">Cancel</button>
           <button type="button" on:click={saveSshServer} class="px-3 py-1.5 rounded-xl bg-cyan-500 text-slate-950 font-bold cursor-pointer active:scale-95">Save</button>
         </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showPhpSettingsModal}
+  <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4 w-full max-w-sm space-y-3 text-xs">
+      <div class="flex items-center justify-between pb-2 border-b border-slate-800">
+        <div>
+          <h3 class="text-sm font-bold text-white">PHP Settings (phpMyAdmin / Adminer)</h3>
+          <p class="text-[11px] text-slate-400">Pilih ukuran limit upload &amp; import (maksimal 2 GB).</p>
+        </div>
+        <button type="button" on:click={() => (showPhpSettingsModal = false)} class="text-slate-400 hover:text-white cursor-pointer">
+          <X class="w-4 h-4" />
+        </button>
+      </div>
+
+      <div class="space-y-2.5">
+        <div class="flex items-center justify-between gap-3">
+          <label for="php-upload-max" class="text-slate-200 font-mono">upload_max_filesize</label>
+          <select id="php-upload-max" bind:value={phpSettings.upload_max_filesize} class="w-36 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono">
+            <option value="2M">2M</option>
+            <option value="16M">16M</option>
+            <option value="64M">64M</option>
+            <option value="128M">128M</option>
+            <option value="256M">256M</option>
+            <option value="512M">512M</option>
+            <option value="1024M">1024M (1 GB)</option>
+            <option value="2048M">2048M (2 GB)</option>
+          </select>
+        </div>
+
+        <div class="flex items-center justify-between gap-3">
+          <label for="php-post-max" class="text-slate-200 font-mono">post_max_size</label>
+          <select id="php-post-max" bind:value={phpSettings.post_max_size} class="w-36 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono">
+            <option value="8M">8M</option>
+            <option value="32M">32M</option>
+            <option value="64M">64M</option>
+            <option value="128M">128M</option>
+            <option value="256M">256M</option>
+            <option value="512M">512M</option>
+            <option value="1024M">1024M (1 GB)</option>
+            <option value="2048M">2048M (2 GB)</option>
+          </select>
+        </div>
+
+        <div class="flex items-center justify-between gap-3">
+          <label for="php-mem-limit" class="text-slate-200 font-mono">memory_limit</label>
+          <select id="php-mem-limit" bind:value={phpSettings.memory_limit} class="w-36 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono">
+            <option value="128M">128M</option>
+            <option value="256M">256M</option>
+            <option value="512M">512M</option>
+            <option value="1024M">1024M (1 GB)</option>
+            <option value="2048M">2048M (2 GB)</option>
+          </select>
+        </div>
+
+        <div class="flex items-center justify-between gap-3">
+          <label for="php-exec-time" class="text-slate-200 font-mono">max_execution_time</label>
+          <select id="php-exec-time" bind:value={phpSettings.max_execution_time} class="w-36 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono">
+            <option value={60}>60s</option>
+            <option value={120}>120s</option>
+            <option value={300}>300s</option>
+            <option value={600}>600s</option>
+            <option value={1200}>1200s</option>
+          </select>
+        </div>
+
+        <div class="flex items-center justify-between gap-3">
+          <label for="php-input-time" class="text-slate-200 font-mono">max_input_time</label>
+          <select id="php-input-time" bind:value={phpSettings.max_input_time} class="w-36 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono">
+            <option value={60}>60s</option>
+            <option value={120}>120s</option>
+            <option value={300}>300s</option>
+            <option value={600}>600s</option>
+            <option value={1200}>1200s</option>
+          </select>
+        </div>
+
+        <label class="flex items-center justify-between pt-1 cursor-pointer">
+          <span class="text-slate-200 font-mono">display_errors</span>
+          <input type="checkbox" bind:checked={phpSettings.display_errors} class="accent-cyan-500 cursor-pointer" />
+        </label>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+        <button type="button" on:click={() => (showPhpSettingsModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer">
+          Cancel
+        </button>
+        <button type="button" disabled={savingPhpSettings} on:click={savePhpSettings} class="px-3 py-1.5 rounded-xl bg-cyan-500 text-slate-950 font-bold cursor-pointer disabled:opacity-50">
+          {savingPhpSettings ? "Saving..." : "Save"}
+        </button>
       </div>
     </div>
   </div>

@@ -95,15 +95,15 @@ def update_release(tag="v1.2.15", title=None, body=None, wait_for_assets=False):
 if __name__ == "__main__":
     wait_flag = "--wait" in sys.argv
     clean_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    tag = clean_args[0] if clean_args else "v1.2.103"
+    tag = clean_args[0] if clean_args else "v1.2.108"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: Database Uptime Monitor, RayBot Alerts, Per-Device Status URLs & SSH/LLM Fixes"
+    title = f"Raydrop {tag}: Live Voice Waveform, Realtime Uptime Sharing, WAMP-Style PHP Settings & DevOps Polish"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: Database Uptime Monitor, RayBot Alerts, Per-Device Status URLs & SSH/LLM Fixes</h2>
+<h2 align="center">Raydrop {tag}: Live Voice Waveform, Realtime Uptime Sharing, WAMP-Style PHP Settings & DevOps Polish</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, BitTorrent Swarm Engine & High-Speed Multi-Threaded Download Accelerator.</strong><br/>
@@ -126,14 +126,14 @@ if __name__ == "__main__":
 
 ### 🚀 What's New & Highlights in {tag}
 
-#### 📊 Database Uptime Monitor, RayBot Auto-Alerts & Isolated Public Status
-- **Database Health Uptime Monitor:** Added **`Database (Saved Config)`** monitor type to Uptime Monitor (supporting MySQL, PostgreSQL, SQLite, and SSH-tunneled DBs) with labeled inputs across DevOps modals.
-- **RayBot Auto-Chat & App/OS Notifications:** Uptime **DOWN** and **UP** transitions now automatically post an alert message into **RayBot Chat UI** (`raybot_chat_updated`) and Telegram Bot, play an alert sound, show an in-app toast, and trigger an OS desktop notification.
-- **Per-Device Isolated Public Status URLs:** Public status links now include the host `device_id` (`/status/<device_id>-all` and `/status/<device_id>-<group_id>`) so multiple devices never collide.
+#### 🎙️ Voice Recorder Waveform, Hardware Monitor & UI Polish
+- **Live Voice Waveform (User Chat & RayBot):** Redesigned voice recording with a WhatsApp-style live scrolling audio waveform, timer, pause/resume, cancel, and clean `[Send Voice]` notifications instead of raw base64/MD5 previews.
+- **Dashboard Hardware & Storage Monitor:** Auto-starts live hardware telemetry on Windows, Linux, and macOS with CPU (cores, freq, temp), RAM/Swap, GPU, and per-drive Storage bars.
+- **Simplified LLM Bridge & SSH Fullscreen:** Streamlined LLM Bridge into a clean provider list with View/Edit, Remote Peers, and Live Logs modals; added SSH Terminal Fullscreen with persistent top session tabs.
 
-#### 🔧 SSH Terminal, RayBot `stdin` & DB Isolation Fixes
-- **SSH Terminal Bottom-Line Fix:** Separated outer padding from the `xterm.js` mount element and added `ResizeObserver` so the bottom prompt line is never clipped.
-- **RayBot & MCP Windows Fixes:** Piped long CLI prompts (> 4,000 chars) via `stdin` to eliminate Windows `os error 206` in `agy`/`claude`/`codex`/`gemini`, and resolved Windows `.cmd`/`.exe` shims & `PATH` for `npx` / `uvx` in MCP Library.
-- **DB Admin Isolation, Cronjob Presets & Device Versions:** Isolated phpMyAdmin/Adminer per process (`RAYDROP_DB_*` + unique `session.name`) with HTTP readiness wait, added Cronjob backup presets & strict Safe Restore, added Raydrop version badges on LAN & Cloud devices, and ensured full-close on MSI self-updates.
+#### 🗄️ Database Manager, SSH & Uptime Realtime Upgrades
+- **Database Groups, PHP Settings & Adminer SSH Tunnel:** Added Database Groups, WAMP-style **PHP Settings** (configurable up to `2048M` / 2 GB for `upload_max_filesize` & `post_max_size`), passwordless Adminer auto-login, automatic SSH Tunneling for DB Admin, `pgweb` installer binary fix, concurrent per-DB backup loading states, and modal z-index fix.
+- **Realtime Uptime Share URLs & Empty-Group Deletion:** Public status links now include random UUID tokens, auto-sync in real time on every manual/scheduled check or monitor edit/delete, can be deleted/revoked (`404 Not Found`), and empty groups can now be deleted across Uptime Monitor, SSH Terminal, and Database Manager.
+- **RayBot `agy` CLI Fix:** Fixed `-p=-` stdin argument handling for long RayBot prompts on Windows.
 """
     update_release(tag=tag, title=title, body=body, wait_for_assets=wait_flag)
