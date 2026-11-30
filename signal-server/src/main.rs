@@ -503,7 +503,10 @@ async fn main() {
             "/api/uptime/publish",
             post(uptime_publish_handler).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
-        .route("/api/uptime/status/:share_id", get(uptime_status_json_handler))
+        .route(
+            "/api/uptime/status/:share_id",
+            get(uptime_status_json_handler).delete(uptime_unpublish_handler),
+        )
         .route("/status/:share_id", get(uptime_status_page_handler))
         .route(
             "/llm/:device_id/:provider_id/v1/*rest",
@@ -554,6 +557,33 @@ async fn uptime_publish_handler(
     Json(json!({ "ok": true, "url": format!("/status/{share_id}") })).into_response()
 }
 
+#[derive(Deserialize)]
+struct UptimeUnpublishQuery {
+    device_id: Option<String>,
+}
+
+async fn uptime_unpublish_handler(
+    State(state): State<ServerState>,
+    Path(share_id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<UptimeUnpublishQuery>,
+) -> impl IntoResponse {
+    if let Some(existing) = state.uptime_pages.get(&share_id) {
+        if let Some(req_dev) = query.device_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(stored_dev) = existing.get("device_id").and_then(|v| v.as_str()) {
+                if stored_dev != req_dev {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": "device_id mismatch" })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+    let removed = state.uptime_pages.remove(&share_id).is_some();
+    Json(json!({ "ok": true, "removed": removed })).into_response()
+}
+
 async fn uptime_status_json_handler(
     State(state): State<ServerState>,
     Path(share_id): Path<String>,
@@ -568,11 +598,35 @@ async fn uptime_status_page_handler(
     State(state): State<ServerState>,
     Path(share_id): Path<String>,
 ) -> impl IntoResponse {
-    let group_name = state
-        .uptime_pages
-        .get(&share_id)
-        .and_then(|v| v.get("group_name").and_then(|g| g.as_str()).map(|s| s.to_string()))
+    let Some(entry) = state.uptime_pages.get(&share_id) else {
+        let not_found_html = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Status Page Not Found • Raydrop</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#020617;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;padding:24px}
+  .box{max-width:440px;background:#0f172a;border:1px solid #1e293b;border-radius:16px;padding:24px;text-align:center}
+  h1{margin:0 0 8px;font-size:18px;color:#fb7185}
+  p{margin:0;font-size:13px;color:#94a3b8;line-height:1.5}
+</style>
+</head>
+<body>
+  <div class="box">
+    <h1>Status Page Not Found</h1>
+    <p>This shared uptime status link has been removed or is no longer active.</p>
+  </div>
+</body>
+</html>"#;
+        return (StatusCode::NOT_FOUND, axum::response::Html(not_found_html.to_string())).into_response();
+    };
+    let group_name = entry
+        .get("group_name")
+        .and_then(|g| g.as_str())
+        .map(|s| s.to_string())
         .unwrap_or_else(|| "Raydrop Status".to_string());
+    drop(entry);
     let html = format!(
         r#"<!DOCTYPE html>
 <html lang="en">

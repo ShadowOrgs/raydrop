@@ -401,6 +401,7 @@ pub async fn uptime_publish_status_page(
     state: State<'_, Arc<AppState>>,
     group_id: Option<String>,
     server_base_url: String,
+    share_id: Option<String>,
 ) -> Result<String, String> {
     let base = server_base_url.trim().trim_end_matches('/').to_string();
     if base.is_empty() {
@@ -408,11 +409,20 @@ pub async fn uptime_publish_status_page(
     }
     let device_id = state.identity.device_id.clone();
     let gid = group_id.unwrap_or_default().trim().to_string();
+    let scope = if gid.is_empty() { "all".to_string() } else { gid.clone() };
+    let expected_prefix = format!("{}-{}-", device_id, scope);
+    let resolved_share_id = match share_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(existing) if existing.starts_with(&expected_prefix) => existing,
+        _ => {
+            let tok = uuid::Uuid::new_v4().simple().to_string();
+            format!("{}{}", expected_prefix, &tok[..12])
+        }
+    };
     let (group_name, group_color, share_id) = if gid.is_empty() {
         (
             "All Monitors".to_string(),
             "#10b981".to_string(),
-            format!("{}-all", device_id),
+            resolved_share_id,
         )
     } else {
         let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
@@ -424,7 +434,7 @@ pub async fn uptime_publish_status_page(
             )
             .ok();
         let (gn, gc) = row.unwrap_or_else(|| ("Monitor Group".to_string(), "#10b981".to_string()));
-        (gn, gc, format!("{}-{}", device_id, gid))
+        (gn, gc, resolved_share_id)
     };
 
     let all_monitors = load_monitors(&state.db)?;
@@ -485,6 +495,49 @@ pub async fn uptime_publish_status_page(
         return Err(format!("Server returned HTTP {}", resp.status()));
     }
     Ok(format!("{}/status/{}", base, share_id))
+}
+
+#[tauri::command]
+pub async fn uptime_unpublish_status_page(
+    state: State<'_, Arc<AppState>>,
+    group_id: Option<String>,
+    server_base_url: String,
+    share_id: Option<String>,
+) -> Result<(), String> {
+    let base = server_base_url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err("Raydrop server URL is empty".to_string());
+    }
+    let device_id = state.identity.device_id.clone();
+    let gid = group_id.unwrap_or_default().trim().to_string();
+    let device_prefix = format!("{}-", device_id);
+    let share_id = match share_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(explicit) if explicit.starts_with(&device_prefix) => explicit,
+        _ => {
+            if gid.is_empty() {
+                format!("{}-all", device_id)
+            } else {
+                format!("{}-{}", device_id, gid)
+            }
+        }
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .delete(format!(
+            "{}/api/uptime/status/{}?device_id={}",
+            base, share_id, device_id
+        ))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to unpublish from Raydrop server: {}", e))?;
+    if !resp.status().is_success() && resp.status() != reqwest::StatusCode::NOT_FOUND {
+        return Err(format!("Server returned HTTP {}", resp.status()));
+    }
+    Ok(())
 }
 
 #[tauri::command]

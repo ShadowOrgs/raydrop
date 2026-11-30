@@ -719,8 +719,23 @@
     }
   }
 
+  const SHARED_URLS_STORAGE_KEY = "raydrop_uptime_shared_urls";
   let publishingStatus = false;
-  let sharedStatusUrl = "";
+  let unpublishingStatus = false;
+  let sharedStatusUrls: Record<string, string> = {};
+  try {
+    const raw = localStorage.getItem(SHARED_URLS_STORAGE_KEY);
+    if (raw) sharedStatusUrls = JSON.parse(raw) || {};
+  } catch (_) {}
+
+  $: activeShareKey = selectedUptimeGroupId || "all";
+  $: sharedStatusUrl = sharedStatusUrls[activeShareKey] || "";
+
+  function persistSharedStatusUrls() {
+    try {
+      localStorage.setItem(SHARED_URLS_STORAGE_KEY, JSON.stringify(sharedStatusUrls));
+    } catch (_) {}
+  }
 
   function getServerHttpBase(): string {
     const raw = $appSettings.signaling_url || "wss://stun.raydrop.web.id/ws";
@@ -731,21 +746,56 @@
       .replace(/\/+$/, "");
   }
 
+  function extractShareId(url: string): string | null {
+    if (!url) return null;
+    const idx = url.indexOf("/status/");
+    if (idx === -1) return null;
+    return url.slice(idx + 8).split(/[?#]/)[0] || null;
+  }
+
   async function shareGroupStatusPage() {
     publishingStatus = true;
     try {
       const serverBaseUrl = getServerHttpBase();
+      const key = activeShareKey;
+      const existingShareId = extractShareId(sharedStatusUrls[key] || "");
       const url = await invoke<string>("uptime_publish_status_page", {
         groupId: selectedUptimeGroupId || null,
         serverBaseUrl,
+        shareId: existingShareId,
       });
-      sharedStatusUrl = url;
+      sharedStatusUrls = { ...sharedStatusUrls, [key]: url };
+      persistSharedStatusUrls();
       await navigator.clipboard.writeText(url).catch(() => {});
       notifyToast("Public Status URL Ready", `Disalin ke clipboard: ${url}`, "emerald", 6000);
     } catch (e) {
       notifyToast("Share Status Failed", String(e), "rose", 5000);
     } finally {
       publishingStatus = false;
+    }
+  }
+
+  async function unshareGroupStatusPage() {
+    if (unpublishingStatus) return;
+    unpublishingStatus = true;
+    try {
+      const serverBaseUrl = getServerHttpBase();
+      const key = activeShareKey;
+      const existingShareId = extractShareId(sharedStatusUrls[key] || "");
+      await invoke("uptime_unpublish_status_page", {
+        groupId: selectedUptimeGroupId || null,
+        serverBaseUrl,
+        shareId: existingShareId,
+      });
+      const next = { ...sharedStatusUrls };
+      delete next[key];
+      sharedStatusUrls = next;
+      persistSharedStatusUrls();
+      notifyToast("Public Status URL Dihapus", "Link share status sudah dinonaktifkan dan tidak bisa diakses lagi.", "amber", 5000);
+    } catch (e) {
+      notifyToast("Hapus Share URL Gagal", String(e), "rose", 5000);
+    } finally {
+      unpublishingStatus = false;
     }
   }
 
@@ -1391,18 +1441,46 @@
       </div>
 
       {#if sharedStatusUrl}
-        <div class="bg-cyan-500/10 border border-cyan-500/30 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
-          <div class="min-w-0">
+        <div class="bg-cyan-500/10 border border-cyan-500/30 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="min-w-0 flex-1">
             <span class="text-cyan-300 font-semibold">Public Status URL: </span>
             <a href={sharedStatusUrl} target="_blank" rel="noreferrer" class="font-mono text-white underline truncate">{sharedStatusUrl}</a>
           </div>
-          <button
-            type="button"
-            on:click={() => openExternal(sharedStatusUrl)}
-            class="px-2.5 py-1 rounded-lg bg-cyan-500 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer active:scale-95"
-          >
-            Open
-          </button>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              on:click={async () => {
+                await navigator.clipboard.writeText(sharedStatusUrl).catch(() => {});
+                notifyToast("Copied", "Public Status URL disalin ke clipboard.", "emerald", 3000);
+              }}
+              class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95"
+              title="Copy Public Status URL"
+            >
+              <Copy class="w-3 h-3" />
+              <span>Copy</span>
+            </button>
+            <button
+              type="button"
+              on:click={() => openExternal(sharedStatusUrl)}
+              class="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-[11px] cursor-pointer active:scale-95"
+            >
+              Open
+            </button>
+            <button
+              type="button"
+              disabled={unpublishingStatus}
+              on:click={unshareGroupStatusPage}
+              class="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 disabled:opacity-50"
+              title="Hapus & nonaktifkan Public Status URL"
+            >
+              {#if unpublishingStatus}
+                <Loader2 class="w-3 h-3 animate-spin" />
+              {:else}
+                <Trash2 class="w-3 h-3" />
+              {/if}
+              <span>Hapus URL</span>
+            </button>
+          </div>
         </div>
       {/if}
 
