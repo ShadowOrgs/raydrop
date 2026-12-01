@@ -217,6 +217,45 @@ pub fn default_backup_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".raydrop-backups"))
 }
 
+pub fn default_backup_dir_for_db(db: &Database) -> PathBuf {
+    if let Ok(Some(dl_raw)) = db.get_setting("download_dir") {
+        let dl = dl_raw.trim();
+        if !dl.is_empty() {
+            return PathBuf::from(dl).join("db-backups");
+        }
+    }
+    directories::UserDirs::new()
+        .and_then(|u| u.download_dir().map(|p| p.join("RAYDROP").join("db-backups")))
+        .unwrap_or_else(default_backup_dir)
+}
+
+fn sanitize_fs_segment(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn local_date_ymd(db: &Database) -> String {
+    if let Ok(conn) = db.conn.lock() {
+        if let Ok(date_str) =
+            conn.query_row("SELECT strftime('%Y-%m-%d', 'now', 'localtime')", [], |r| {
+                r.get::<_, String>(0)
+            })
+        {
+            return date_str;
+        }
+    }
+    "unknown-date".to_string()
+}
+
 fn find_binary_in_dirs(names: &[&str], extra_dirs: &[PathBuf]) -> Option<String> {
     for dir in extra_dirs {
         for name in names {
@@ -593,7 +632,7 @@ pub fn dbm_save_connection(
     let backup_dir = input
         .backup_dir
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| default_backup_dir().to_string_lossy().to_string());
+        .unwrap_or_else(|| default_backup_dir_for_db(&state.db).to_string_lossy().to_string());
 
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
@@ -1055,17 +1094,33 @@ pub async fn run_backup_for_connection(
     let conn = get_connection_by_id(db, connection_id)?;
     let (eff_host, eff_port, tunnel_handle) = maybe_open_ssh_tunnel(db, &conn).await?;
 
-    let backup_dir = if conn.backup_dir.trim().is_empty() {
-        default_backup_dir()
+    let legacy_default = default_backup_dir();
+    let root_backup_dir = if conn.backup_dir.trim().is_empty()
+        || PathBuf::from(conn.backup_dir.trim()) == legacy_default
+    {
+        default_backup_dir_for_db(db)
     } else {
-        PathBuf::from(&conn.backup_dir)
+        PathBuf::from(conn.backup_dir.trim())
     };
+    let safe_name = sanitize_fs_segment(&conn.name, "database");
+    let db_label = if conn.database_name.trim().is_empty() {
+        safe_name.clone()
+    } else {
+        let raw_db = PathBuf::from(conn.database_name.trim())
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(conn.database_name.trim())
+            .to_string();
+        let safe_db = sanitize_fs_segment(&raw_db, &safe_name);
+        if safe_db.eq_ignore_ascii_case(&safe_name) {
+            safe_name.clone()
+        } else {
+            format!("{}_{}", safe_name, safe_db)
+        }
+    };
+    let date_folder = local_date_ymd(db);
+    let backup_dir = root_backup_dir.join(&db_label).join(&date_folder);
     std::fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
-    let safe_name: String = conn
-        .name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
     let file_path = backup_dir.join(format!("{}_{}.sql.gz", safe_name, now_unix_secs()));
 
     let dump_bytes: Vec<u8> = match conn.db_type.as_str() {
