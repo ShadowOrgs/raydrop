@@ -1515,10 +1515,10 @@
       <!-- Unified 1-Line Docked Tab & Control Toolbar (never overlaps remote screen; collapsible via Hide button) -->
       {#if showToolbar}
         <div
-          class="w-full bg-[#090d16] border-b border-slate-800/90 px-2 pt-[max(env(safe-area-inset-top),4px)] sm:pt-1 pb-0.5 flex items-center justify-between gap-2 shrink-0 z-40 select-none overflow-x-auto rd-dark-card"
+          class="w-full bg-[#090d16] border-b border-slate-800/90 px-2 pt-[max(env(safe-area-inset-top),4px)] sm:pt-1 pb-0.5 flex items-center justify-between gap-2 shrink-0 z-40 select-none rd-dark-card"
         >
           <!-- Left: Monitor Tabs (or Single Session Tab when 1 monitor) -->
-          <div class="flex items-end gap-1 shrink-0">
+          <div class="flex items-end gap-1 min-w-0 flex-1 overflow-x-auto">
             {#if $remoteHostMonitors.length > 1 && $remoteSessionMode !== "game" && showMonitorBar}
               <!-- All Displays (Combined Virtual) Tab -->
               <button
@@ -1590,8 +1590,21 @@
             {/if}
           </div>
 
+          <!-- Center: Always-Visible Disconnect Button (Desktop & Mobile) -->
+          <div class="shrink-0 flex items-center justify-center">
+            <button
+              type="button"
+              on:click={disconnectRemoteSession}
+              class="px-2.5 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 border border-rose-500/45 text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shadow-sm"
+              title="Disconnect Remote Session"
+            >
+              <LogOut class="w-3 h-3 shrink-0" />
+              <span>Disconnect</span>
+            </button>
+          </div>
+
           <!-- Right: Thin 1-Line Remote Controls -->
-          <div class="flex items-center gap-1 shrink-0 whitespace-nowrap text-[11px]">
+          <div class="flex items-center justify-end gap-1 min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11px]">
             {#if $remoteHostMonitors.length > 1 && $remoteSessionMode !== "game" && showMonitorBar}
               <span
                 class="hidden lg:inline font-semibold text-slate-300 max-w-[100px] truncate mr-1"
@@ -1774,18 +1787,8 @@
 
             <button
               type="button"
-              on:click={disconnectRemoteSession}
-              class="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer active:scale-95"
-              title="Disconnect Remote Session"
-            >
-              <LogOut class="w-3 h-3 shrink-0" />
-              <span>Disconnect</span>
-            </button>
-
-            <button
-              type="button"
               on:click={() => (showToolbar = false)}
-              class="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+              class="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer shrink-0"
               title="Hide toolbar"
             >
               <ChevronUp class="w-3.5 h-3.5" />
