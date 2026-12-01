@@ -76,6 +76,11 @@
     StickyNote,
     Wand2,
     LayoutGrid,
+    Bot,
+    MessageCircle,
+    Plug,
+    Terminal,
+    Globe,
   } from "lucide-svelte";
   import {
     appSettings,
@@ -1112,6 +1117,106 @@
                   <div class="text-xs font-bold text-white">AI Skills</div>
                   <div class="text-[10px] text-cyan-200/75 truncate">
                     Coding agent skills
+                  </div>
+                </div>
+              </button>
+
+              <!-- RayBot AI Chat (Local & Remote Devices) -->
+              <button
+                type="button"
+                on:click={() => activeMainTab.set("raybot")}
+                class="col-span-2 relative p-3.5 rounded-2xl bg-gradient-to-br from-emerald-600/25 via-cyan-600/15 to-slate-900 border border-emerald-500/40 text-left flex items-center justify-between shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                <div class="flex items-center gap-3 min-w-0">
+                  <div
+                    class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0"
+                  >
+                    <MessageCircle class="w-5 h-5" />
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-xs font-bold text-white truncate">RayBot AI Chat</div>
+                    <div class="text-[10px] text-emerald-200/75 truncate">
+                      Chat AI &amp; remote control ke PC/device lain
+                    </div>
+                  </div>
+                </div>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-bold text-emerald-300 shrink-0">
+                  Remote AI
+                </span>
+              </button>
+
+              <!-- LLM Bridge -->
+              <button
+                type="button"
+                on:click={() => activeMainTab.set("llmbridge")}
+                class="relative p-3.5 rounded-2xl bg-gradient-to-br from-indigo-600/25 to-slate-900 border border-indigo-500/40 text-left flex flex-col justify-between min-h-[100px] shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                <div
+                  class="w-9 h-9 rounded-xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300"
+                >
+                  <Bot class="w-5 h-5" />
+                </div>
+                <div class="mt-2">
+                  <div class="text-xs font-bold text-white">LLM Bridge</div>
+                  <div class="text-[10px] text-indigo-200/75 truncate">
+                    Local &amp; remote AI proxy
+                  </div>
+                </div>
+              </button>
+
+              <!-- MCP Library -->
+              <button
+                type="button"
+                on:click={() => activeMainTab.set("mcplibrary")}
+                class="relative p-3.5 rounded-2xl bg-gradient-to-br from-purple-600/25 to-slate-900 border border-purple-500/40 text-left flex flex-col justify-between min-h-[100px] shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                <div
+                  class="w-9 h-9 rounded-xl bg-purple-500/20 border border-purple-400/40 flex items-center justify-center text-purple-300"
+                >
+                  <Plug class="w-5 h-5" />
+                </div>
+                <div class="mt-2">
+                  <div class="text-xs font-bold text-white">MCP Library</div>
+                  <div class="text-[10px] text-purple-200/75 truncate">
+                    Tools &amp; MCP servers
+                  </div>
+                </div>
+              </button>
+
+              <!-- DevOps -->
+              <button
+                type="button"
+                on:click={() => activeMainTab.set("devops")}
+                class="relative p-3.5 rounded-2xl bg-gradient-to-br from-sky-600/25 to-slate-900 border border-sky-500/40 text-left flex flex-col justify-between min-h-[100px] shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                <div
+                  class="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300"
+                >
+                  <Terminal class="w-5 h-5" />
+                </div>
+                <div class="mt-2">
+                  <div class="text-xs font-bold text-white">DevOps</div>
+                  <div class="text-[10px] text-sky-200/75 truncate">
+                    SSH • DB • Uptime
+                  </div>
+                </div>
+              </button>
+
+              <!-- Web Debugger -->
+              <button
+                type="button"
+                on:click={() => activeMainTab.set("webdebugger")}
+                class="relative p-3.5 rounded-2xl bg-gradient-to-br from-teal-600/25 to-slate-900 border border-teal-500/40 text-left flex flex-col justify-between min-h-[100px] shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                <div
+                  class="w-9 h-9 rounded-xl bg-teal-500/20 border border-teal-400/40 flex items-center justify-center text-teal-300"
+                >
+                  <Globe class="w-5 h-5" />
+                </div>
+                <div class="mt-2">
+                  <div class="text-xs font-bold text-white">Web Debugger</div>
+                  <div class="text-[10px] text-teal-200/75 truncate">
+                    Network &amp; HTTP inspector
                   </div>
                 </div>
               </button>

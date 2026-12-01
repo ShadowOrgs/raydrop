@@ -669,11 +669,12 @@
   });
 
   $: activeSession = sessions.find((s) => s.id === activeSessionId) || null;
+  let mobileShowSidebar = false;
 </script>
 
 <div class="h-full flex bg-slate-950 text-slate-100 overflow-hidden">
-  <!-- Left Sidebar: Persistent Chat List -->
-  <div class="w-64 sm:w-72 border-r border-slate-800/80 bg-slate-900/40 flex flex-col shrink-0">
+  <!-- Left Sidebar: Persistent Chat List (full width on mobile when toggled, fixed sidebar on md+) -->
+  <div class="{mobileShowSidebar ? 'flex w-full' : 'hidden'} md:flex md:w-64 lg:w-72 border-r border-slate-800/80 bg-slate-900/40 flex-col shrink-0">
     <div class="p-3.5 border-b border-slate-800/80 space-y-2.5">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">
@@ -745,7 +746,10 @@
               <div class="flex items-start justify-between gap-1.5">
                 <button
                   type="button"
-                  on:click={() => selectSession(s.id)}
+                  on:click={() => {
+                    selectSession(s.id);
+                    mobileShowSidebar = false;
+                  }}
                   class="flex-1 text-left min-w-0 cursor-pointer"
                 >
                   <div class="text-xs font-semibold text-white truncate flex items-center gap-1.5">
@@ -783,19 +787,29 @@
   </div>
 
   <!-- Main Chat Area -->
-  <div class="flex-1 flex flex-col min-w-0">
+  <div class="{mobileShowSidebar ? 'hidden' : 'flex'} md:flex flex-1 flex-col min-w-0">
     <!-- Top Header -->
-    <div class="px-5 py-3 border-b border-slate-800/80 bg-slate-900/30 flex flex-wrap items-center justify-between gap-3">
-      <div class="min-w-0">
-        <h2 class="text-sm font-bold text-white truncate">
-          {activeSession ? activeSession.title : "RayBot Assistant"}
-        </h2>
-        <div class="text-[11px] text-slate-400 flex items-center gap-2">
-          <span class="inline-flex items-center gap-1 text-emerald-400">
-            <Music class="w-3 h-3" /> RayAmp Queue &amp; Playlists Ready
-          </span>
-          <span>•</span>
-          <span>Attach files, paste images (Ctrl+V), or record voice</span>
+    <div class="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-slate-800/80 bg-slate-900/30 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+      <div class="flex items-center gap-2 min-w-0 flex-1">
+        <button
+          type="button"
+          on:click={() => (mobileShowSidebar = true)}
+          class="md:hidden p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 shrink-0 cursor-pointer"
+          title="Daftar Chat"
+        >
+          <MessageSquare class="w-4 h-4 text-cyan-400" />
+        </button>
+        <div class="min-w-0">
+          <h2 class="text-xs sm:text-sm font-bold text-white truncate">
+            {activeSession ? activeSession.title : "RayBot Assistant"}
+          </h2>
+          <div class="text-[10px] sm:text-[11px] text-slate-400 flex items-center gap-2 truncate">
+            <span class="inline-flex items-center gap-1 text-emerald-400 shrink-0">
+              <Music class="w-3 h-3" /> RayAmp Ready
+            </span>
+            <span class="hidden sm:inline">•</span>
+            <span class="hidden sm:inline">Attach files, paste images (Ctrl+V), or record voice</span>
+          </div>
         </div>
       </div>
 

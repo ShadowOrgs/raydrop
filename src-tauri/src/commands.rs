@@ -1246,21 +1246,28 @@ pub async fn download_and_install_update(
     let total_bytes = res.content_length().unwrap_or(0);
 
     #[cfg(target_os = "android")]
-    let temp_file_path = {
-        let dl_dir = std::path::PathBuf::from("/storage/emulated/0/Download");
-        if dl_dir.exists() {
-            dl_dir.join(&asset_name)
-        } else {
-            crate::db::storage::resolve_app_data_dir()?.join(&asset_name)
+    let (temp_file_path, mut file) = {
+        let dl_path = std::path::PathBuf::from("/storage/emulated/0/Download").join(&asset_name);
+        match tokio::fs::File::create(&dl_path).await {
+            Ok(f) => (dl_path, f),
+            Err(_) => {
+                let fallback_path = crate::db::storage::resolve_app_data_dir()?.join(&asset_name);
+                let f = tokio::fs::File::create(&fallback_path)
+                    .await
+                    .map_err(|e| format!("Failed to create temporary file: {e}"))?;
+                (fallback_path, f)
+            }
         }
     };
 
     #[cfg(not(target_os = "android"))]
-    let temp_file_path = std::env::temp_dir().join(&asset_name);
-
-    let mut file = tokio::fs::File::create(&temp_file_path)
-        .await
-        .map_err(|e| format!("Failed to create temporary file: {e}"))?;
+    let (temp_file_path, mut file) = {
+        let p = std::env::temp_dir().join(&asset_name);
+        let f = tokio::fs::File::create(&p)
+            .await
+            .map_err(|e| format!("Failed to create temporary file: {e}"))?;
+        (p, f)
+    };
 
     let mut stream = res.bytes_stream();
     let mut downloaded: u64 = 0;
@@ -2622,13 +2629,14 @@ pub fn send_group_chat_message(
 }
 
 #[tauri::command]
-pub fn open_external_url(url: String) -> Result<(), String> {
+pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("Invalid URL protocol".to_string());
     }
 
     #[cfg(target_os = "windows")]
     {
+        let _ = &app;
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         std::process::Command::new("cmd")
@@ -2640,6 +2648,7 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
+        let _ = &app;
         std::process::Command::new("open")
             .arg(&url)
             .spawn()
@@ -2648,9 +2657,18 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 
     #[cfg(target_os = "linux")]
     {
+        let _ = &app;
         std::process::Command::new("xdg-open")
             .arg(&url)
             .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_shell::ShellExt;
+        app.shell()
+            .open(&url, None)
             .map_err(|e| format!("Failed to open browser: {e}"))?;
     }
 

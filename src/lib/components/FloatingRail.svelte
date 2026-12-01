@@ -144,7 +144,7 @@
         class="group relative w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all duration-200 {isDisabled
           ? 'opacity-30 cursor-not-allowed text-white/40'
           : isActive
-            ? 'bg-white text-slate-950 shadow-lg scale-105 cursor-pointer'
+            ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/45 shadow-lg scale-105 cursor-pointer'
             : 'text-white/75 hover:text-white hover:bg-white/15 cursor-pointer'}"
       >
         <svelte:component this={item.icon} class="w-4 h-4" />
@@ -173,7 +173,7 @@
       aria-expanded={moreMenuOpen}
       class="group relative w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all duration-200 {moreMenuOpen ||
       isMoreGroupActive($activeMainTab)
-        ? 'bg-white text-slate-950 shadow-lg scale-105 cursor-pointer'
+        ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/45 shadow-lg scale-105 cursor-pointer'
         : 'text-white/75 hover:text-white hover:bg-white/15 cursor-pointer'}"
     >
       <LayoutGrid class="w-4 h-4" />
@@ -230,7 +230,7 @@
             moreMenuOpen = false;
           }}
           class="flex items-center gap-2 px-2.5 py-2 rounded-xl text-left text-[11px] font-semibold transition cursor-pointer {active
-            ? 'bg-white text-slate-950 shadow-md'
+            ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/45 shadow-md'
             : 'bg-white/[0.04] text-slate-200 hover:bg-white/15 hover:text-white border border-white/5'}"
         >
           <svelte:component this={item.icon} class="w-4 h-4 shrink-0" />

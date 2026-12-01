@@ -12,6 +12,9 @@ use crate::skills::parser::{
 use crate::skills::security::{scan_skill_package, ScanInputFile};
 use crate::skills::storage::{managed_library_dir, upsert_skill_with_files, upsert_source};
 use std::path::Path;
+use std::sync::Mutex;
+
+static STAGE_LOCK: Mutex<()> = Mutex::new(());
 
 pub const MAX_PACKAGE_FILES: usize = 300;
 pub const MAX_PACKAGE_TOTAL_BYTES: u64 = 25 * 1024 * 1024; // 25 MB
@@ -122,18 +125,35 @@ pub fn ingest_skill_package(db: &Database, input: PackageIngestInput) -> Result<
         .collect();
     let security_report = scan_skill_package(&scan_inputs, now);
 
-    // Stage into managed library directory
+    // Stage into managed library directory (serialized to prevent concurrent sync races on pkg_dir)
+    let _stage_guard = STAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let lib_root = managed_library_dir(db)?;
     let pkg_dir = lib_root.join(&skill_id);
-    if pkg_dir.exists() {
+    if pkg_dir.exists() || pkg_dir.symlink_metadata().is_ok() {
         clear_readonly_recursive(&pkg_dir);
         if let Err(e) = std::fs::remove_dir_all(&pkg_dir) {
-            // Windows fallback: rename locked/held directory aside so staging can proceed cleanly
-            let stale_dir = lib_root.join(format!("{}.stale_{}", skill_id, now));
-            if std::fs::rename(&pkg_dir, &stale_dir).is_ok() {
-                let _ = std::fs::remove_dir_all(&stale_dir);
-            } else {
-                return Err(format!("Failed to clean existing managed package dir: {}", e));
+            let still_exists = pkg_dir.exists() || pkg_dir.symlink_metadata().is_ok();
+            if e.kind() != std::io::ErrorKind::NotFound || still_exists {
+                // Windows fallback: rename locked/held directory aside so staging can proceed cleanly
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos())
+                    .unwrap_or(0);
+                let stale_dir = lib_root.join(format!("{}.stale_{}_{}", skill_id, now, nanos));
+                match std::fs::rename(&pkg_dir, &stale_dir) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_dir_all(&stale_dir);
+                    }
+                    Err(rename_err)
+                        if rename_err.kind() == std::io::ErrorKind::NotFound
+                            || (!pkg_dir.exists() && pkg_dir.symlink_metadata().is_err()) =>
+                    {
+                        // Directory is already gone
+                    }
+                    Err(_) => {
+                        return Err(format!("Failed to clean existing managed package dir: {}", e));
+                    }
+                }
             }
         }
     }

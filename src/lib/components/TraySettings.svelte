@@ -127,32 +127,36 @@
     is_active: boolean;
   }> = [];
 
-  $: if ($settingsModalOpen) {
-    aliasName = $appSettings.alias_name;
-    downloadDir = $appSettings.download_dir;
-    signalingUrl = $appSettings.signaling_url;
-    stunAddr = $appSettings.stun_addr;
-    autostart = $appSettings.autostart ?? true;
-    speedLimitMbps = $appSettings.speed_limit_mbps ?? 0;
-    autoCategorize = $appSettings.auto_categorize ?? true;
-    maxConcurrentDownloads = $appSettings.max_concurrent_downloads ?? 3;
-    raydropApi
-      .getWin11DirectMenu()
-      .then((res) => (win11DirectMenu = res))
-      .catch(() => {});
-    raydropApi
-      .getAppState()
-      .then((snap) => {
-        localMacAddress = snap.mac_address || "";
-      })
-      .catch(() => {});
-    loadSharedFolders();
-    if (!wolSelectedDeviceId && wolTargetDevices.length > 0) {
-      wolSelectedDeviceId = wolTargetDevices[0].device_id;
+  let wasSettingsOpen = false;
+  $: {
+    if ($settingsModalOpen && !wasSettingsOpen) {
+      aliasName = $appSettings.alias_name;
+      downloadDir = $appSettings.download_dir;
+      signalingUrl = $appSettings.signaling_url;
+      stunAddr = $appSettings.stun_addr;
+      autostart = $appSettings.autostart ?? true;
+      speedLimitMbps = $appSettings.speed_limit_mbps ?? 0;
+      autoCategorize = $appSettings.auto_categorize ?? true;
+      maxConcurrentDownloads = $appSettings.max_concurrent_downloads ?? 3;
+      raydropApi
+        .getWin11DirectMenu()
+        .then((res) => (win11DirectMenu = res))
+        .catch(() => {});
+      raydropApi
+        .getAppState()
+        .then((snap) => {
+          localMacAddress = snap.mac_address || "";
+        })
+        .catch(() => {});
+      loadSharedFolders();
+      if (!wolSelectedDeviceId && wolTargetDevices.length > 0) {
+        wolSelectedDeviceId = wolTargetDevices[0].device_id;
+      }
+      if (wolSelectedDeviceId) {
+        loadWolFieldsForDevice(wolSelectedDeviceId);
+      }
     }
-    if (wolSelectedDeviceId) {
-      loadWolFieldsForDevice(wolSelectedDeviceId);
-    }
+    wasSettingsOpen = $settingsModalOpen;
   }
 
   async function loadSharedFolders() {

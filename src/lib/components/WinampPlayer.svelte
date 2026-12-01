@@ -1006,7 +1006,7 @@
   style={isMobileViewport ? "" : `left: ${posX}px; top: ${posY}px;`}
   class:hidden={!$winampPlayerOpen}
   class="fixed z-[75] {isMobileViewport
-    ? 'inset-2 bottom-20 w-auto max-w-none max-h-none'
+    ? 'left-2 right-2 top-[max(env(safe-area-inset-top),28px)] bottom-[max(env(safe-area-inset-bottom),8px)] w-auto max-w-none max-h-none'
     : 'w-[420px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-24px)]'} flex flex-col rounded-2xl bg-slate-950/95 backdrop-blur-xl border border-cyan-500/35 shadow-2xl shadow-black/70 overflow-hidden select-none text-slate-100"
 >
     <!-- Winamp Title Bar (Draggable) -->

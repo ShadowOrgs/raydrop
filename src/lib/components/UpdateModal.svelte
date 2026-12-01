@@ -40,12 +40,27 @@
     }
 
     updateErrorMessage.set("");
+
+    // On Android, open the direct APK URL in the system browser / Download Manager
+    // so Scoped Storage is handled natively and the user can tap to install.
+    if (isAndroid) {
+      updateStatusMessage.set(
+        "Membuka unduhan APK di browser/Download Manager. Setelah selesai, ketuk notifikasi unduhan untuk menginstal pembaruan.",
+      );
+      try {
+        await openShell($updateInfo.download_url);
+      } catch {
+        try {
+          await raydropApi.openExternalUrl($updateInfo.download_url);
+        } catch {
+          window.open($updateInfo.download_url, "_blank");
+        }
+      }
+      return;
+    }
+
     updateDownloading.set(true);
-    updateStatusMessage.set(
-      isAndroid
-        ? "Downloading update APK file..."
-        : "Connecting to GitHub Release server...",
-    );
+    updateStatusMessage.set("Connecting to GitHub Release server...");
 
     try {
       const result = await raydropApi.downloadAndInstallUpdate(
@@ -335,6 +350,22 @@
                   </span>
                 {/if}
               </div>
+            </div>
+          {/if}
+
+          {#if !$updateDownloading && $updateErrorMessage}
+            <div
+              class="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-start gap-2"
+            >
+              <AlertCircle class="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span class="break-words">{$updateErrorMessage}</span>
+            </div>
+          {:else if !$updateDownloading && $updateStatusMessage}
+            <div
+              class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-start gap-2"
+            >
+              <CheckCircle2 class="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <span class="break-words">{$updateStatusMessage}</span>
             </div>
           {/if}
         {:else if $updateInfo?.is_building}

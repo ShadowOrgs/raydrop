@@ -1877,9 +1877,9 @@
     {:else}
       <!-- Chat Header -->
       <header
-        class="p-3 sm:p-3.5 px-3.5 sm:px-5 border-b border-slate-800/80 bg-slate-950/70 flex items-center justify-between gap-2 sm:gap-3 shrink-0"
+        class="p-2.5 sm:p-3.5 px-3 sm:px-5 border-b border-slate-800/80 bg-slate-950/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 shrink-0"
       >
-        <div class="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div class="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <!-- Back button on mobile -->
           <button
             type="button"
@@ -1899,7 +1899,7 @@
             </div>
 
             <div class="min-w-0">
-              <div class="flex items-center gap-1.5 sm:gap-2">
+              <div class="flex items-center flex-wrap gap-1.5 sm:gap-2">
                 <h2
                   class="text-xs sm:text-sm font-bold text-white truncate max-w-[140px] sm:max-w-none"
                 >
@@ -1978,7 +1978,7 @@
                   <span class="truncate">Listening to {$peerActivities[activePeer.deviceId].title}</span>
                 </div>
               {/if}
-              <div class="flex items-center gap-1.5 sm:gap-2">
+              <div class="flex items-center flex-wrap gap-1.5 sm:gap-2">
                 {#if isEditingPeerNickname}
                   <form
                     class="flex items-center gap-1"
@@ -2078,7 +2078,7 @@
           {/if}
         </div>
 
-        <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <div class="flex items-center justify-end sm:justify-start gap-1 sm:gap-1.5 shrink-0 w-full sm:w-auto overflow-x-auto pt-1 sm:pt-0 border-t border-slate-800/60 sm:border-t-0">
           {#if isGroupChat && activeGroup}
             <!-- Group Settings & Info Button -->
             <button
