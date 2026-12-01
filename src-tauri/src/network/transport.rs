@@ -68,6 +68,8 @@ pub fn show_incoming_chat_notification(
         "🎤 [Send Voice]".to_string()
     } else if chat_msg.msg_type == "clipboard" {
         "📋 [Clipboard Content]".to_string()
+    } else if chat_msg.msg_type == "contact_card" {
+        "👤 [Shared Contact]".to_string()
     } else if chat_msg.msg_type == "file_transfer" {
         "📎 [Sent a file]".to_string()
     } else {
@@ -1003,7 +1005,7 @@ where
                         };
 
                         let chat_msg = crate::db::storage::ChatMessage {
-                            id: msg_id,
+                            id: msg_id.clone(),
                             peer_device_id: peer_id,
                             direction: "incoming".to_string(),
                             content,
@@ -1014,6 +1016,7 @@ where
                             created_at,
                             sender_device_id: Some(from_device_id.clone()),
                             sender_alias: Some(from_alias.to_string()),
+                            delivery_status: None,
                         };
 
                         let from_alias = chat_val
@@ -1070,6 +1073,18 @@ where
                             );
                         }
                         let _ = app.emit("chat_message_received", &chat_msg);
+                        if let Some(sig_tx) = state.signaling_tx.lock().unwrap().as_ref() {
+                            let ack_payload = serde_json::json!({ "msg_id": msg_id }).to_string();
+                            let ack_packet = serde_json::json!({
+                                "type": "RELAY_CONTROL",
+                                "session_id": format!("chat_ack:{}", msg_id),
+                                "from_device_id": state.identity.device_id,
+                                "target_device_id": from_device_id,
+                                "payload_json": hex::encode(ack_payload.as_bytes()),
+                            })
+                            .to_string();
+                            let _ = sig_tx.send(ack_packet);
+                        }
                         let _ = writer.write_all(b"OK").await;
                     }
                 }
@@ -2116,7 +2131,9 @@ async fn start_or_resume_transfer(
         .map(|t| t.transferred_bytes)
         .unwrap_or(0);
 
-    // Immediately insert & emit the outgoing TransferRecord so the UI displays the progress bar right away
+    let should_queue_offline = !contact.is_online && existing_session_id.is_none();
+
+    // Immediately insert & emit the outgoing TransferRecord so the UI displays the progress/queue state right away
     let initial_record = TransferRecord {
         id: session_id.clone(),
         peer_device_id: contact.device_id.clone(),
@@ -2130,14 +2147,26 @@ async fn start_or_resume_transfer(
         total_files: files_with_paths.len(),
         total_bytes,
         transferred_bytes: prev_transferred,
-        status: "in_progress".to_string(),
+        status: if should_queue_offline {
+            "queued".to_string()
+        } else {
+            "in_progress".to_string()
+        },
         target_path: None,
         source_paths: source_paths_json.clone(),
-        error_reason: None,
+        error_reason: if should_queue_offline {
+            Some("Waiting for peer to come online...".to_string())
+        } else {
+            None
+        },
         created_at: now_unix_secs(),
     };
     let _ = state.db.upsert_transfer(&initial_record);
     let _ = app.emit("transfer_state_changed", &initial_record);
+
+    if should_queue_offline {
+        return Ok(session_id);
+    }
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
     state
@@ -2209,8 +2238,18 @@ async fn start_or_resume_transfer(
                     if is_permanent_error || attempt >= max_attempts {
                         if let Ok(Some(mut rec)) = state_c.db.get_transfer(&sid_c) {
                             let peer_id = rec.peer_device_id.clone();
-                            rec.status = "failed".to_string();
-                            rec.error_reason = Some(e.clone());
+                            let lower_err = e.to_lowercase();
+                            let is_peer_offline = !is_permanent_error
+                                && (lower_err.contains("offline")
+                                    || lower_err.contains("timed out")
+                                    || lower_err.contains("connection refused"));
+                            if is_peer_offline {
+                                rec.status = "queued".to_string();
+                                rec.error_reason = Some("Waiting for peer to come online...".to_string());
+                            } else {
+                                rec.status = "failed".to_string();
+                                rec.error_reason = Some(e.clone());
+                            }
                             let _ = state_c.db.upsert_transfer(&rec);
                             let _ = app_c.emit("transfer_state_changed", &rec);
                             crate::commands::send_transfer_control(

@@ -84,6 +84,7 @@ pub struct ExtensionDownloadRequest {
     pub url: String,
     pub filename: Option<String>,
     pub referrer: Option<String>,
+    pub cookies: Option<String>,
     pub connections: Option<u32>,
 }
 
@@ -359,7 +360,17 @@ Connection: close\r\n\r\n{}",
             return Ok(());
         }
 
-        match state.http_downloader.add_download(&trimmed_url, None, clean_filename.clone()).await {
+        match state
+            .http_downloader
+            .add_download_with_headers(
+                &trimmed_url,
+                None,
+                clean_filename.clone(),
+                req.referrer.clone(),
+                req.cookies.clone(),
+            )
+            .await
+        {
             Ok(task_info) => {
                 info!("Browser extension download started: {} (id: {})", task_info.url, task_info.id);
                 let _ = app.emit("http_download_added", &task_info);

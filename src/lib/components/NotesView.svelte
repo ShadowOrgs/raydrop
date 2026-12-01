@@ -22,6 +22,36 @@
     type NoteItem,
     type NoteChecklistEntry,
   } from "../utils/tauri-ipc";
+  import RichTextEditor from "./RichTextEditor.svelte";
+
+  function stripHtmlToText(raw: string): string {
+    if (!raw) return "";
+    return raw
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function renderNoteCardHtml(raw: string): string {
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return "";
+    if (!/^<[a-z][\s\S]*>/i.test(trimmed)) {
+      return raw
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/\r?\n/g, "<br>");
+    }
+    return raw
+      .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
+      .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, "")
+      .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      .replace(/javascript:/gi, "");
+  }
 
   export let active = false;
 
@@ -121,7 +151,7 @@
   async function saveComposerNote() {
     const hasBody =
       compTitle.trim() ||
-      compContent.trim() ||
+      stripHtmlToText(compContent) ||
       compChecklist.length > 0 ||
       compImages.length > 0;
     if (!hasBody) {
@@ -160,6 +190,7 @@
   }
 
   async function handlePasteInComposer(e: ClipboardEvent) {
+    if (e.defaultPrevented) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of Array.from(items)) {
@@ -201,7 +232,7 @@
   }
 
   async function handlePasteInEditor(e: ClipboardEvent) {
-    if (!editingNote) return;
+    if (e.defaultPrevented || !editingNote) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of Array.from(items)) {
@@ -331,7 +362,7 @@
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       const inTitle = n.title.toLowerCase().includes(q);
-      const inContent = n.content.toLowerCase().includes(q);
+      const inContent = stripHtmlToText(n.content).toLowerCase().includes(q);
       const inChecklist = n.checklist.some((c) => c.text.toLowerCase().includes(q));
       const inLabels = n.labels.some((l) => l.toLowerCase().includes(q));
       return inTitle || inContent || inChecklist || inLabels;
@@ -487,12 +518,16 @@
           </div>
 
           {#if compType === "note"}
-            <textarea
+            <RichTextEditor
               bind:value={compContent}
-              rows={3}
+              compact={true}
+              minHeight="90px"
               placeholder="Take a note... (Ctrl+V works for images too)"
-              class="w-full bg-transparent text-xs text-slate-200 placeholder-slate-500 focus:outline-none resize-none leading-relaxed"
-            ></textarea>
+              on:pasteImage={(e) => {
+                composerOpen = true;
+                compImages = [...compImages, e.detail];
+              }}
+            />
           {:else}
             <div class="space-y-1.5">
               {#each compChecklist as entry (entry.id)}
@@ -716,10 +751,10 @@
                   {#if note.title}
                     <h3 class="text-sm font-bold text-white leading-snug">{note.title}</h3>
                   {/if}
-                  {#if note.content}
-                    <p class="text-xs text-slate-300 whitespace-pre-wrap break-words line-clamp-6 leading-relaxed">
-                      {note.content}
-                    </p>
+                  {#if stripHtmlToText(note.content)}
+                    <div class="text-xs text-slate-300 break-words line-clamp-6 leading-relaxed raydrop-note-card-prose">
+                      {@html renderNoteCardHtml(note.content)}
+                    </div>
                   {/if}
                   {#if note.checklist.length > 0}
                     <div class="space-y-1">
@@ -829,10 +864,10 @@
                   {#if note.title}
                     <h3 class="text-sm font-bold text-white leading-snug">{note.title}</h3>
                   {/if}
-                  {#if note.content}
-                    <p class="text-xs text-slate-300 whitespace-pre-wrap break-words line-clamp-6 leading-relaxed">
-                      {note.content}
-                    </p>
+                  {#if stripHtmlToText(note.content)}
+                    <div class="text-xs text-slate-300 break-words line-clamp-6 leading-relaxed raydrop-note-card-prose">
+                      {@html renderNoteCardHtml(note.content)}
+                    </div>
                   {/if}
                   {#if note.checklist.length > 0}
                     <div class="space-y-1">
@@ -927,7 +962,7 @@
     on:click={saveEditingNote}
   >
     <div
-      class="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl {colorClass(
+      class="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl {colorClass(
         editingNote.color,
       )}"
       on:click|stopPropagation
@@ -984,12 +1019,21 @@
         </button>
       </div>
 
-      <textarea
-        bind:value={editingNote.content}
-        rows={4}
-        placeholder="Note text... (Ctrl+V to paste image)"
-        class="w-full bg-transparent text-xs text-slate-200 placeholder-slate-500 focus:outline-none resize-y leading-relaxed"
-      ></textarea>
+      {#key editingNote.id}
+        <RichTextEditor
+          bind:value={editingNote.content}
+          minHeight="180px"
+          placeholder="Note text... (Ctrl+V to paste image)"
+          on:pasteImage={(e) => {
+            if (editingNote) {
+              editingNote = {
+                ...editingNote,
+                images: [...editingNote.images, e.detail],
+              };
+            }
+          }}
+        />
+      {/key}
 
       <!-- Checklist Editor -->
       <div class="space-y-1.5 border-t border-white/10 pt-3">
@@ -1168,3 +1212,58 @@
     <img src={lightboxImage} alt="Preview" class="max-w-full max-h-[90vh] object-contain rounded-xl" />
   </div>
 {/if}
+
+<style>
+  :global(.raydrop-note-card-prose h1),
+  :global(.raydrop-note-card-prose h2),
+  :global(.raydrop-note-card-prose h3) {
+    font-weight: 700;
+    color: #f8fafc;
+    margin: 0.15rem 0;
+  }
+  :global(.raydrop-note-card-prose ul) {
+    list-style-type: disc;
+    padding-left: 1.1rem;
+    margin: 0.15rem 0;
+  }
+  :global(.raydrop-note-card-prose ol) {
+    list-style-type: decimal;
+    padding-left: 1.1rem;
+    margin: 0.15rem 0;
+  }
+  :global(.raydrop-note-card-prose ul[data-type="taskList"]) {
+    list-style: none;
+    padding-left: 0;
+  }
+  :global(.raydrop-note-card-prose ul[data-type="taskList"] li) {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.35rem;
+  }
+  :global(.raydrop-note-card-prose blockquote) {
+    border-left: 2px solid #06b6d4;
+    padding-left: 0.5rem;
+    color: #94a3b8;
+  }
+  :global(.raydrop-note-card-prose code) {
+    background: rgba(15, 23, 42, 0.8);
+    border-radius: 0.2rem;
+    padding: 0 0.25rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    color: #38bdf8;
+  }
+  :global(.raydrop-note-card-prose a) {
+    color: #38bdf8;
+    text-decoration: underline;
+  }
+  :global(.raydrop-note-card-prose table) {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 0.7rem;
+  }
+  :global(.raydrop-note-card-prose th),
+  :global(.raydrop-note-card-prose td) {
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    padding: 0.15rem 0.3rem;
+  }
+</style>

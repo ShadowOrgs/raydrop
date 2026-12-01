@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Raydrop Companion — Downloader & Web Debugger",
   "short_name": "Raydrop",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Accelerate web downloads into Raydrop and run on-demand web debugging (latency, UI/responsive audit, speedtest, and flow analysis).",
   "permissions": [
     "downloads",
@@ -11,7 +11,8 @@
     "notifications",
     "activeTab",
     "scripting",
-    "webRequest"
+    "webRequest",
+    "cookies"
   ],
   "host_permissions": [
     "http://127.0.0.1:45321/*",

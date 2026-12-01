@@ -193,8 +193,12 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
     };
 
     match msg_type {
+        "REGISTER_OK" => {
+            crate::commands::flush_all_pending_outbox(state);
+        }
         "CLOUD_STATE_CHANGED" => {
             let _ = app.emit("cloud_state_changed", ());
+            crate::commands::probe_queued_transfer_peers_presence(state);
         }
         "PEER_STATUS" => {
             if let (Some(device_id), Some(is_online)) = (
@@ -209,6 +213,9 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                     }
                 }
                 let _ = app.emit("contacts_updated", ());
+                if is_online {
+                    crate::commands::flush_pending_for_peer(app, state, device_id);
+                }
             }
         }
         "CONNECT_INTENT" => {
@@ -589,7 +596,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                 };
 
                 let chat_msg = crate::db::storage::ChatMessage {
-                    id: msg_id,
+                    id: msg_id.clone(),
                     peer_device_id: peer_id,
                     direction: "incoming".to_string(),
                     content,
@@ -600,6 +607,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                     created_at,
                     sender_device_id: Some(from_device_id.clone()),
                     sender_alias: Some(from_alias.to_string()),
+                    delivery_status: None,
                 };
 
                 let from_alias = chat_val
@@ -656,6 +664,79 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                     );
                 }
                 let _ = app.emit("chat_message_received", &chat_msg);
+
+                // Send delivery ACK back to sender (queued on signal-server if sender went offline)
+                if let Some(sig_tx) = state.signaling_tx.lock().unwrap().as_ref() {
+                    let ack_payload = serde_json::json!({ "msg_id": msg_id }).to_string();
+                    let ack_packet = serde_json::json!({
+                        "type": "RELAY_CONTROL",
+                        "session_id": format!("chat_ack:{}", msg_id),
+                        "from_device_id": state.identity.device_id,
+                        "target_device_id": from_device_id,
+                        "payload_json": hex::encode(ack_payload.as_bytes()),
+                    })
+                    .to_string();
+                    let _ = sig_tx.send(ack_packet);
+                }
+                return;
+            }
+
+            if session_id.starts_with("chat_ack:") {
+                let mut ack_msg_id = session_id.trim_start_matches("chat_ack:").to_string();
+                if let Ok(bytes) = hex::decode(payload_json) {
+                    if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                        if let Some(id_str) = val.get("msg_id").and_then(|v| v.as_str()) {
+                            ack_msg_id = id_str.to_string();
+                        }
+                    }
+                }
+                if !ack_msg_id.is_empty() {
+                    if let Ok(Some(peer_id)) = state.db.mark_chat_message_delivered(&ack_msg_id) {
+                        let _ = app.emit(
+                            "chat_delivery_updated",
+                            serde_json::json!({
+                                "id": ack_msg_id,
+                                "peer_device_id": peer_id,
+                                "delivery_status": "delivered"
+                            }),
+                        );
+                    }
+                }
+                return;
+            }
+
+            if session_id.starts_with("chat_read:") {
+                if let Ok(bytes) = hex::decode(payload_json) {
+                    if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                        let room_id = val
+                            .get("peer_id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| from_device_id.clone());
+                        let msg_ids: Vec<String> = val
+                            .get("msg_ids")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if state
+                            .db
+                            .mark_chat_messages_read_by_peer(&room_id, &msg_ids)
+                            .is_ok()
+                        {
+                            let _ = app.emit(
+                                "chat_read_updated",
+                                serde_json::json!({
+                                    "peer_device_id": room_id,
+                                    "msg_ids": msg_ids
+                                }),
+                            );
+                        }
+                    }
+                }
                 return;
             }
 

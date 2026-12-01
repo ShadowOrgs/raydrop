@@ -44,6 +44,58 @@
     inspectUrl(urlInput);
   }
 
+  const SCRIPT_ENDPOINT_EXTS = new Set([
+    'aspx', 'php', 'ashx', 'jsp', 'jspx', 'cgi', 'do', 'action', 'asp', 'cfm'
+  ]);
+
+  function extractFilenameFromHttpUrl(trimmedUrl: string): string {
+    try {
+      const parsed = new URL(trimmedUrl);
+      const pathLastRaw = parsed.pathname.split('/').pop() || '';
+      const pathLast = pathLastRaw ? decodeURIComponent(pathLastRaw) : '';
+      const pathExt = pathLast.includes('.') ? (pathLast.split('.').pop() || '').toLowerCase() : '';
+
+      // Check common query params used by SharePoint, OneDrive, S3/R2, Drive, etc.
+      for (const key of ['response-content-disposition', 'rscd']) {
+        const val = parsed.searchParams.get(key);
+        if (val) {
+          const mStar = val.match(/filename\*\s*=\s*(?:UTF-8''|[^']*'')?([^;]+)/i);
+          if (mStar && mStar[1]) {
+            const name = decodeURIComponent(mStar[1].trim().replace(/^["']|["']$/g, '')).split(/[\\/]/).pop();
+            if (name && name.includes('.')) return name;
+          }
+          const mPlain = val.match(/filename\s*=\s*"?([^";]+)"?/i);
+          if (mPlain && mPlain[1]) {
+            const name = decodeURIComponent(mPlain[1].trim()).split(/[\\/]/).pop();
+            if (name && name.includes('.')) return name;
+          }
+        }
+      }
+
+      for (const [k, v] of parsed.searchParams.entries()) {
+        const kl = k.toLowerCase();
+        if (kl === 'sourceurl' || kl === 'filename' || kl === 'file' || kl === 'name' || kl === 'download') {
+          const decoded = decodeURIComponent(v.replace(/\+/g, ' '));
+          const base = decoded.split(/[\\/]/).pop()?.trim() || '';
+          if (base && base.includes('.')) {
+            const ext = (base.split('.').pop() || '').toLowerCase();
+            if (!SCRIPT_ENDPOINT_EXTS.has(ext)) {
+              return base;
+            }
+          }
+        }
+      }
+
+      if (pathLast && pathLast.includes('.') && !SCRIPT_ENDPOINT_EXTS.has(pathExt)) {
+        return pathLast;
+      }
+      if (pathLast && pathLast.includes('.')) {
+        return pathLast;
+      }
+    } catch (_) {}
+    return '';
+  }
+
   function inspectUrl(input: string) {
     errorMessage = '';
     detectedTitle = '';
@@ -69,14 +121,7 @@
       }
     } else if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
       detectedType = 'http';
-      try {
-        const parsed = new URL(trimmed);
-        const pathname = parsed.pathname;
-        const last = pathname.split('/').pop() || '';
-        if (last && last.includes('.')) {
-          detectedTitle = decodeURIComponent(last);
-        }
-      } catch (_) {}
+      detectedTitle = extractFilenameFromHttpUrl(trimmed);
     } else {
       detectedType = 'unknown';
       errorMessage = "URL must start with 'http://', 'https://', or 'magnet:?'";

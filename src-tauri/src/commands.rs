@@ -1911,6 +1911,7 @@ pub(crate) fn send_chat_message_internal(
         created_at: now,
         sender_device_id: Some(my_id.clone()),
         sender_alias: Some(my_alias.clone()),
+        delivery_status: Some("pending".to_string()),
     };
 
     state.db.insert_chat_message(&chat_msg)?;
@@ -1943,9 +1944,21 @@ pub(crate) fn send_chat_message_internal(
     })
     .to_string();
 
+    dispatch_chat_packet_to_peer(state, &peer_device_id, &msg_id, &payload_obj);
+
+    let _ = app.emit("chat_message_sent", &chat_msg);
+    Ok(chat_msg)
+}
+
+pub(crate) fn dispatch_chat_packet_to_peer(
+    state: &Arc<AppState>,
+    peer_device_id: &str,
+    msg_id: &str,
+    payload_obj: &str,
+) {
     let hex_payload = hex::encode(payload_obj.as_bytes());
 
-    // 1. Send via active WAN signaling relay
+    // 1. Send via active WAN signaling relay (queued server-side if peer is offline)
     if let Some(tx) = state.signaling_tx.lock().unwrap().as_ref() {
         let packet = json!({
             "type": "RELAY_CONTROL",
@@ -1959,10 +1972,10 @@ pub(crate) fn send_chat_message_internal(
     }
 
     // 2. Also attempt direct LAN / Tailscale TCP delivery if contact has known local IP & port
-    if let Ok(Some(contact)) = state.db.get_contact(&peer_device_id) {
+    if let Ok(Some(contact)) = state.db.get_contact(peer_device_id) {
         if let (Some(ip), Some(port)) = (contact.last_known_ip, contact.last_known_port) {
             let target_addr = format!("{}:{}", ip, port);
-            let hex_p = hex_payload.clone();
+            let hex_p = hex_payload;
             let my_dev_id = state.identity.device_id.clone();
             tauri::async_runtime::spawn(async move {
                 if let Ok(Ok(mut stream)) = tokio::time::timeout(
@@ -1987,9 +2000,119 @@ pub(crate) fn send_chat_message_internal(
             });
         }
     }
+}
 
-    let _ = app.emit("chat_message_sent", &chat_msg);
-    Ok(chat_msg)
+pub(crate) fn flush_pending_for_peer(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    peer_device_id: &str,
+) {
+    // 1. Flush any pending outgoing chats
+    if let Ok(pending_chats) = state.db.list_pending_outgoing_chats_for_peer(peer_device_id) {
+        if !pending_chats.is_empty() {
+            let my_alias = state.settings.lock().unwrap().alias_name.clone();
+            let my_avatar_hash = state.db.get_setting("avatar_hash").ok().flatten();
+            let my_rank = state.db.compute_my_rank_exp().unwrap_or(0);
+            for msg in pending_chats {
+                let payload_obj = json!({
+                    "id": msg.id,
+                    "content": msg.content,
+                    "msg_type": msg.msg_type,
+                    "transfer_session_id": msg.transfer_session_id,
+                    "files_json": msg.files_json,
+                    "from_alias": my_alias,
+                    "from_avatar_hash": my_avatar_hash,
+                    "from_rank_exp": my_rank,
+                    "created_at": msg.created_at
+                })
+                .to_string();
+                dispatch_chat_packet_to_peer(state, peer_device_id, &msg.id, &payload_obj);
+            }
+        }
+    }
+
+    // 2. Auto-resume any queued outgoing file transfers waiting for this peer
+    if let Ok(queued_sids) = state.db.list_queued_outgoing_transfers_for_peer(peer_device_id) {
+        for sid in queued_sids {
+            let app_c = app.clone();
+            let state_c = state.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::network::transport::resume_peer_transfer(app_c, state_c, sid).await;
+            });
+        }
+    }
+}
+
+pub(crate) fn flush_all_pending_outbox(state: &Arc<AppState>) {
+    if let Ok(pending_chats) = state.db.list_all_pending_outgoing_chats() {
+        if !pending_chats.is_empty() {
+            let my_id = state.identity.device_id.clone();
+            let my_alias = state.settings.lock().unwrap().alias_name.clone();
+            let my_avatar_hash = state.db.get_setting("avatar_hash").ok().flatten();
+            let my_rank = state.db.compute_my_rank_exp().unwrap_or(0);
+            for msg in pending_chats {
+                if msg.peer_device_id.starts_with("group_") {
+                    if let Ok(Some(group)) = state.db.get_chat_group(&msg.peer_device_id) {
+                        let payload_obj = json!({
+                            "id": msg.id,
+                            "group_id": group.id,
+                            "group_name": group.name,
+                            "from_device_id": my_id,
+                            "from_alias": my_alias,
+                            "from_avatar_hash": my_avatar_hash,
+                            "from_rank_exp": my_rank,
+                            "content": msg.content,
+                            "msg_type": msg.msg_type,
+                            "files_json": msg.files_json,
+                            "created_at": msg.created_at
+                        })
+                        .to_string();
+                        for m in &group.members {
+                            if m.device_id != my_id {
+                                dispatch_chat_packet_to_peer(state, &m.device_id, &msg.id, &payload_obj);
+                            }
+                        }
+                    }
+                } else {
+                    let payload_obj = json!({
+                        "id": msg.id,
+                        "content": msg.content,
+                        "msg_type": msg.msg_type,
+                        "transfer_session_id": msg.transfer_session_id,
+                        "files_json": msg.files_json,
+                        "from_alias": my_alias,
+                        "from_avatar_hash": my_avatar_hash,
+                        "from_rank_exp": my_rank,
+                        "created_at": msg.created_at
+                    })
+                    .to_string();
+                    dispatch_chat_packet_to_peer(state, &msg.peer_device_id, &msg.id, &payload_obj);
+                }
+            }
+        }
+    }
+    probe_queued_transfer_peers_presence(state);
+}
+
+pub(crate) fn probe_queued_transfer_peers_presence(state: &Arc<AppState>) {
+    if let Ok(queued) = state.db.list_all_queued_outgoing_transfers() {
+        if queued.is_empty() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(tx) = state.signaling_tx.lock().unwrap().as_ref() {
+            for (_, peer_id) in queued {
+                if seen.insert(peer_id.clone()) {
+                    let lookup = serde_json::json!({
+                        "type": "PEER_LOOKUP",
+                        "target_device_id": peer_id
+                    })
+                    .to_string();
+                    let _ = tx.send(lookup);
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -2010,10 +2133,48 @@ pub fn mark_chat_messages_read(
     state: State<'_, Arc<AppState>>,
     peer_device_id: String,
 ) -> Result<(), String> {
+    let unread = state
+        .db
+        .list_unread_incoming_msg_ids(&peer_device_id)
+        .unwrap_or_default();
     state.db.mark_chat_read(&peer_device_id)?;
     if let Ok(counts) = state.db.get_unread_chat_counts() {
         let total: u32 = counts.values().sum();
         crate::tray_badge::update_tray_unread_badge(&app, total);
+    }
+    if !unread.is_empty() {
+        let mut by_sender: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for (mid, sender_id) in unread {
+            by_sender.entry(sender_id).or_default().push(mid);
+        }
+        let my_id = state.identity.device_id.clone();
+        if let Some(tx) = state.signaling_tx.lock().unwrap().as_ref() {
+            for (sender_id, msg_ids) in by_sender {
+                if sender_id == my_id {
+                    continue;
+                }
+                let room_id = if peer_device_id.starts_with("group_") {
+                    peer_device_id.clone()
+                } else {
+                    my_id.clone()
+                };
+                let payload = json!({
+                    "peer_id": room_id,
+                    "msg_ids": msg_ids,
+                })
+                .to_string();
+                let packet = json!({
+                    "type": "RELAY_CONTROL",
+                    "session_id": format!("chat_read:{}", peer_device_id),
+                    "from_device_id": my_id,
+                    "target_device_id": sender_id,
+                    "payload_json": hex::encode(payload.as_bytes()),
+                })
+                .to_string();
+                let _ = tx.send(packet);
+            }
+        }
     }
     Ok(())
 }
@@ -2597,6 +2758,7 @@ pub fn send_group_chat_message(
         created_at: now,
         sender_device_id: Some(my_id.clone()),
         sender_alias: Some(my_alias.clone()),
+        delivery_status: Some("pending".to_string()),
     };
 
     state.db.insert_chat_message(&chat_msg)?;
@@ -2626,6 +2788,11 @@ pub fn send_group_chat_message(
 
     let _ = app.emit("chat_message_sent", &chat_msg);
     Ok(chat_msg)
+}
+
+#[tauri::command]
+pub fn focus_main_window(app: AppHandle) {
+    crate::network::transport::popup_and_focus_main_window(&app);
 }
 
 #[tauri::command]

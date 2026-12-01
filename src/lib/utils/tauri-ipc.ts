@@ -405,6 +405,7 @@ export interface ChatMessage {
   created_at: number;
   sender_device_id?: string | null;
   sender_alias?: string | null;
+  delivery_status?: 'pending' | 'delivered' | 'read' | string | null;
 }
 
 export interface GroupMember {
@@ -803,6 +804,7 @@ export const raydropApi = {
     invoke<void>('start_http_download_now', { id }),
   executeSystemPowerAction: (action: 'shutdown' | 'sleep' | 'hibernate') =>
     invoke<void>('execute_system_power_action', { action }),
+  focusMainWindow: () => invoke<void>('focus_main_window'),
   calculateFileHash: (path: string) =>
     invoke<string>('calculate_file_hash', { path }),
   getDirectListenAddress: () =>

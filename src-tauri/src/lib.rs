@@ -347,6 +347,7 @@ pub fn run() {
                             crate::remote_audio::stop_host_audio_loopback();
                             crate::remote_capture::stop_native_screen_capture();
                             if let Some(state_ref) = app_handle.try_state::<Arc<AppState>>() {
+                                *state_ref.signaling_tx.lock().unwrap() = None;
                                 state_ref.db.checkpoint_wal();
                             }
                             app_handle.exit(0);
@@ -661,6 +662,7 @@ pub fn run() {
             commands::register_os_context_menu,
             commands::open_file_path,
             commands::open_folder_path,
+            commands::focus_main_window,
             commands::get_win11_direct_menu,
             commands::toggle_win11_direct_menu,
             commands::check_app_update,
@@ -914,6 +916,7 @@ pub fn run() {
                 crate::remote_audio::stop_host_audio_loopback();
                 crate::remote_capture::stop_native_screen_capture();
                 if let Some(state_ref) = app_handle.try_state::<Arc<AppState>>() {
+                    *state_ref.signaling_tx.lock().unwrap() = None;
                     state_ref.db.checkpoint_wal();
                 }
             }

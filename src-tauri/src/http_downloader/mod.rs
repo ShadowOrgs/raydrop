@@ -59,6 +59,8 @@ struct ActiveDownload {
     created_at: i64,
     last_downloaded: Arc<AtomicU64>,
     speed_bps: Arc<AtomicU64>,
+    referrer: Option<String>,
+    cookies: Option<String>,
 }
 
 pub struct HttpDownloadManager {
@@ -105,6 +107,7 @@ impl HttpDownloadManager {
         // High-performance streaming client: do NOT set an overall timeout on streaming downloads!
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
+            .cookie_store(true)
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 Raydrop/1.2")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -139,35 +142,159 @@ impl HttpDownloadManager {
         });
     }
 
-    /// Helper to resolve target filename from response headers or URL pathname
+    fn percent_decode_lossy(input: &str) -> String {
+        let bytes = input.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                if let (Some(h), Some(l)) = (
+                    (bytes[i + 1] as char).to_digit(16),
+                    (bytes[i + 2] as char).to_digit(16),
+                ) {
+                    out.push(((h << 4) | l) as u8);
+                    i += 3;
+                    continue;
+                }
+            } else if bytes[i] == b'+' {
+                out.push(b' ');
+                i += 1;
+                continue;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).to_string()
+    }
+
+    fn sanitize_basename(raw: &str) -> Option<String> {
+        let decoded = Self::percent_decode_lossy(raw.trim().trim_matches('"').trim_matches('\''));
+        let base = decoded.rsplit(['/', '\\']).next().unwrap_or("").trim();
+        if base.is_empty() || base == "." || base == ".." {
+            None
+        } else {
+            Some(base.to_string())
+        }
+    }
+
+    fn is_script_endpoint(name: &str) -> bool {
+        let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        matches!(
+            ext.as_str(),
+            "aspx" | "php" | "ashx" | "jsp" | "jspx" | "cgi" | "do" | "action" | "asp" | "cfm"
+        )
+    }
+
+    fn parse_content_disposition_filename(cd_str: &str) -> Option<String> {
+        let lower = cd_str.to_ascii_lowercase();
+        // 1. Prefer RFC 5987 filename*=UTF-8''...
+        if let Some(pos) = lower.find("filename*=") {
+            let mut val = cd_str[pos + 10..].trim();
+            if let Some(end) = val.find(';') {
+                val = &val[..end];
+            }
+            if let Some(q) = val.find("''") {
+                val = &val[q + 2..];
+            }
+            if let Some(clean) = Self::sanitize_basename(val) {
+                return Some(clean);
+            }
+        }
+        // 2. Standard filename=
+        if let Some(pos) = lower.find("filename=") {
+            let mut name = cd_str[pos + 9..].trim();
+            if name.starts_with('"') && name.len() >= 2 {
+                if let Some(end) = name[1..].find('"') {
+                    name = &name[1..=end];
+                }
+            } else if let Some(end) = name.find(';') {
+                name = &name[..end];
+            }
+            if let Some(clean) = Self::sanitize_basename(name) {
+                return Some(clean);
+            }
+        }
+        None
+    }
+
+    fn apply_optional_headers(
+        mut req: reqwest::RequestBuilder,
+        referrer: Option<&str>,
+        cookies: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        if let Some(r) = referrer.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header(reqwest::header::REFERER, r);
+        }
+        if let Some(c) = cookies.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header(reqwest::header::COOKIE, c);
+        }
+        req
+    }
+
+    fn is_unexpected_html_response(
+        headers: &reqwest::header::HeaderMap,
+        resolved_filename: &str,
+    ) -> bool {
+        let has_attachment_cd = headers
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_ascii_lowercase().contains("attachment"))
+            .unwrap_or(false);
+        if has_attachment_cd {
+            return false;
+        }
+        let content_type = headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_html =
+            content_type.contains("text/html") || content_type.contains("application/xhtml+xml");
+        if !is_html {
+            return false;
+        }
+        let lower_name = resolved_filename.to_ascii_lowercase();
+        !lower_name.ends_with(".html") && !lower_name.ends_with(".htm")
+    }
+
+    /// Helper to resolve target filename from response headers or URL pathname/query
     fn resolve_filename(url_str: &str, headers: &reqwest::header::HeaderMap) -> String {
-        // 1. Try Content-Disposition header
+        // 1. Try Content-Disposition header (supports filename*= and filename=)
         if let Some(cd) = headers.get(reqwest::header::CONTENT_DISPOSITION) {
             if let Ok(cd_str) = cd.to_str() {
-                if let Some(pos) = cd_str.find("filename=") {
-                    let mut name = cd_str[pos + 9..].trim();
-                    if name.starts_with('"') && name.len() >= 2 {
-                        if let Some(end) = name[1..].find('"') {
-                            name = &name[1..=end];
-                        }
-                    } else if let Some(end) = name.find(';') {
-                        name = &name[..end];
-                    }
-                    let clean = name.trim().trim_matches('"').trim();
-                    if !clean.is_empty() {
-                        return clean.to_string();
-                    }
+                if let Some(clean) = Self::parse_content_disposition_filename(cd_str) {
+                    return clean;
                 }
             }
         }
 
-        // 2. Parse from URL pathname
+        // 2. Parse from URL query parameters (SharePoint SourceUrl, S3 response-content-disposition, etc.)
         if let Ok(parsed) = reqwest::Url::parse(url_str) {
-            let path_segments = parsed.path_segments();
-            if let Some(segments) = path_segments {
+            for (k, v) in parsed.query_pairs() {
+                let kl = k.to_ascii_lowercase();
+                if kl == "response-content-disposition" || kl == "rscd" {
+                    if let Some(clean) = Self::parse_content_disposition_filename(&v) {
+                        return clean;
+                    }
+                } else if matches!(
+                    kl.as_str(),
+                    "sourceurl" | "filename" | "file" | "name" | "download"
+                ) {
+                    if let Some(clean) = Self::sanitize_basename(&v) {
+                        if clean.contains('.') && !Self::is_script_endpoint(&clean) {
+                            return clean;
+                        }
+                    }
+                }
+            }
+
+            // 3. Parse from URL pathname
+            if let Some(segments) = parsed.path_segments() {
                 let last = segments.last().unwrap_or("").trim();
-                if !last.is_empty() && last.contains('.') {
-                    return last.to_string();
+                if let Some(clean) = Self::sanitize_basename(last) {
+                    if clean.contains('.') && !Self::is_script_endpoint(&clean) {
+                        return clean;
+                    }
                 }
             }
         }
@@ -186,6 +313,19 @@ impl HttpDownloadManager {
         url: &str,
         custom_save_dir: Option<String>,
         custom_filename: Option<String>,
+    ) -> Result<HttpDownloadTaskInfo, String> {
+        self.add_download_with_headers(url, custom_save_dir, custom_filename, None, None)
+            .await
+    }
+
+    /// Add a new HTTP/HTTPS download task with optional browser Referer and Cookie headers
+    pub async fn add_download_with_headers(
+        &self,
+        url: &str,
+        custom_save_dir: Option<String>,
+        custom_filename: Option<String>,
+        referrer: Option<String>,
+        cookies: Option<String>,
     ) -> Result<HttpDownloadTaskInfo, String> {
         let trimmed_url = url.trim();
         if !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
@@ -216,15 +356,17 @@ impl HttpDownloadManager {
         }
 
         // 1. Probe remote server: IDM-style Range probe (Range: bytes=0-0)
-        let probe_res = self
-            .client
-            .get(trimmed_url)
-            .header(reqwest::header::RANGE, "bytes=0-0")
-            .timeout(std::time::Duration::from_secs(12))
-            .send()
-            .await;
+        let probe_req = Self::apply_optional_headers(
+            self.client
+                .get(trimmed_url)
+                .header(reqwest::header::RANGE, "bytes=0-0")
+                .timeout(std::time::Duration::from_secs(12)),
+            referrer.as_deref(),
+            cookies.as_deref(),
+        );
+        let probe_res = probe_req.send().await;
 
-        let (total_bytes, supports_range, filename) = match probe_res {
+        let (total_bytes, supports_range, filename, resolved_url) = match probe_res {
             Ok(resp) if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT => {
                 let headers = resp.headers().clone();
                 let final_url = resp.url().clone();
@@ -251,8 +393,11 @@ impl HttpDownloadManager {
                 let fname = custom_filename.unwrap_or_else(|| {
                     Self::resolve_filename(final_url.as_str(), &headers)
                 });
+                if Self::is_unexpected_html_response(&headers, &fname) {
+                    return Err("Server returned an HTML/login page instead of the file (authentication/cookies may be required). Try downloading via your browser with the Raydrop Extension enabled.".to_string());
+                }
 
-                (cl, true, fname)
+                (cl, true, fname, final_url.to_string())
             }
             Ok(resp) if resp.status().is_success() => {
                 // Server returned 200 OK (ignored Range header)
@@ -274,19 +419,27 @@ impl HttpDownloadManager {
                 let fname = custom_filename.unwrap_or_else(|| {
                     Self::resolve_filename(final_url.as_str(), &headers)
                 });
+                if Self::is_unexpected_html_response(&headers, &fname) {
+                    return Err("Server returned an HTML/login page instead of the file (authentication/cookies may be required). Try downloading via your browser with the Raydrop Extension enabled.".to_string());
+                }
 
-                (cl, range, fname)
+                (cl, range, fname, final_url.to_string())
             }
             _ => {
                 // Fallback: try standard HEAD request
-                let head_resp = self
-                    .client
-                    .head(trimmed_url)
-                    .timeout(std::time::Duration::from_secs(10))
+                let head_req = Self::apply_optional_headers(
+                    self.client
+                        .head(trimmed_url)
+                        .timeout(std::time::Duration::from_secs(10)),
+                    referrer.as_deref(),
+                    cookies.as_deref(),
+                );
+                let head_resp = head_req
                     .send()
                     .await
                     .map_err(|e| format!("Failed to reach download server: {e}"))?;
 
+                let head_status = head_resp.status();
                 let headers = head_resp.headers().clone();
                 let final_url = head_resp.url().clone();
 
@@ -305,8 +458,14 @@ impl HttpDownloadManager {
                 let fname = custom_filename.unwrap_or_else(|| {
                     Self::resolve_filename(final_url.as_str(), &headers)
                 });
+                if Self::is_unexpected_html_response(&headers, &fname) {
+                    return Err("Server returned an HTML/login page instead of the file (authentication/cookies may be required). Try downloading via your browser with the Raydrop Extension enabled.".to_string());
+                }
+                if !head_status.is_success() {
+                    return Err(format!("Download server returned HTTP {}", head_status));
+                }
 
-                (cl, range, fname)
+                (cl, range, fname, final_url.to_string())
             }
         };
 
@@ -432,7 +591,7 @@ impl HttpDownloadManager {
 
         let active = Arc::new(ActiveDownload {
             id: id.clone(),
-            url: Arc::new(RwLock::new(trimmed_url.to_string())),
+            url: Arc::new(RwLock::new(resolved_url.clone())),
             filename: filename.clone(),
             total_bytes,
             save_path: target_file_path.clone(),
@@ -444,6 +603,8 @@ impl HttpDownloadManager {
             created_at: now_ts,
             last_downloaded: Arc::new(AtomicU64::new(0)),
             speed_bps: Arc::new(AtomicU64::new(0)),
+            referrer,
+            cookies,
         });
 
         self.tasks.write().await.insert(id.clone(), active.clone());
@@ -468,7 +629,7 @@ impl HttpDownloadManager {
 
         Ok(HttpDownloadTaskInfo {
             id,
-            url: trimmed_url.to_string(),
+            url: resolved_url,
             filename,
             total_bytes,
             downloaded_bytes: 0,
@@ -519,6 +680,8 @@ impl HttpDownloadManager {
                 let client = client.clone();
                 let is_paused = task.is_paused.clone();
                 let is_cancelled = task.is_cancelled.clone();
+                let task_referrer = task.referrer.clone();
+                let task_cookies = task.cookies.clone();
 
                 let handle = tauri::async_runtime::spawn(async move {
                     Self::download_chunk(
@@ -531,6 +694,8 @@ impl HttpDownloadManager {
                         is_paused,
                         is_cancelled,
                         idx,
+                        task_referrer,
+                        task_cookies,
                     )
                     .await
                 });
@@ -587,6 +752,8 @@ impl HttpDownloadManager {
         is_paused: Arc<AtomicBool>,
         is_cancelled: Arc<AtomicBool>,
         chunk_idx: usize,
+        referrer: Option<String>,
+        cookies: Option<String>,
     ) -> Result<(), String> {
         let cur = current_offset.load(Ordering::Relaxed);
         if cur > end_offset {
@@ -594,12 +761,14 @@ impl HttpDownloadManager {
         }
 
         let range_header = format!("bytes={cur}-{end_offset}");
-        let resp = client
-            .get(&url)
-            .header(reqwest::header::RANGE, range_header)
-            .send()
-            .await
-            .map_err(|e| format!("Chunk {chunk_idx} request failed: {e}"))?;
+        let resp = Self::apply_optional_headers(
+            client.get(&url).header(reqwest::header::RANGE, range_header),
+            referrer.as_deref(),
+            cookies.as_deref(),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Chunk {chunk_idx} request failed: {e}"))?;
 
         let status = resp.status();
         if status != reqwest::StatusCode::PARTIAL_CONTENT && status != reqwest::StatusCode::OK {
@@ -655,7 +824,11 @@ impl HttpDownloadManager {
             .unwrap_or(0);
 
         let url = task.url.read().await.clone();
-        let mut req = client.get(&url);
+        let mut req = Self::apply_optional_headers(
+            client.get(&url),
+            task.referrer.as_deref(),
+            task.cookies.as_deref(),
+        );
         if current_downloaded > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={current_downloaded}-"));
         }

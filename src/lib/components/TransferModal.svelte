@@ -376,13 +376,13 @@
               >
                 <div class="flex items-center gap-2 min-w-0">
                   <div
-                    class="relative w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center shrink-0 overflow-hidden"
+                    class="relative w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center shrink-0"
                   >
                     {#if $peerAvatars[peer.device_id]}
                       <img
                         src={$peerAvatars[peer.device_id]}
                         alt=""
-                        class="w-full h-full object-cover"
+                        class="w-full h-full object-cover rounded-lg"
                       />
                     {:else if peer.is_own_device}
                       <Laptop class="w-3.5 h-3.5 text-cyan-400" />
@@ -392,7 +392,7 @@
                       <Users class="w-3.5 h-3.5 text-blue-400" />
                     {/if}
                     <span
-                      class="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full {peer.is_online
+                      class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-slate-950 z-10 {peer.is_online
                         ? 'bg-emerald-400'
                         : 'bg-slate-500'}"
                     ></span>

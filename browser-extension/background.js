@@ -36,6 +36,10 @@ chrome.runtime.onInstalled.addListener(() => {
   updateConnectionStatusBadge();
 });
 
+chrome.runtime.onStartup.addListener(() => {
+  updateConnectionStatusBadge();
+});
+
 // Context Menu Action Handler
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   let targetUrl = "";
@@ -50,77 +54,202 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-// Automatic Browser Download Interceptor
-chrome.downloads.onCreated.addListener(async (downloadItem) => {
-  if (handledDownloadIds.has(downloadItem.id)) return;
+const SCRIPT_ENDPOINT_EXTS = new Set([
+  "aspx", "php", "ashx", "jsp", "jspx", "cgi", "do", "action", "asp", "cfm"
+]);
+
+// IDM-style response header cache (populated by webRequest.onHeadersReceived)
+const recentHeaderMeta = new Map();
+
+function parseContentDispositionFilename(cdVal) {
+  if (!cdVal) return "";
+  const mStar = cdVal.match(/filename\*\s*=\s*(?:UTF-8''|[^']*'')?([^;]+)/i);
+  if (mStar && mStar[1]) {
+    try {
+      const name = decodeURIComponent(mStar[1].trim().replace(/^["']|["']$/g, "")).split(/[\\/]/).pop() || "";
+      if (name) return name;
+    } catch (_) {}
+  }
+  const mPlain = cdVal.match(/filename\s*=\s*"?([^";]+)"?/i);
+  if (mPlain && mPlain[1]) {
+    try {
+      const name = decodeURIComponent(mPlain[1].trim()).split(/[\\/]/).pop() || "";
+      if (name) return name;
+    } catch (_) {
+      return mPlain[1].trim().split(/[\\/]/).pop() || "";
+    }
+  }
+  return "";
+}
+
+function isBinaryDownloadContentType(ct) {
+  const lower = (ct || "").toLowerCase().split(";")[0].trim();
+  if (!lower) return false;
+  if (
+    lower === "application/octet-stream" ||
+    lower === "application/x-rar-compressed" ||
+    lower === "application/vnd.rar" ||
+    lower === "application/zip" ||
+    lower === "application/x-zip-compressed" ||
+    lower === "application/x-7z-compressed" ||
+    lower === "application/x-tar" ||
+    lower === "application/gzip" ||
+    lower === "application/x-bzip2" ||
+    lower === "application/x-xz" ||
+    lower === "application/x-msdownload" ||
+    lower === "application/x-msi" ||
+    lower === "application/vnd.android.package-archive" ||
+    lower === "application/x-iso9660-image" ||
+    lower === "application/pdf"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+if (chrome.webRequest && chrome.webRequest.onHeadersReceived) {
+  const onHeaders = (details) => {
+    if (!details || !details.url || !details.responseHeaders) return;
+    if (details.url.startsWith("http://127.0.0.1") || details.url.startsWith("http://localhost")) return;
+    if (details.statusCode < 200 || details.statusCode >= 300) return;
+
+    let cd = "";
+    let ct = "";
+    for (const h of details.responseHeaders) {
+      const name = (h.name || "").toLowerCase();
+      if (name === "content-disposition") cd = h.value || "";
+      else if (name === "content-type") ct = h.value || "";
+    }
+
+    const isAttachment = cd.toLowerCase().includes("attachment");
+    const isBinary = isBinaryDownloadContentType(ct);
+    if (!isAttachment && !isBinary) return;
+
+    const cdFilename = parseContentDispositionFilename(cd);
+    recentHeaderMeta.set(details.url, {
+      finalUrl: details.url,
+      filename: cdFilename,
+      contentType: ct,
+      isAttachment,
+      isBinary,
+      ts: Date.now()
+    });
+
+    if (recentHeaderMeta.size > 200) {
+      const cutoff = Date.now() - 60000;
+      for (const [k, v] of recentHeaderMeta.entries()) {
+        if (v.ts < cutoff || recentHeaderMeta.size > 200) {
+          recentHeaderMeta.delete(k);
+        }
+      }
+    }
+  };
+
+  try {
+    chrome.webRequest.onHeadersReceived.addListener(
+      onHeaders,
+      { urls: ["<all_urls>"], types: ["main_frame", "sub_frame", "other"] },
+      ["responseHeaders", "extraHeaders"]
+    );
+  } catch (_) {
+    chrome.webRequest.onHeadersReceived.addListener(
+      onHeaders,
+      { urls: ["<all_urls>"], types: ["main_frame", "sub_frame", "other"] },
+      ["responseHeaders"]
+    );
+  }
+}
+
+async function tryInterceptDownload(downloadItem, suggestedFilename = "") {
+  if (!downloadItem || handledDownloadIds.has(downloadItem.id)) return false;
 
   // 1. Only intercept active, in-progress downloads (not historical or completed items restored by browser)
   if (downloadItem.state && downloadItem.state !== "in_progress") {
-    return;
+    return false;
   }
 
   // 2. Ignore completed items or items with endTime
   if (downloadItem.endTime) {
-    return;
+    return false;
   }
 
   // 3. Ignore items started in the past (> 15 seconds ago, e.g. cache clear / history rebuild / browser session restore)
   if (downloadItem.startTime) {
     const startMs = new Date(downloadItem.startTime).getTime();
     if (!isNaN(startMs) && Date.now() - startMs > 15000) {
-      return;
+      return false;
     }
   }
 
   // 4. Ignore downloads that have already received bytes from a previous session
-  if (downloadItem.bytesReceived && downloadItem.bytesReceived > 0) {
-    return;
+  if (downloadItem.bytesReceived && downloadItem.bytesReceived > 0 && !suggestedFilename) {
+    return false;
   }
 
   const config = await chrome.storage.local.get(["enabled", "autoCapture", "extensions"]);
-  if (config.enabled === false || config.autoCapture === false) return;
+  if (config.enabled === false || config.autoCapture === false) return false;
 
-  const url = downloadItem.finalUrl || downloadItem.url;
-  if (!url || url.startsWith("blob:") || url.startsWith("data:") || url.startsWith("chrome://")) {
-    return;
+  const rawUrl = downloadItem.finalUrl || downloadItem.url;
+  if (!rawUrl || rawUrl.startsWith("blob:") || rawUrl.startsWith("data:") || rawUrl.startsWith("chrome://")) {
+    return false;
   }
 
-  // Check file extension
-  const filename = downloadItem.filename || "";
+  const headerMeta =
+    recentHeaderMeta.get(downloadItem.finalUrl || "") ||
+    recentHeaderMeta.get(downloadItem.url || "");
+  const url = (headerMeta && headerMeta.finalUrl) || rawUrl;
+  const filename = suggestedFilename || (headerMeta && headerMeta.filename) || downloadItem.filename || "";
   const ext = getUrlOrFileExtension(url, filename);
   const extensionsList = config.extensions || DEFAULT_EXTENSIONS;
 
   const isMatchedExt = ext && extensionsList.includes(ext.toLowerCase());
   const isMagnet = url.startsWith("magnet:?");
+  const isHeaderBinaryAttachment = Boolean(
+    headerMeta && (headerMeta.isAttachment || headerMeta.isBinary) &&
+    (!ext || !SCRIPT_ENDPOINT_EXTS.has(ext.toLowerCase()))
+  );
 
-  if (isMatchedExt || isMagnet) {
-    handledDownloadIds.add(downloadItem.id);
-    // Auto-expire from handled set after 5 seconds so retrying/redownloading is not blocked
-    setTimeout(() => {
-      handledDownloadIds.delete(downloadItem.id);
-    }, 5000);
-
-    try {
-      // Cancel Chrome's native single-threaded download
-      await chrome.downloads.cancel(downloadItem.id);
-      chrome.downloads.erase({ id: downloadItem.id });
-    } catch (e) {
-      console.warn("Could not cancel native download:", e);
-    }
-
-    // Forward to Raydrop Multi-Segment Accelerator
-    const success = await sendToRaydrop(url, filename, downloadItem.referrer || "");
-    if (!success) {
-      // If Raydrop desktop is closed, show notification
-      chrome.notifications.create({
-        type: "basic",
-        iconUrl: "icons/icon128.png",
-        title: "Raydrop Downloader",
-        message: "Raydrop desktop app is not running. Please open Raydrop to start accelerated download."
-      });
-    }
+  if (!isMatchedExt && !isMagnet && !isHeaderBinaryAttachment) {
+    return false;
   }
+
+  handledDownloadIds.add(downloadItem.id);
+  setTimeout(() => {
+    handledDownloadIds.delete(downloadItem.id);
+  }, 5000);
+
+  try {
+    // Cancel Chrome's native single-threaded download
+    await chrome.downloads.cancel(downloadItem.id);
+    chrome.downloads.erase({ id: downloadItem.id });
+  } catch (e) {
+    console.warn("Could not cancel native download:", e);
+  }
+
+  // Forward to Raydrop Multi-Segment Accelerator
+  const success = await sendToRaydrop(url, filename, downloadItem.referrer || "");
+  if (!success) {
+    chrome.notifications.create({
+      type: "basic",
+      iconUrl: "icons/icon128.png",
+      title: "Raydrop Downloader",
+      message: "Raydrop desktop app is not running. Please open Raydrop to start accelerated download."
+    });
+  }
+  return true;
+}
+
+// Automatic Browser Download Interceptor (early check for magnet & direct URLs)
+chrome.downloads.onCreated.addListener((downloadItem) => {
+  tryInterceptDownload(downloadItem);
 });
+
+// Fallback Interceptor once Chrome resolves Content-Disposition filename (e.g. SharePoint download.aspx, Drive, redirects)
+if (chrome.downloads.onDeterminingFilename) {
+  chrome.downloads.onDeterminingFilename.addListener((downloadItem) => {
+    tryInterceptDownload(downloadItem, downloadItem.filename || "");
+  });
+}
 
 // Clear handled download IDs when state transitions to interrupted, cancelled, or complete
 chrome.downloads.onChanged.addListener((delta) => {
@@ -131,14 +260,43 @@ chrome.downloads.onChanged.addListener((delta) => {
 
 function getUrlOrFileExtension(url, filename) {
   if (filename) {
-    const parts = filename.split(".");
-    if (parts.length > 1) return parts.pop().toLowerCase();
+    const clean = filename.split(/[\\/]/).pop() || "";
+    const parts = clean.split(".");
+    if (parts.length > 1) {
+      const ext = parts.pop().toLowerCase();
+      if (!SCRIPT_ENDPOINT_EXTS.has(ext)) return ext;
+    }
   }
   try {
     const parsed = new URL(url);
+    for (const key of ["response-content-disposition", "rscd"]) {
+      const val = parsed.searchParams.get(key);
+      if (val) {
+        const m = val.match(/filename\*?\s*=\s*(?:UTF-8''|[^']*''|")?([^";]+)/i);
+        if (m && m[1]) {
+          const base = decodeURIComponent(m[1]).split(/[\\/]/).pop() || "";
+          const parts = base.split(".");
+          if (parts.length > 1) return parts.pop().toLowerCase();
+        }
+      }
+    }
+    for (const [k, v] of parsed.searchParams.entries()) {
+      const kl = k.toLowerCase();
+      if (kl === "sourceurl" || kl === "filename" || kl === "file" || kl === "name" || kl === "download") {
+        const base = decodeURIComponent(v.replace(/\+/g, " ")).split(/[\\/]/).pop() || "";
+        const parts = base.split(".");
+        if (parts.length > 1) {
+          const ext = parts.pop().toLowerCase();
+          if (!SCRIPT_ENDPOINT_EXTS.has(ext)) return ext;
+        }
+      }
+    }
     const pathname = parsed.pathname;
     const parts = pathname.split(".");
-    if (parts.length > 1) return parts.pop().split("/")[0].toLowerCase();
+    if (parts.length > 1) {
+      const ext = parts.pop().split("/")[0].toLowerCase();
+      if (!SCRIPT_ENDPOINT_EXTS.has(ext)) return ext;
+    }
   } catch (_) {}
   return "";
 }
@@ -146,6 +304,16 @@ function getUrlOrFileExtension(url, filename) {
 // Send download intent to Raydrop local loopback API
 async function sendToRaydrop(url, filename, referrer) {
   try {
+    let cookieHeader = "";
+    if (chrome.cookies && (url.startsWith("http://") || url.startsWith("https://"))) {
+      try {
+        const cookies = await chrome.cookies.getAll({ url });
+        if (Array.isArray(cookies) && cookies.length > 0) {
+          cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+        }
+      } catch (_) {}
+    }
+
     const res = await fetch(RAYDROP_API_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -153,6 +321,7 @@ async function sendToRaydrop(url, filename, referrer) {
         url: url.trim(),
         filename: filename || null,
         referrer: referrer || null,
+        cookies: cookieHeader || null,
         connections: 8
       })
     });

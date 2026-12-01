@@ -49,6 +49,7 @@ struct ServerState {
     pending_downloads: Arc<DashMap<String, mpsc::Sender<Result<axum::body::Bytes, String>>>>,
     pending_llm_requests: Arc<DashMap<String, tokio::sync::oneshot::Sender<(u16, serde_json::Value)>>>,
     uptime_pages: Arc<DashMap<String, serde_json::Value>>,
+    active_rd_peers: Arc<DashMap<String, (String, String)>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,6 +405,16 @@ fn init_database(db_path: &str) -> Connection {
             FOREIGN KEY(owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
             FOREIGN KEY(contact_user_id) REFERENCES users(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS offline_relay_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            target_device_id TEXT NOT NULL,
+            from_device_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_offline_relay_target ON offline_relay_messages(target_device_id, created_at);
         ",
     );
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN app_version TEXT", []);
@@ -429,6 +440,7 @@ async fn main() {
         pending_downloads: Arc::new(DashMap::new()),
         pending_llm_requests: Arc::new(DashMap::new()),
         uptime_pages: Arc::new(DashMap::new()),
+        active_rd_peers: Arc::new(DashMap::new()),
     };
 
     // Periodically prune expired rate-limit entries every 10 minutes
@@ -1870,6 +1882,67 @@ async fn handle_socket(socket: WebSocket, client_ip: String, state: ServerState)
                             if let Some(ref uid) = uid_opt {
                                 broadcast_presence_update(&state, uid);
                             }
+
+                            // Flush any queued offline chat/ack messages for this device
+                            let queued_msgs: Vec<(i64, String, String, String)> = {
+                                let conn = state.db.lock().unwrap();
+                                let cutoff = (now_secs() as i64) - 7 * 24 * 3600;
+                                let _ = conn.execute(
+                                    "DELETE FROM offline_relay_messages WHERE created_at < ?1",
+                                    params![cutoff],
+                                );
+                                let mut rows_out = Vec::new();
+                                if let Ok(mut stmt) = conn.prepare(
+                                    "SELECT id, from_device_id, session_id, payload_json FROM offline_relay_messages WHERE target_device_id = ?1 ORDER BY id ASC LIMIT 200",
+                                ) {
+                                    if let Ok(iter) = stmt.query_map(params![&device_id], |r| {
+                                        Ok((
+                                            r.get::<_, i64>(0)?,
+                                            r.get::<_, String>(1)?,
+                                            r.get::<_, String>(2)?,
+                                            r.get::<_, String>(3)?,
+                                        ))
+                                    }) {
+                                        for row in iter.flatten() {
+                                            rows_out.push(row);
+                                        }
+                                    }
+                                }
+                                rows_out
+                            };
+
+                            if !queued_msgs.is_empty() {
+                                let tx_flush = tx.clone();
+                                let db_flush = state.db.clone();
+                                let dev_flush = device_id.clone();
+                                tokio::spawn(async move {
+                                    let mut delivered_ids = Vec::new();
+                                    for (row_id, from_dev, sess_id, p_json) in queued_msgs {
+                                        let msg_str = json!({
+                                            "type": "RELAY_CONTROL",
+                                            "session_id": sess_id,
+                                            "from_device_id": from_dev,
+                                            "target_device_id": dev_flush,
+                                            "payload_json": p_json
+                                        })
+                                        .to_string();
+                                        if tx_flush.send(msg_str).await.is_ok() {
+                                            delivered_ids.push(row_id);
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                    if !delivered_ids.is_empty() {
+                                        let conn = db_flush.lock().unwrap();
+                                        for rid in delivered_ids {
+                                            let _ = conn.execute(
+                                                "DELETE FROM offline_relay_messages WHERE id = ?1",
+                                                params![rid],
+                                            );
+                                        }
+                                    }
+                                });
+                            }
                         } else {
                             warn!("Invalid Ed25519 registration signature from {client_ip}");
                         }
@@ -2007,6 +2080,27 @@ async fn handle_socket(socket: WebSocket, client_ip: String, state: ServerState)
                             }
                             continue;
                         }
+                        if session_id.starts_with("remote:") {
+                            let is_ended = hex::decode(&payload_json)
+                                .ok()
+                                .and_then(|b| String::from_utf8(b).ok())
+                                .map(|s| s.contains("remote_session_ended"))
+                                .unwrap_or(false);
+                            if is_ended {
+                                state.active_rd_peers.remove(&from_device_id);
+                                state.active_rd_peers.remove(&target_device_id);
+                            } else {
+                                state.active_rd_peers.insert(
+                                    from_device_id.clone(),
+                                    (target_device_id.clone(), session_id.clone()),
+                                );
+                                state.active_rd_peers.insert(
+                                    target_device_id.clone(),
+                                    (from_device_id.clone(), session_id.clone()),
+                                );
+                            }
+                        }
+
                         if let Some(target) = state.peers.get(&target_device_id) {
                             let msg_str = json!({
                                 "type": "RELAY_CONTROL",
@@ -2025,6 +2119,31 @@ async fn handle_socket(socket: WebSocket, client_ip: String, state: ServerState)
                                     target_tx.send(msg),
                                 )
                                 .await;
+                            }
+                        } else if session_id.starts_with("chat:")
+                            || session_id.starts_with("chat_ack:")
+                            || session_id.starts_with("chat_read:")
+                            || session_id.starts_with("group_meta:")
+                        {
+                            let conn = state.db.lock().unwrap();
+                            let count: i64 = conn
+                                .query_row(
+                                    "SELECT COUNT(*) FROM offline_relay_messages WHERE target_device_id = ?1",
+                                    params![&target_device_id],
+                                    |r| r.get(0),
+                                )
+                                .unwrap_or(0);
+                            if count < 200 {
+                                let _ = conn.execute(
+                                    "INSERT INTO offline_relay_messages (target_device_id, from_device_id, session_id, payload_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                                    params![
+                                        &target_device_id,
+                                        &from_device_id,
+                                        &session_id,
+                                        &payload_json,
+                                        now_secs() as i64
+                                    ],
+                                );
                             }
                         }
                     }
@@ -2101,6 +2220,28 @@ async fn handle_socket(socket: WebSocket, client_ip: String, state: ServerState)
         if is_current {
             state.peers.remove(&id);
             state.web_shares.retain(|_, v| v.sender_device_id != id);
+            if let Some((_, (rd_peer_id, rd_sess_id))) = state.active_rd_peers.remove(&id) {
+                state.active_rd_peers.remove(&rd_peer_id);
+                if let Some(rd_target) = state.peers.get(&rd_peer_id) {
+                    let end_payload = hex::encode(
+                        json!({
+                            "type": "remote_session_ended",
+                            "reason": "Peer disconnected"
+                        })
+                        .to_string()
+                        .as_bytes(),
+                    );
+                    let end_msg = json!({
+                        "type": "RELAY_CONTROL",
+                        "session_id": rd_sess_id,
+                        "from_device_id": id,
+                        "target_device_id": rd_peer_id,
+                        "payload_json": end_payload
+                    })
+                    .to_string();
+                    let _ = rd_target.tx.try_send(end_msg);
+                }
+            }
             info!("Peer disconnected: {id}");
             if let Some(uid) = registered_user_id {
                 broadcast_presence_update(&state, &uid);

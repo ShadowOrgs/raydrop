@@ -109,7 +109,64 @@
   import { renderMarkdown } from "../utils/markdown";
   import { formatLastOnline } from "../utils/time";
   import { getRankInfo } from "../utils/rank";
-  import { peerActivities } from "../stores/presence";
+  import { peerActivities, notifyToast } from "../stores/presence";
+
+  let addingContactMsgId: string | null = null;
+
+  function parseContactCard(raw: string): { name: string; email: string; device_id?: string | null } | null {
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object" && (obj.email || obj.device_id || obj.name)) {
+        return {
+          name: String(obj.name || obj.email || "Raydrop User"),
+          email: String(obj.email || ""),
+          device_id: obj.device_id ? String(obj.device_id) : null,
+        };
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function isSharedContactAdded(card: { email: string; device_id?: string | null }): boolean {
+    const emailLower = (card.email || "").trim().toLowerCase();
+    if (emailLower && $cloudContacts.some((g) => (g.email || "").toLowerCase() === emailLower)) {
+      return true;
+    }
+    if (card.device_id && $contacts.some((c) => c.device_id === card.device_id)) {
+      return true;
+    }
+    return false;
+  }
+
+  async function handleAddContactFromChat(
+    msgId: string,
+    card: { name: string; email: string; device_id?: string | null },
+  ) {
+    if (addingContactMsgId) return;
+    addingContactMsgId = msgId;
+    try {
+      if (card.email && $appSettings.signaling_url && $appSettings.auth_token) {
+        const res = await raydropApi.addContactByEmail(
+          $appSettings.signaling_url,
+          $appSettings.auth_token,
+          card.email,
+        );
+        if (res?.contacts) {
+          cloudContacts.set(res.contacts);
+        }
+        notifyToast("Contact Added", `${card.name} berhasil ditambahkan ke kontak`, "emerald");
+      } else if (card.device_id) {
+        activeChatPeerId.set(card.device_id);
+        notifyToast("Chat Opened", `Membuka chat dengan ${card.name}`, "cyan");
+      } else {
+        notifyToast("Sign In Required", "Login ke Raydrop Cloud untuk menambah kontak via email", "amber");
+      }
+    } catch (err: any) {
+      notifyToast("Add Contact Failed", err?.toString() || "Gagal menambah kontak", "rose");
+    } finally {
+      addingContactMsgId = null;
+    }
+  }
 
   let messageInput = "";
   let searchQuery = "";
@@ -551,6 +608,9 @@
         });
       } else {
         const existing = peerMap.get(dev.device_id);
+        if (dev.device_name && dev.device_name.trim()) {
+          existing.name = dev.device_name;
+        }
         existing.isOnline = existing.isOnline || dev.is_online;
         existing.lastSeenAt = Math.max(
           existing.lastSeenAt || 0,
@@ -564,9 +624,7 @@
         if (!peerMap.has(dev.device_id)) {
           peerMap.set(dev.device_id, {
             id: dev.device_id,
-            name: group.name
-              ? `${group.name} (${dev.device_name})`
-              : dev.device_name,
+            name: dev.device_name || group.name || "Raydrop Peer",
             customName: "",
             avatarHash: "",
             email: group.email || "",
@@ -579,6 +637,9 @@
           });
         } else {
           const existing = peerMap.get(dev.device_id);
+          if (dev.device_name && dev.device_name.trim()) {
+            existing.name = dev.device_name;
+          }
           existing.isOnline = existing.isOnline || dev.is_online;
           existing.lastSeenAt = Math.max(
             existing.lastSeenAt || 0,
@@ -2412,11 +2473,16 @@
                     activeGroup?.owner_id === msg.sender_device_id}
                   {@const isSenderAdmin =
                     isSenderOwner || senderMember?.role === "admin"}
+                  {@const senderPeer = allPeers.find(
+                    (p) => p.id === msg.sender_device_id,
+                  )}
                   <div
                     class="flex items-center gap-1.5 mb-1 px-1 text-[11px] font-semibold text-slate-300"
                   >
                     <span class="text-cyan-400"
-                      >{msg.sender_alias ||
+                      >{senderPeer?.customName ||
+                        senderPeer?.name ||
+                        msg.sender_alias ||
                         senderMember?.alias ||
                         "Anggota"}</span
                     >
@@ -2460,7 +2526,66 @@
                     {/if}
                   </button>
 
-                  {#if msg.msg_type === "clipboard"}
+                  {#if msg.msg_type === "contact_card"}
+                    {@const card = parseContactCard(msg.content)}
+                    {#if card}
+                      {@const alreadyAdded = isSharedContactAdded(card)}
+                      <div class="mt-0.5 p-3 rounded-xl bg-slate-950/70 border border-cyan-500/30 space-y-2.5 min-w-[210px] sm:min-w-[240px]">
+                        <div class="flex items-center gap-2.5">
+                          <div class="w-9 h-9 rounded-full bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 flex items-center justify-center font-bold text-xs shrink-0">
+                            {card.name.slice(0, 2).toUpperCase()}
+                          </div>
+                          <div class="min-w-0 flex-1">
+                            <div class="text-xs font-bold text-white truncate">{card.name}</div>
+                            {#if card.email}
+                              <div class="text-[11px] text-slate-400 truncate">{card.email}</div>
+                            {/if}
+                            {#if card.device_id}
+                              <div class="text-[10px] font-mono text-cyan-400/90 truncate">{card.device_id}</div>
+                            {/if}
+                          </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 pt-1 border-t border-white/10">
+                          <button
+                            type="button"
+                            on:click={() =>
+                              copyMessageText(
+                                card.device_id
+                                  ? `Raydrop Contact\nName: ${card.name}\nEmail: ${card.email}\nDevice ID: ${card.device_id}`
+                                  : `Raydrop Contact\nName: ${card.name}\nEmail: ${card.email}`,
+                                msg.id,
+                              )}
+                            class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Copy class="w-3 h-3 text-cyan-400" />
+                            <span>Copy</span>
+                          </button>
+                          {#if !isOutgoing}
+                            {#if alreadyAdded}
+                              <span class="ml-auto px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold flex items-center gap-1">
+                                <Check class="w-3 h-3" />
+                                <span>In Contacts</span>
+                              </span>
+                            {:else}
+                              <button
+                                type="button"
+                                disabled={addingContactMsgId === msg.id}
+                                on:click={() => handleAddContactFromChat(msg.id, card)}
+                                class="ml-auto px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {#if addingContactMsgId === msg.id}
+                                  <Loader2 class="w-3 h-3 animate-spin" />
+                                {:else}
+                                  <UserPlus class="w-3 h-3" />
+                                {/if}
+                                <span>Add Contact</span>
+                              </button>
+                            {/if}
+                          {/if}
+                        </div>
+                      </div>
+                    {/if}
+                  {:else if msg.msg_type === "clipboard"}
                     <div
                       class="mb-1.5 flex items-center justify-between gap-2 text-[10px] font-mono font-bold text-indigo-400"
                     >
@@ -2478,7 +2603,9 @@
                   {/if}
 
                   <!-- Direct Image Content (Clipboard Image Screenshot) -->
-                  {#if isDataImage && dataImageUrl}
+                  {#if msg.msg_type === "contact_card"}
+                    <!-- Contact card rendered above -->
+                  {:else if isDataImage && dataImageUrl}
                     {@const captionText = extractImageCaption(msg.content)}
                     <div class="mt-1 space-y-2">
                       {#if captionText}
@@ -2796,7 +2923,28 @@
                       {/key}
                     </span>
                     {#if isOutgoing}
-                      <CheckCheck class="w-3 h-3 text-cyan-400" />
+                      {#if msg.delivery_status === "pending"}
+                        <span
+                          class="inline-flex items-center text-slate-400"
+                          title="Pending — waiting for peer to come online"
+                        >
+                          <Check class="w-3.5 h-3.5" />
+                        </span>
+                      {:else if msg.delivery_status === "delivered"}
+                        <span
+                          class="inline-flex items-center text-slate-400"
+                          title="Delivered (unread)"
+                        >
+                          <CheckCheck class="w-3.5 h-3.5" />
+                        </span>
+                      {:else}
+                        <span
+                          class="inline-flex items-center text-sky-400"
+                          title="Read"
+                        >
+                          <CheckCheck class="w-3.5 h-3.5" />
+                        </span>
+                      {/if}
                     {/if}
                   </div>
                 </div>

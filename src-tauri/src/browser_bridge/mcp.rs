@@ -995,6 +995,7 @@ async fn execute_tool(
                                 created_at: now,
                                 sender_device_id: Some(my_id.clone()),
                                 sender_alias: Some(my_alias.clone()),
+                                delivery_status: Some("pending".to_string()),
                             };
                             if let Err(e) = state.db.insert_chat_message(&chat_msg) {
                                 return tool_err(&e);

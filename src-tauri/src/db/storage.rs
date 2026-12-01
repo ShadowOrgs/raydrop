@@ -69,6 +69,8 @@ pub struct ChatMessage {
     pub created_at: u64,
     pub sender_device_id: Option<String>,
     pub sender_alias: Option<String>,
+    #[serde(default)]
+    pub delivery_status: Option<String>, // "pending" | "delivered" for outgoing
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -344,6 +346,7 @@ fn open_and_migrate_db(db_path: &std::path::Path) -> Result<Connection, String> 
     let _ = conn.execute("ALTER TABLE transfer_history ADD COLUMN error_reason TEXT", []);
     let _ = conn.execute("ALTER TABLE chat_messages ADD COLUMN sender_device_id TEXT", []);
     let _ = conn.execute("ALTER TABLE chat_messages ADD COLUMN sender_alias TEXT", []);
+    let _ = conn.execute("ALTER TABLE chat_messages ADD COLUMN delivery_status TEXT", []);
     let _ = conn.execute(
         "UPDATE transfer_history SET status = 'paused' WHERE status = 'in_progress'",
         [],
@@ -1487,8 +1490,8 @@ impl Database {
     pub fn insert_chat_message(&self, msg: &ChatMessage) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT OR REPLACE INTO chat_messages (id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT OR REPLACE INTO chat_messages (id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias, delivery_status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 msg.id,
                 msg.peer_device_id,
@@ -1501,6 +1504,7 @@ impl Database {
                 msg.created_at as i64,
                 msg.sender_device_id,
                 msg.sender_alias,
+                msg.delivery_status,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1516,9 +1520,9 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
-                "SELECT id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias
+                "SELECT id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias, delivery_status
                  FROM (
-                     SELECT id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias
+                     SELECT id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias, delivery_status
                      FROM chat_messages
                      WHERE peer_device_id = ?1
                      ORDER BY created_at DESC
@@ -1542,10 +1546,190 @@ impl Database {
                     created_at: row.get::<_, i64>(8)? as u64,
                     sender_device_id: row.get(9)?,
                     sender_alias: row.get(10)?,
+                    delivery_status: row.get(11)?,
                 })
             })
             .map_err(|e| e.to_string())?;
 
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(list)
+    }
+
+    pub fn mark_chat_message_delivered(&self, msg_id: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().unwrap();
+        let peer_id: Option<String> = conn
+            .query_row(
+                "SELECT peer_device_id FROM chat_messages WHERE id = ?1 AND direction = 'outgoing'",
+                params![msg_id],
+                |r| r.get(0),
+            )
+            .ok();
+        if peer_id.is_some() {
+            conn.execute(
+                "UPDATE chat_messages SET delivery_status = 'delivered' WHERE id = ?1 AND direction = 'outgoing' AND (delivery_status IS NULL OR delivery_status != 'read')",
+                params![msg_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(peer_id)
+    }
+
+    pub fn list_unread_incoming_msg_ids(
+        &self,
+        peer_device_id: &str,
+    ) -> Result<Vec<(String, String)>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, COALESCE(sender_device_id, peer_device_id) FROM chat_messages WHERE peer_device_id = ?1 AND direction = 'incoming' AND is_read = 0",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![peer_device_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(list)
+    }
+
+    pub fn mark_chat_messages_read_by_peer(
+        &self,
+        peer_device_id: &str,
+        msg_ids: &[String],
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        if msg_ids.is_empty() {
+            conn.execute(
+                "UPDATE chat_messages SET delivery_status = 'read' WHERE peer_device_id = ?1 AND direction = 'outgoing'",
+                params![peer_device_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            for id in msg_ids {
+                conn.execute(
+                    "UPDATE chat_messages SET delivery_status = 'read' WHERE id = ?1 AND direction = 'outgoing'",
+                    params![id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn list_pending_outgoing_chats_for_peer(
+        &self,
+        peer_device_id: &str,
+    ) -> Result<Vec<ChatMessage>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias, delivery_status
+                 FROM chat_messages
+                 WHERE peer_device_id = ?1 AND direction = 'outgoing' AND delivery_status = 'pending'
+                 ORDER BY created_at ASC
+                 LIMIT 100",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![peer_device_id], |row| {
+                Ok(ChatMessage {
+                    id: row.get(0)?,
+                    peer_device_id: row.get(1)?,
+                    direction: row.get(2)?,
+                    content: row.get(3)?,
+                    msg_type: row.get(4)?,
+                    transfer_session_id: row.get(5)?,
+                    files_json: row.get(6)?,
+                    is_read: row.get::<_, i64>(7)? != 0,
+                    created_at: row.get::<_, i64>(8)? as u64,
+                    sender_device_id: row.get(9)?,
+                    sender_alias: row.get(10)?,
+                    delivery_status: row.get(11)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(list)
+    }
+
+    pub fn list_queued_outgoing_transfers_for_peer(
+        &self,
+        peer_device_id: &str,
+    ) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id FROM transfers WHERE peer_device_id = ?1 AND direction = 'outgoing' AND status = 'queued' ORDER BY created_at ASC LIMIT 20",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![peer_device_id], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let mut ids = Vec::new();
+        for r in rows {
+            ids.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(ids)
+    }
+
+    pub fn list_all_pending_outgoing_chats(&self) -> Result<Vec<ChatMessage>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias, delivery_status
+                 FROM chat_messages
+                 WHERE direction = 'outgoing' AND delivery_status = 'pending'
+                 ORDER BY created_at ASC
+                 LIMIT 200",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ChatMessage {
+                    id: row.get(0)?,
+                    peer_device_id: row.get(1)?,
+                    direction: row.get(2)?,
+                    content: row.get(3)?,
+                    msg_type: row.get(4)?,
+                    transfer_session_id: row.get(5)?,
+                    files_json: row.get(6)?,
+                    is_read: row.get::<_, i64>(7)? != 0,
+                    created_at: row.get::<_, i64>(8)? as u64,
+                    sender_device_id: row.get(9)?,
+                    sender_alias: row.get(10)?,
+                    delivery_status: row.get(11)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(list)
+    }
+
+    pub fn list_all_queued_outgoing_transfers(&self) -> Result<Vec<(String, String)>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, peer_device_id FROM transfers WHERE direction = 'outgoing' AND status = 'queued' ORDER BY created_at ASC LIMIT 50",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
         let mut list = Vec::new();
         for r in rows {
             list.push(r.map_err(|e| e.to_string())?);

@@ -124,9 +124,9 @@
       {#if $extensionUpdateInfo}
         <div class="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-3">
           <div class="text-xs text-amber-200 leading-relaxed">
-            <strong class="text-amber-300">Extension Update Tersedia (v{$extensionUpdateInfo.installedVersion} → v{$extensionUpdateInfo.latestVersion})</strong>
+            <strong class="text-amber-300">Extension Update Available (v{$extensionUpdateInfo.installedVersion} → v{$extensionUpdateInfo.latestVersion})</strong>
             <div class="text-[11px] text-amber-200/80">
-              Klik <b>Open Extension Folder</b> untuk memperbarui file otomatis, lalu klik <b>Reload</b> di <code>chrome://extensions</code>.
+              Click <b>Open Extension Folder</b> to sync the latest files automatically, then click <b>Reload</b> on the Raydrop card in <code>chrome://extensions</code> or <code>edge://extensions</code>.
             </div>
           </div>
           <button
@@ -275,6 +275,19 @@
             <CheckCircle2 class="w-4 h-4 shrink-0 text-emerald-400" />
             <span>Setup Complete! The Raydrop icon will appear in your browser toolbar, automatically intercepting file downloads (ZIP, ISO, MP4, EXE, etc.) into Raydrop's Multi-Segment Accelerator.</span>
           </div>
+        </div>
+
+        <!-- How to Update Extension -->
+        <div class="p-3.5 rounded-xl bg-slate-950 border border-amber-500/25 space-y-2">
+          <div class="flex items-center gap-2 font-semibold text-amber-300">
+            <RefreshCw class="w-4 h-4 text-amber-400 shrink-0" />
+            <span>How to Update an Existing Extension</span>
+          </div>
+          <ol class="list-decimal list-inside text-slate-400 text-[11px] space-y-1 leading-relaxed pl-1">
+            <li>Click <b>Open Extension Folder</b> in Step 1 so Raydrop syncs the latest extension files to disk.</li>
+            <li>Open <code>chrome://extensions</code> (or <code>edge://extensions</code>) in your browser.</li>
+            <li>Find <b>Raydrop Companion</b> and click the <b>Reload (↻)</b> button on its card — no need to remove or re-add it.</li>
+          </ol>
         </div>
       </div>
 

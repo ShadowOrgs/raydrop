@@ -100,6 +100,8 @@
   import {
     fetchUnreadCounts,
     handleIncomingChatMessage,
+    markChatMessageDelivered,
+    markChatMessagesReadByPeer,
     markChatRead,
     chatToasts,
     addChatToast,
@@ -598,6 +600,24 @@
         },
       );
 
+      // Listen for delivery & read receipt updates on outgoing chats
+      await raydropApi.listenEvent<{ id: string; peer_device_id: string; delivery_status: string }>(
+        "chat_delivery_updated",
+        (evt) => {
+          if (evt?.id && evt?.peer_device_id) {
+            markChatMessageDelivered(evt.id, evt.peer_device_id);
+          }
+        },
+      );
+      await raydropApi.listenEvent<{ peer_device_id: string; msg_ids: string[] }>(
+        "chat_read_updated",
+        (evt) => {
+          if (evt?.peer_device_id) {
+            markChatMessagesReadByPeer(evt.peer_device_id, evt.msg_ids || []);
+          }
+        },
+      );
+
       // Listen for group chat updates & removals
       await raydropApi.listenEvent<any>("chat_group_updated", (group) => {
         chatGroups.update((groups) => {
@@ -799,10 +819,25 @@
       })
       .catch(() => {});
 
+    // Focus & unhide Raydrop window when user clicks a native OS notification (Windows, macOS, Linux)
+    let unlistenNotifAction: { unregister: () => Promise<void> } | null = null;
+    import("@tauri-apps/plugin-notification")
+      .then(({ onAction }) =>
+        onAction(() => {
+          raydropApi.focusMainWindow().catch(() => {});
+          focusPendingChatRoom();
+        }),
+      )
+      .then((listener) => {
+        unlistenNotifAction = listener;
+      })
+      .catch(() => {});
+
     return () => {
       clearInterval(updateInterval);
       window.removeEventListener("focus", handleWindowFocus);
       if (unlistenNativeFocus) unlistenNativeFocus();
+      if (unlistenNotifAction) unlistenNotifAction.unregister().catch(() => {});
       window.removeEventListener("dragenter", preventBrowserDragDefault);
       window.removeEventListener("dragover", preventBrowserDragDefault);
       window.removeEventListener("drop", preventBrowserDragDefault);
@@ -1758,8 +1793,8 @@
           Chrome Extension Update (v{$extensionUpdateInfo.installedVersion} → v{$extensionUpdateInfo.latestVersion})
         </div>
         <div class="text-[11px] text-slate-300 mt-0.5">
-          Versi ekstensi terbaru tersedia. Klik Update untuk memperbarui folder
-          &amp; reload di Chrome.
+          A new extension version is available. Click Update to sync the folder
+          &amp; reload it in your browser.
         </div>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">

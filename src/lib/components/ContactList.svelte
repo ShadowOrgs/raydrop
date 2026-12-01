@@ -54,6 +54,7 @@
   import { formatLastOnline } from "../utils/time";
   import { getRankInfo } from "../utils/rank";
   import { triggerWakeOnLan } from "../stores/wol";
+  import { chatGroups, handleOutgoingChatMessage } from "../stores/chat";
 
   let remoteBrowserTarget: { deviceId: string; alias: string } | null = null;
   let powerTarget: { deviceId: string; alias: string } | null = null;
@@ -157,17 +158,110 @@
     activeMainTab.set("chat");
   }
 
-  async function handleShareContact(name: string, email: string, deviceId?: string) {
+  let shareContactModal: { name: string; email: string; deviceId?: string } | null = null;
+  let shareChatSearch = "";
+  let shareCopied = false;
+  let shareSendingId: string | null = null;
+
+  function handleShareContact(name: string, email: string, deviceId?: string) {
+    shareContactModal = { name, email, deviceId };
+    shareChatSearch = "";
+    shareCopied = false;
+    shareSendingId = null;
+  }
+
+  async function copySharedContact() {
+    if (!shareContactModal) return;
+    const { name, email, deviceId } = shareContactModal;
     const shareText = deviceId
       ? `Raydrop Contact\nName: ${name}\nEmail: ${email}\nDevice ID: ${deviceId}`
       : `Raydrop Contact\nName: ${name}\nEmail: ${email}`;
     try {
       await navigator.clipboard.writeText(shareText);
-      notifyToast("Contact Shared", `Info kontak ${name} disalin ke clipboard`, "cyan");
+      shareCopied = true;
+      notifyToast("Contact Copied", `Info kontak ${name} disalin ke clipboard`, "cyan");
+      setTimeout(() => (shareCopied = false), 2000);
     } catch (_) {
       notifyToast("Share Contact", shareText, "cyan");
     }
   }
+
+  async function sendContactToChat(targetId: string, targetLabel: string, isGroup = false) {
+    if (!shareContactModal || shareSendingId) return;
+    shareSendingId = targetId;
+    try {
+      const payload = JSON.stringify({
+        name: shareContactModal.name,
+        email: shareContactModal.email,
+        device_id: shareContactModal.deviceId || null,
+      });
+      const sent = isGroup
+        ? await raydropApi.sendGroupChatMessage(targetId, payload, "contact_card", null)
+        : await raydropApi.sendChatMessage(targetId, payload, "contact_card", null, null);
+      handleOutgoingChatMessage(sent);
+      notifyToast("Contact Sent", `Kontak ${shareContactModal.name} dikirim ke ${targetLabel}`, "emerald");
+      shareContactModal = null;
+      activeChatPeerId.set(targetId);
+      activeMainTab.set("chat");
+    } catch (err: any) {
+      notifyToast("Send Failed", err?.toString() || "Gagal mengirim kontak ke chat", "rose");
+    } finally {
+      shareSendingId = null;
+    }
+  }
+
+  $: shareRecipients = (() => {
+    const items: { id: string; label: string; sub: string; isGroup: boolean; isOnline: boolean }[] = [];
+    const seen = new Set<string>();
+    for (const g of $chatGroups) {
+      if (!seen.has(g.id)) {
+        seen.add(g.id);
+        items.push({ id: g.id, label: g.name, sub: `Group • ${g.members.length} members`, isGroup: true, isOnline: true });
+      }
+    }
+    for (const g of $cloudContacts) {
+      for (const dev of g.devices) {
+        if (!seen.has(dev.device_id)) {
+          seen.add(dev.device_id);
+          items.push({
+            id: dev.device_id,
+            label: dev.device_name || g.name || "Peer",
+            sub: `${g.name || g.email} • ${dev.is_online ? "Online" : "Offline"}`,
+            isGroup: false,
+            isOnline: dev.is_online,
+          });
+        }
+      }
+    }
+    for (const dev of $cloudMyDevices) {
+      if (dev.device_id === $appSettings.device_id) continue;
+      if (!seen.has(dev.device_id)) {
+        seen.add(dev.device_id);
+        items.push({
+          id: dev.device_id,
+          label: dev.device_name || "My Device",
+          sub: `My Device • ${dev.is_online ? "Online" : "Offline"}`,
+          isGroup: false,
+          isOnline: dev.is_online,
+        });
+      }
+    }
+    for (const c of $contacts) {
+      if (!seen.has(c.device_id)) {
+        seen.add(c.device_id);
+        items.push({
+          id: c.device_id,
+          label: c.custom_name || c.alias_name || c.user_name || "Peer",
+          sub: `${c.user_email || c.device_id.slice(0, 12)} • ${c.is_online ? "Online" : "Offline"}`,
+          isGroup: false,
+          isOnline: c.is_online,
+        });
+      }
+    }
+    const q = shareChatSearch.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((it) => it.label.toLowerCase().includes(q) || it.sub.toLowerCase().includes(q));
+  })();
 
   let activeTab: "devices" | "contacts" | "lan" = "devices";
   let selectedLanBadge: { deviceId: string; deviceName: string; info: LanStatusInfo } | null = null;
@@ -541,25 +635,25 @@
           >
             <div class="flex items-center gap-3 min-w-0">
               <div
-                class="relative w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 overflow-hidden"
+                class="relative w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0"
               >
                 {#if isThisDevice && $myAvatar}
                   <img
                     src={$myAvatar}
                     alt=""
-                    class="w-full h-full object-cover"
+                    class="w-full h-full object-cover rounded-xl"
                   />
                 {:else if $peerAvatars[dev.device_id]}
                   <img
                     src={$peerAvatars[dev.device_id]}
                     alt=""
-                    class="w-full h-full object-cover"
+                    class="w-full h-full object-cover rounded-xl"
                   />
                 {:else}
                   <Laptop class="w-5 h-5 text-cyan-400" />
                 {/if}
                 <span
-                  class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-slate-900 {dev.is_online ||
+                  class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-slate-900 z-10 {dev.is_online ||
                   isThisDevice
                     ? 'bg-emerald-400'
                     : 'bg-slate-500'}"
@@ -770,13 +864,13 @@
             >
               <div class="flex items-center gap-3 min-w-0">
                 <div
-                  class="relative w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 overflow-hidden"
+                  class="relative w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0"
                 >
                   {#if primaryAvatar}
                     <img
                       src={primaryAvatar}
                       alt={group.name}
-                      class="w-full h-full object-cover"
+                      class="w-full h-full object-cover rounded-xl"
                     />
                   {:else}
                     <div class="font-bold text-xs text-cyan-300">
@@ -784,7 +878,7 @@
                     </div>
                   {/if}
                   <span
-                    class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-slate-900 {group.is_online
+                    class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-slate-900 z-10 {group.is_online
                       ? 'bg-emerald-400'
                       : 'bg-slate-500'}"
                   ></span>
@@ -914,19 +1008,19 @@
                       >
                         <div class="flex items-center gap-2 min-w-0">
                           <div
-                            class="relative w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center shrink-0 overflow-hidden"
+                            class="relative w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center shrink-0"
                           >
                             {#if devAvatar}
                               <img
                                 src={devAvatar}
                                 alt=""
-                                class="w-full h-full object-cover"
+                                class="w-full h-full object-cover rounded-lg"
                               />
                             {:else}
                               <Laptop class="w-3.5 h-3.5 text-cyan-400" />
                             {/if}
                             <span
-                              class="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full {cdev.is_online
+                              class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-slate-950 z-10 {cdev.is_online
                                 ? 'bg-emerald-400'
                                 : 'bg-slate-500'}"
                             ></span>
@@ -1139,13 +1233,13 @@
                 >
                   <div class="flex items-center gap-3 min-w-0">
                     <div
-                      class="relative w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 overflow-hidden"
+                      class="relative w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0"
                     >
                       {#if peerAvatar}
                         <img
                           src={peerAvatar}
                           alt={peer.alias_name}
-                          class="w-full h-full object-cover"
+                          class="w-full h-full object-cover rounded-xl"
                         />
                       {:else}
                         <div class="font-bold text-xs text-cyan-300">
@@ -1155,7 +1249,7 @@
                         </div>
                       {/if}
                       <span
-                        class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-slate-900 {peer.is_online
+                        class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-slate-900 z-10 {peer.is_online
                           ? 'bg-emerald-400'
                           : 'bg-slate-500'}"
                       ></span>
@@ -1376,19 +1470,19 @@
         >
           <div class="flex items-center gap-3 min-w-0">
             <div
-              class="relative w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 overflow-hidden"
+              class="relative w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0"
             >
               {#if lanAvatar}
                 <img
                   src={lanAvatar}
                   alt=""
-                  class="w-full h-full object-cover"
+                  class="w-full h-full object-cover rounded-xl"
                 />
               {:else}
                 <Laptop class="w-5 h-5 text-cyan-400" />
               {/if}
               <span
-                class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-slate-900 bg-emerald-400"
+                class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-slate-900 z-10 bg-emerald-400"
               ></span>
             </div>
             <div class="min-w-0">
@@ -1828,6 +1922,109 @@
             </span>
           {/if}
         </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Share Contact Modal (Copy or Send Directly to Chat) -->
+{#if shareContactModal}
+  <!-- svelte-ignore a11y-click-events-have-key-events -->
+  <!-- svelte-ignore a11y-no-static-element-interactions -->
+  <div
+    class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+    on:click|self={() => (shareContactModal = null)}
+  >
+    <div class="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-5 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between pb-2 border-b border-slate-800">
+        <div class="flex items-center gap-2">
+          <Share2 class="w-4 h-4 text-cyan-400" />
+          <h3 class="text-sm font-bold text-white">Share Contact</h3>
+        </div>
+        <button
+          type="button"
+          on:click={() => (shareContactModal = null)}
+          class="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+        >
+          <X class="w-4 h-4" />
+        </button>
+      </div>
+
+      <!-- Contact Preview & Copy Action -->
+      <div class="p-3 rounded-xl bg-slate-950/75 border border-slate-800 flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="text-xs font-bold text-white truncate">{shareContactModal.name}</div>
+          {#if shareContactModal.email}
+            <div class="text-[11px] text-slate-400 truncate">{shareContactModal.email}</div>
+          {/if}
+          {#if shareContactModal.deviceId}
+            <div class="text-[10px] font-mono text-cyan-400/90 truncate mt-0.5">{shareContactModal.deviceId}</div>
+          {/if}
+        </div>
+        <button
+          type="button"
+          on:click={copySharedContact}
+          class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 flex items-center gap-1.5 shrink-0 cursor-pointer"
+        >
+          {#if shareCopied}
+            <Check class="w-3.5 h-3.5 text-emerald-400" />
+            <span>Copied</span>
+          {:else}
+            <Copy class="w-3.5 h-3.5 text-cyan-400" />
+            <span>Copy</span>
+          {/if}
+        </button>
+      </div>
+
+      <!-- Send Directly to Chat -->
+      <div class="space-y-2">
+        <div class="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+          Or Send Directly to Chat
+        </div>
+        <input
+          type="text"
+          bind:value={shareChatSearch}
+          placeholder="Search user, device, or group..."
+          class="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500/60"
+        />
+        <div class="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+          {#if shareRecipients.length === 0}
+            <div class="text-center py-6 text-xs text-slate-500">
+              No chat recipients found.
+            </div>
+          {:else}
+            {#each shareRecipients as rec (rec.id)}
+              <button
+                type="button"
+                disabled={shareSendingId !== null}
+                on:click={() => sendContactToChat(rec.id, rec.label, rec.isGroup)}
+                class="w-full p-2.5 rounded-xl bg-slate-950/60 hover:bg-slate-800/80 border border-slate-800/80 hover:border-cyan-500/40 flex items-center justify-between gap-2 text-left transition cursor-pointer disabled:opacity-50"
+              >
+                <div class="min-w-0 flex items-center gap-2.5">
+                  <div class="w-8 h-8 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 flex items-center justify-center text-xs font-bold shrink-0">
+                    {#if rec.isGroup}
+                      <Users class="w-3.5 h-3.5" />
+                    {:else}
+                      {rec.label.slice(0, 2).toUpperCase()}
+                    {/if}
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-white truncate">{rec.label}</div>
+                    <div class="text-[10px] text-slate-400 truncate">{rec.sub}</div>
+                  </div>
+                </div>
+                <span class="px-2.5 py-1 rounded-lg bg-cyan-600/20 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold flex items-center gap-1 shrink-0">
+                  {#if shareSendingId === rec.id}
+                    <Loader2 class="w-3 h-3 animate-spin" />
+                  {:else}
+                    <Send class="w-3 h-3" />
+                  {/if}
+                  <span>Send</span>
+                </span>
+              </button>
+            {/each}
+          {/if}
+        </div>
       </div>
     </div>
   </div>

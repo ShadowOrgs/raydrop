@@ -129,6 +129,37 @@ export function handleIncomingChatMessage(msg: ChatMessage) {
   }));
 }
 
+export function markChatMessageDelivered(msgId: string, peerDeviceId: string) {
+  chatStore.update((map) => {
+    const current = map[peerDeviceId];
+    if (!current) return map;
+    return {
+      ...map,
+      [peerDeviceId]: current.map((m) =>
+        m.id === msgId && m.delivery_status !== 'read'
+          ? { ...m, delivery_status: 'delivered' }
+          : m
+      ),
+    };
+  });
+}
+
+export function markChatMessagesReadByPeer(peerDeviceId: string, msgIds: string[]) {
+  const idSet = new Set(msgIds || []);
+  chatStore.update((map) => {
+    const current = map[peerDeviceId];
+    if (!current) return map;
+    return {
+      ...map,
+      [peerDeviceId]: current.map((m) =>
+        m.direction === 'outgoing' && (idSet.size === 0 || idSet.has(m.id))
+          ? { ...m, delivery_status: 'read' }
+          : m
+      ),
+    };
+  });
+}
+
 export function handleOutgoingChatMessage(msg: ChatMessage) {
   chatStore.update((map) => {
     const current = map[msg.peer_device_id] || [];

@@ -162,7 +162,7 @@
     }
   }
   let isFullscreen = false;
-  let showToolbar = false;
+  let showToolbar = true;
   let showMonitorBar = true;
   let hideLocalCursor = false;
   let lockKeyboardToHost = true;
@@ -1512,84 +1512,314 @@
       }}
       on:drop|preventDefault
     >
-      <!-- Sleek Multi-Monitor Top Tab Bar (hidden in Game Mode or when toggled off) -->
-      {#if $remoteHostMonitors.length > 1 && $remoteSessionMode !== "game" && showMonitorBar}
+      <!-- Unified 1-Line Docked Tab & Control Toolbar (never overlaps remote screen; collapsible via Hide button) -->
+      {#if showToolbar}
         <div
-          class="w-full bg-[#090d16] border-b border-slate-800/90 px-2 pt-1.5 flex items-end gap-1 overflow-x-auto shrink-0 z-40 select-none"
+          class="w-full bg-[#090d16] border-b border-slate-800/90 px-2 pt-[max(env(safe-area-inset-top),4px)] sm:pt-1 pb-0.5 flex items-center justify-between gap-2 shrink-0 z-40 select-none overflow-x-auto rd-dark-card"
         >
-          <!-- All Displays (Combined Virtual) Tab -->
-          <button
-            type="button"
-            on:click={() => switchRemoteMonitor(-1)}
-            class="group relative flex items-center gap-1.5 px-3 py-1.5 rounded-t-lg text-xs font-medium transition-all cursor-pointer shrink-0 border border-b-0 {$activeMonitorIndex === -1
-              ? 'bg-[#171e2e] text-sky-400 border-slate-700/80 shadow-[0_-2px_10px_rgba(56,189,248,0.12)]'
-              : 'bg-transparent text-slate-400 border-transparent hover:text-slate-200 hover:bg-slate-800/50'}"
-            title="All Displays (Combined)"
-          >
-            <!-- Overlapping dual monitor icon -->
-            <svg
-              class="w-3.5 h-3.5 shrink-0 {$activeMonitorIndex === -1 ? 'text-sky-400' : 'text-slate-400 group-hover:text-slate-200'}"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <rect x="2" y="4" width="13" height="9" rx="1.5" />
-              <path d="M6 17h5" />
-              <path d="M8.5 13v4" />
-              <path d="M18 8h2.5A1.5 1.5 0 0 1 22 9.5v7A1.5 1.5 0 0 1 20.5 18h-9A1.5 1.5 0 0 1 10 16.5V16" />
-            </svg>
-            <span class="hidden sm:inline">All</span>
-          </button>
+          <!-- Left: Monitor Tabs (or Single Session Tab when 1 monitor) -->
+          <div class="flex items-end gap-1 shrink-0">
+            {#if $remoteHostMonitors.length > 1 && $remoteSessionMode !== "game" && showMonitorBar}
+              <!-- All Displays (Combined Virtual) Tab -->
+              <button
+                type="button"
+                on:click={() => switchRemoteMonitor(-1)}
+                class="group relative flex items-center gap-1 px-2.5 py-1 rounded-t-lg text-[11px] font-medium transition-all cursor-pointer shrink-0 border border-b-0 {$activeMonitorIndex === -1
+                  ? 'bg-[#171e2e] text-sky-400 border-slate-700/80 shadow-[0_-2px_10px_rgba(56,189,248,0.12)]'
+                  : 'bg-transparent text-slate-400 border-transparent hover:text-slate-200 hover:bg-slate-800/50'}"
+                title="All Displays (Combined)"
+              >
+                <svg
+                  class="w-3 h-3 shrink-0 {$activeMonitorIndex === -1 ? 'text-sky-400' : 'text-slate-400 group-hover:text-slate-200'}"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="2" y="4" width="13" height="9" rx="1.5" />
+                  <path d="M6 17h5" />
+                  <path d="M8.5 13v4" />
+                  <path d="M18 8h2.5A1.5 1.5 0 0 1 22 9.5v7A1.5 1.5 0 0 1 20.5 18h-9A1.5 1.5 0 0 1 10 16.5V16" />
+                </svg>
+                <span>All</span>
+              </button>
 
-          <!-- Individual Host Monitor Tabs -->
-          {#each $remoteHostMonitors as mon}
-            {@const isActive = $activeMonitorIndex === mon.index}
+              <!-- Individual Host Monitor Tabs -->
+              {#each $remoteHostMonitors as mon}
+                {@const isActive = $activeMonitorIndex === mon.index}
+                <button
+                  type="button"
+                  on:click={() => switchRemoteMonitor(mon.index)}
+                  class="group relative flex items-center gap-1.5 px-2.5 py-1 rounded-t-lg text-[11px] font-semibold transition-all cursor-pointer shrink-0 border border-b-0 {isActive
+                    ? 'bg-[#171e2e] text-sky-400 border-slate-700/80 shadow-[0_-2px_12px_rgba(56,189,248,0.14)]'
+                    : 'bg-transparent text-slate-300 border-transparent hover:text-white hover:bg-slate-800/50'}"
+                  title="{mon.name} ({mon.width}×{mon.height}){mon.is_primary ? ' • Primary' : ''}"
+                >
+                  {#if isActive}
+                    <span class="absolute top-0 left-2 right-2 h-[2px] rounded-full bg-sky-400/90"></span>
+                  {/if}
+                  <Monitor
+                    class="w-3 h-3 shrink-0 {isActive
+                      ? 'text-sky-400'
+                      : 'text-slate-400 group-hover:text-slate-200'}"
+                  />
+                  <span class="max-w-[110px] truncate">{mon.name}</span>
+                  <span
+                    class="hidden xl:inline text-[9px] font-mono px-1 rounded {isActive
+                      ? 'bg-sky-500/15 text-sky-300'
+                      : 'bg-slate-800/80 text-slate-400'}"
+                  >
+                    {mon.width}×{mon.height}
+                  </span>
+                </button>
+              {/each}
+            {:else}
+              <!-- Single-Session Tab Look -->
+              <div
+                class="relative flex items-center gap-1.5 px-2.5 py-1 rounded-t-lg text-[11px] font-semibold bg-[#171e2e] text-sky-300 border border-b-0 border-slate-700/80 shadow-[0_-2px_12px_rgba(56,189,248,0.12)] shrink-0"
+              >
+                <span class="absolute top-0 left-2 right-2 h-[2px] rounded-full bg-sky-400/90"></span>
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_rgba(52,211,153,0.7)]"></span>
+                <Monitor class="w-3 h-3 text-sky-400 shrink-0" />
+                <span class="max-w-[130px] truncate text-white" title={$activeRemoteSession?.peerAlias}>
+                  {$activeRemoteSession?.peerAlias}
+                </span>
+              </div>
+            {/if}
+          </div>
+
+          <!-- Right: Thin 1-Line Remote Controls -->
+          <div class="flex items-center gap-1 shrink-0 whitespace-nowrap text-[11px]">
+            {#if $remoteHostMonitors.length > 1 && $remoteSessionMode !== "game" && showMonitorBar}
+              <span
+                class="hidden lg:inline font-semibold text-slate-300 max-w-[100px] truncate mr-1"
+                title={$activeRemoteSession?.peerAlias}
+              >
+                {$activeRemoteSession?.peerAlias}
+              </span>
+            {/if}
+            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-cyan-300 border border-slate-700">
+              ⚡ {$remoteLatencyMs}ms
+            </span>
+            {#if $remoteStreamFps > 0 || $remoteStreamMbps > 0}
+              <span
+                class="hidden lg:inline-flex text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-emerald-300 border border-slate-700"
+                title="Live WebRTC Video FPS & Throughput"
+              >
+                {$remoteStreamFps} FPS • {$remoteStreamMbps.toFixed(1)} Mbps
+              </span>
+            {/if}
+
+            <!-- Desktop vs Game Mode Switcher -->
+            <div class="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-950/90 border border-slate-700/80">
+              <button
+                type="button"
+                on:click={handleSelectDesktopMode}
+                class="px-1.5 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'desktop'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                  : 'text-slate-400 hover:text-white border border-transparent'}"
+                title="Desktop Mode: Sharp text, Lock Screen/UAC support, dynamic cursor"
+              >
+                <Monitor class="w-3 h-3" />
+                <span class="hidden sm:inline">Desktop</span>
+              </button>
+              <button
+                type="button"
+                on:click={handleSelectGameMode}
+                class="px-1.5 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'game'
+                  ? 'bg-purple-500/25 text-purple-300 border border-purple-500/40'
+                  : 'text-slate-400 hover:text-white border border-transparent'}"
+                title="Game Mode (Auto Fullscreen): 60 FPS DXGI, 35 Mbps, Pointer Lock & Gamepad. Press Ctrl+Alt+Shift+Q for menu."
+              >
+                <Gamepad2 class="w-3 h-3" />
+                <span class="hidden sm:inline">Game</span>
+                {#if $activeGamepadCount > 0}
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                {/if}
+              </button>
+            </div>
+
+            {#if $remoteHostMonitors.length > 1 && $remoteSessionMode !== "game"}
+              <button
+                type="button"
+                on:click={() => (showMonitorBar = !showMonitorBar)}
+                class="px-1.5 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer border {showMonitorBar
+                  ? 'bg-sky-500/15 text-sky-300 border-sky-500/35 hover:bg-sky-500/25'
+                  : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'}"
+                title={showMonitorBar ? "Collapse monitor tabs" : "Expand monitor tabs"}
+              >
+                <Monitor class="w-3 h-3" />
+                <span class="hidden xl:inline">{showMonitorBar ? "Tabs" : "Tabs"}</span>
+              </button>
+            {/if}
+
             <button
               type="button"
-              on:click={() => switchRemoteMonitor(mon.index)}
-              class="group relative flex items-center gap-2 px-3.5 py-1.5 rounded-t-lg text-xs font-semibold transition-all cursor-pointer shrink-0 border border-b-0 {isActive
-                ? 'bg-[#171e2e] text-sky-400 border-slate-700/80 shadow-[0_-2px_12px_rgba(56,189,248,0.14)]'
-                : 'bg-transparent text-slate-300 border-transparent hover:text-white hover:bg-slate-800/50'}"
-              title="{mon.name} ({mon.width}×{mon.height}){mon.is_primary ? ' • Primary' : ''}"
+              on:click={() => (touchpadMode = !touchpadMode)}
+              class="px-1.5 py-0.5 rounded text-[10px] font-semibold transition cursor-pointer border {touchpadMode
+                ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
+                : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'}"
+              title={touchpadMode ? "Touchpad Mode" : "Direct Touch Mode"}
             >
-              {#if isActive}
-                <span class="absolute top-0 left-3 right-3 h-[2px] rounded-full bg-sky-400/90"></span>
-              {/if}
-              <Monitor
-                class="w-3.5 h-3.5 shrink-0 {isActive
-                  ? 'text-sky-400'
-                  : 'text-slate-400 group-hover:text-slate-200'}"
-              />
-              <span class="max-w-[140px] truncate">{mon.name}</span>
-              <span
-                class="text-[10px] font-mono px-1.5 py-0.2 rounded {isActive
-                  ? 'bg-sky-500/15 text-sky-300'
-                  : 'bg-slate-800/80 text-slate-400'}"
-              >
-                {mon.width}×{mon.height}
-              </span>
+              {touchpadMode ? "Touchpad" : "Touch"}
             </button>
-          {/each}
+
+            <button
+              type="button"
+              on:click={toggleMobileKeyboard}
+              class="p-1 rounded transition cursor-pointer border {showMobileKeyboard
+                ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50'
+                : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'}"
+              title={showMobileKeyboard ? "Hide Keyboard" : "Show Keyboard"}
+            >
+              <Keyboard class="w-3 h-3" />
+            </button>
+
+            <button
+              type="button"
+              on:click={() => (lockKeyboardToHost = !lockKeyboardToHost)}
+              class="px-1.5 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer border {lockKeyboardToHost
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'}"
+              title={lockKeyboardToHost ? "Keyboard Lock ON (Win/Alt+Tab sent to Host)" : "Keyboard Lock OFF"}
+            >
+              <Lock class="w-3 h-3" />
+              <span class="hidden xl:inline">{lockKeyboardToHost ? "Lock ON" : "Lock OFF"}</span>
+            </button>
+
+            <button
+              type="button"
+              on:click={toggleAudioMute}
+              class="p-1 rounded transition cursor-pointer {!isAudioMuted
+                ? 'text-emerald-400 bg-slate-800 border border-emerald-500/30'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent'}"
+              title={isAudioMuted ? "Unmute Host Audio" : "Mute Host Audio"}
+            >
+              {#if isAudioMuted}
+                <VolumeX class="w-3.5 h-3.5" />
+              {:else}
+                <Volume2 class="w-3.5 h-3.5" />
+              {/if}
+            </button>
+
+            <button
+              type="button"
+              on:click={() => (isPowerMenuOpen = !isPowerMenuOpen)}
+              class="p-1 rounded transition cursor-pointer {isPowerMenuOpen
+                ? 'text-amber-400 bg-slate-800 border border-amber-500/30'
+                : 'text-slate-400 hover:text-amber-300 hover:bg-slate-800 border border-transparent'}"
+              title="Remote Power Management (Lock, Sleep, Restart, Shutdown)"
+            >
+              <Power class="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              on:click={() => (hideLocalCursor = !hideLocalCursor)}
+              class="p-1 rounded transition cursor-pointer {!hideLocalCursor
+                ? 'text-cyan-400 bg-slate-800 border border-cyan-500/30'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent'}"
+              title={!hideLocalCursor ? "Client Cursor Active" : "Client Cursor Hidden"}
+            >
+              <MousePointer class="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              on:click={togglePictureInPicture}
+              class="p-1 rounded transition cursor-pointer {isPiP
+                ? 'text-cyan-400 bg-slate-800 border border-cyan-500/30'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent'}"
+              title={isPiP ? "Exit Mini Player (PiP)" : "Floating Mini Player (PiP)"}
+            >
+              <PictureInPicture2 class="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              on:click={() => (showAnnotation = !showAnnotation)}
+              class="p-1 rounded transition cursor-pointer {showAnnotation
+                ? 'text-rose-400 bg-slate-800 border border-rose-500/40'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent'}"
+              title="Laser Pointer & Screen Annotation"
+            >
+              <PenTool class="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              on:click={() => (isSecondDisplayFill = !isSecondDisplayFill)}
+              class="p-1 rounded transition cursor-pointer {isSecondDisplayFill
+                ? 'text-indigo-400 bg-slate-800 border border-indigo-500/40'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent'}"
+              title={isSecondDisplayFill ? "Fit Aspect Ratio" : "Second Display Mode (Fill Screen)"}
+            >
+              <Tv class="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              on:click={toggleFullscreen}
+              class="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+              title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+            >
+              {#if isFullscreen}
+                <Minimize class="w-3.5 h-3.5" />
+              {:else}
+                <Maximize class="w-3.5 h-3.5" />
+              {/if}
+            </button>
+
+            <button
+              type="button"
+              on:click={disconnectRemoteSession}
+              class="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer active:scale-95"
+              title="Disconnect Remote Session"
+            >
+              <LogOut class="w-3 h-3 shrink-0" />
+              <span>Disconnect</span>
+            </button>
+
+            <button
+              type="button"
+              on:click={() => (showToolbar = false)}
+              class="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+              title="Hide toolbar"
+            >
+              <ChevronUp class="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       {/if}
 
       <div class="flex-1 w-full relative flex flex-col bg-black overflow-hidden">
-      <!-- Tiny Top Arrow Trigger Handle (hidden in Game Mode so 0 UI blocks gameplay; use Ctrl+Alt+Shift+Q) -->
-      {#if $remoteSessionMode !== "game" || showToolbar}
+      {#if isPowerMenuOpen && showToolbar}
+        <div class="absolute top-1 right-2 w-44 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1 z-50 text-xs rd-dark-card">
+          <button type="button" on:click={() => requestPowerAction("lock")} class="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800 hover:text-cyan-300 flex items-center gap-2 cursor-pointer">
+            <Lock class="w-3.5 h-3.5 text-cyan-400" /> <span>Lock Screen</span>
+          </button>
+          <button type="button" on:click={() => requestPowerAction("sleep")} class="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800 hover:text-indigo-300 flex items-center gap-2 cursor-pointer">
+            <Minimize class="w-3.5 h-3.5 text-indigo-400" /> <span>Sleep PC</span>
+          </button>
+          <button type="button" on:click={() => requestPowerAction("restart")} class="w-full px-3 py-1.5 text-left text-amber-300 hover:bg-slate-800 flex items-center gap-2 cursor-pointer">
+            <RefreshCw class="w-3.5 h-3.5 text-amber-400" /> <span>Restart PC</span>
+          </button>
+          <button type="button" on:click={() => requestPowerAction("shutdown")} class="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-950/50 flex items-center gap-2 cursor-pointer">
+            <Power class="w-3.5 h-3.5 text-rose-400" /> <span>Shutdown PC</span>
+          </button>
+        </div>
+      {/if}
+      <!-- Tiny Top Arrow Trigger Handle (shown when toolbar is hidden) -->
+      {#if !showToolbar && $remoteSessionMode !== "game"}
         <button
           type="button"
-          on:click={() => (showToolbar = !showToolbar)}
+          on:click={() => (showToolbar = true)}
           class="absolute top-0 left-1/2 -translate-x-1/2 w-12 h-3.5 z-50 bg-slate-900/90 hover:bg-slate-800 text-slate-400 hover:text-cyan-400 border-x border-b border-slate-700/80 rounded-b-md flex items-center justify-center cursor-pointer shadow-md transition-all group"
-          title={showToolbar ? "Hide remote controls" : "Show remote controls"}
+          title="Show remote controls"
         >
-          {#if showToolbar}
-            <ChevronUp class="w-3 h-3 text-cyan-400 transition-transform" />
-          {:else}
-            <ChevronDown class="w-3 h-3 group-hover:translate-y-0.5 transition-transform" />
-          {/if}
+          <ChevronDown class="w-3 h-3 group-hover:translate-y-0.5 transition-transform" />
         </button>
       {/if}
 
@@ -1615,304 +1845,6 @@
           </button>
         </div>
       {/if}
-
-      <!-- Click-Expanded Floating Top Control Bar (Clean, non-wrapping, generous spacing) -->
-      <!-- svelte-ignore a11y-no-static-element-interactions -->
-      <div
-        class="absolute top-4 left-1/2 -translate-x-1/2 z-40 w-[95vw] sm:w-max max-w-[96vw] transition-all duration-300 ease-out {showToolbar
-          ? 'translate-y-0 opacity-100 pointer-events-auto'
-          : '-translate-y-16 opacity-0 pointer-events-none'}"
-      >
-        <div
-          class="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-900/95 border border-slate-700/80 shadow-2xl backdrop-blur-md text-xs w-full sm:w-auto max-h-[38vh] overflow-y-auto"
-        >
-          <!-- Host & Latency Info -->
-          <div class="flex items-center gap-1.5 sm:gap-2 sm:pr-3 sm:border-r border-slate-800 shrink-0">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.6)]"></span>
-            <span
-              class="font-semibold text-white max-w-[90px] sm:max-w-[140px] truncate"
-              title={$activeRemoteSession?.peerAlias}
-            >
-              {$activeRemoteSession?.peerAlias}
-            </span>
-            <span
-              class="text-[10px] sm:text-[11px] font-mono px-1.5 sm:px-2 py-0.5 rounded-md bg-slate-800/90 text-cyan-300 border border-slate-700 shrink-0 whitespace-nowrap flex items-center gap-1"
-            >
-              ⚡ {$remoteLatencyMs} ms
-            </span>
-            {#if $remoteStreamFps > 0 || $remoteStreamMbps > 0}
-              <span
-                class="hidden md:flex text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-slate-800/90 text-emerald-300 border border-slate-700 shrink-0 whitespace-nowrap items-center gap-1"
-                title="Live WebRTC Video FPS & Throughput"
-              >
-                {$remoteStreamFps} FPS • {$remoteStreamMbps.toFixed(1)} Mbps
-              </span>
-            {/if}
-          </div>
-
-          <!-- Desktop vs Game Mode Switcher -->
-          <div class="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-950/90 border border-slate-700/80 sm:mr-1 shrink-0">
-            <button
-              type="button"
-              on:click={handleSelectDesktopMode}
-              class="px-2 py-0.5 rounded-md text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'desktop'
-                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                : 'text-slate-400 hover:text-white border border-transparent'}"
-              title="Desktop Mode: Sharp text, Lock Screen/UAC support, dynamic cursor"
-            >
-              <Monitor class="w-3 h-3" />
-              <span>Desktop</span>
-            </button>
-            <button
-              type="button"
-              on:click={handleSelectGameMode}
-              class="px-2 py-0.5 rounded-md text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'game'
-                ? 'bg-purple-500/25 text-purple-300 border border-purple-500/40'
-                : 'text-slate-400 hover:text-white border border-transparent'}"
-              title="Game Mode (Auto Fullscreen): 60 FPS DXGI, 35 Mbps, Pointer Lock & Gamepad. Tekan Ctrl+Alt+Shift+Q untuk keluar."
-            >
-              <Gamepad2 class="w-3 h-3" />
-              <span>Game</span>
-              {#if $activeGamepadCount > 0}
-                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-              {/if}
-            </button>
-          </div>
-
-          <!-- Display & Window Controls -->
-          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-            <!-- Multi-Monitor Switcher & Tab Bar Toggle (when host has multiple displays) -->
-            {#if $remoteHostMonitors.length > 1}
-              <div class="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px]">
-                <Monitor class="w-3 h-3 text-cyan-400 shrink-0" />
-                <select
-                  value={$activeMonitorIndex}
-                  on:change={(e) => switchRemoteMonitor(Number(e.currentTarget.value))}
-                  class="bg-transparent text-slate-200 focus:outline-none cursor-pointer pr-1"
-                  title="Switch Target Monitor Bounds"
-                >
-                  {#each $remoteHostMonitors as mon}
-                    <option value={mon.index} class="bg-slate-900 text-white">
-                      {mon.name} ({mon.width}x{mon.height})
-                    </option>
-                  {/each}
-                  <option value={-1} class="bg-slate-900 text-white">
-                    All Displays (Virtual)
-                  </option>
-                </select>
-              </div>
-              {#if $remoteSessionMode !== "game"}
-                <button
-                  type="button"
-                  on:click={() => (showMonitorBar = !showMonitorBar)}
-                  class="px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer border {showMonitorBar
-                    ? 'bg-sky-500/15 text-sky-300 border-sky-500/35 hover:bg-sky-500/25'
-                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'}"
-                  title={showMonitorBar ? "Sembunyikan Tab Monitor di atas" : "Tampilkan Tab Monitor di atas"}
-                >
-                  <Monitor class="w-3 h-3" />
-                  <span>{showMonitorBar ? "Tabs ON" : "Tabs OFF"}</span>
-                </button>
-              {/if}
-            {/if}
-
-            <!-- Touchpad vs Direct Touch Mode Toggle (useful on mobile/touchscreens) -->
-            <button
-              type="button"
-              on:click={() => (touchpadMode = !touchpadMode)}
-              class="px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer border {touchpadMode
-                ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35 hover:bg-cyan-500/25'
-                : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'}"
-              title={touchpadMode
-                ? "Touchpad Mode: Geser 1 jari gerakkan kursor, 1-tap Klik Kiri, 2-tap Klik Kanan, 2-jari Scroll"
-                : "Direct Touch Mode: Sentuh langsung posisi layar"}
-            >
-              <span>{touchpadMode ? "Touchpad" : "Direct Touch"}</span>
-            </button>
-
-            <!-- Show/Hide Mobile Soft Keyboard Toggle -->
-            <button
-              type="button"
-              on:click={toggleMobileKeyboard}
-              class="px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer border {showMobileKeyboard
-                ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50 hover:bg-indigo-500/35'
-                : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'}"
-              title={showMobileKeyboard ? "Hide Keyboard" : "Show Keyboard"}
-            >
-              <Keyboard class="w-3.5 h-3.5" />
-              <span>{showMobileKeyboard ? "Hide KB" : "Keyboard"}</span>
-            </button>
-
-            <!-- Keyboard Lock to Host Toggle (Default ON for Desktop & Game Mode) -->
-            <button
-              type="button"
-              on:click={() => (lockKeyboardToHost = !lockKeyboardToHost)}
-              class="px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer border {lockKeyboardToHost
-                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
-                : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'}"
-              title={lockKeyboardToHost
-                ? "Keyboard Lock ON: Shortcut Windows (Win, Alt+Tab, PrintScreen) dikirim ke Host (Klik untuk mematikan)"
-                : "Keyboard Lock OFF: Shortcut Windows tetap di PC lokal (Klik untuk kunci ke Host)"}
-            >
-              <Lock class="w-3 h-3" />
-              <span>{lockKeyboardToHost ? "Key Lock ON" : "Key Lock OFF"}</span>
-            </button>
-
-            <!-- Remote Audio Streaming Toggle (Mute/Unmute) -->
-            <button
-              type="button"
-              on:click={toggleAudioMute}
-              class="p-1 rounded-lg transition cursor-pointer {!isAudioMuted
-                ? 'text-emerald-400 bg-slate-800 border border-emerald-500/30'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'}"
-              title={isAudioMuted ? "Unmute Host Audio" : "Host Audio Active (Click to Mute)"}
-            >
-              {#if isAudioMuted}
-                <VolumeX class="w-3.5 h-3.5" />
-              {:else}
-                <Volume2 class="w-3.5 h-3.5" />
-              {/if}
-            </button>
-
-            <!-- Remote Power Management Dropdown -->
-            <div class="relative">
-              <button
-                type="button"
-                on:click={() => (isPowerMenuOpen = !isPowerMenuOpen)}
-                class="p-1 rounded-lg transition cursor-pointer {isPowerMenuOpen
-                  ? 'text-amber-400 bg-slate-800 border border-amber-500/30'
-                  : 'text-slate-400 hover:text-amber-300 hover:bg-slate-800'}"
-                title="Remote Power Management (Lock, Sleep, Restart, Shutdown)"
-              >
-                <Power class="w-3.5 h-3.5" />
-              </button>
-              {#if isPowerMenuOpen}
-                <div
-                  class="absolute right-0 mt-2 w-40 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1 z-50 text-xs"
-                >
-                  <button
-                    type="button"
-                    on:click={() => requestPowerAction("lock")}
-                    class="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800 hover:text-cyan-300 flex items-center gap-2 cursor-pointer"
-                  >
-                    <Lock class="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Lock Screen</span>
-                  </button>
-                  <button
-                    type="button"
-                    on:click={() => requestPowerAction("sleep")}
-                    class="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-slate-800 hover:text-indigo-300 flex items-center gap-2 cursor-pointer"
-                  >
-                    <Minimize class="w-3.5 h-3.5 text-indigo-400" />
-                    <span>Sleep PC</span>
-                  </button>
-                  <button
-                    type="button"
-                    on:click={() => requestPowerAction("restart")}
-                    class="w-full px-3 py-1.5 text-left text-amber-300 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                  >
-                    <RefreshCw class="w-3.5 h-3.5 text-amber-400" />
-                    <span>Restart PC</span>
-                  </button>
-                  <button
-                    type="button"
-                    on:click={() => requestPowerAction("shutdown")}
-                    class="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-950/50 flex items-center gap-2 cursor-pointer"
-                  >
-                    <Power class="w-3.5 h-3.5 text-rose-400" />
-                    <span>Shutdown PC</span>
-                  </button>
-                </div>
-              {/if}
-            </div>
-
-            <!-- Toggle Local Cursor Mode (Client Cursor vs Hidden) -->
-            <button
-              type="button"
-              on:click={() => (hideLocalCursor = !hideLocalCursor)}
-              class="p-1 rounded-lg transition cursor-pointer {!hideLocalCursor
-                ? 'text-cyan-400 bg-slate-800 border border-cyan-500/30'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'}"
-              title={!hideLocalCursor
-                ? "Client Cursor Active (Responsive 0ms local pointer)"
-                : "Client Cursor Hidden"}
-            >
-              <MousePointer class="w-3.5 h-3.5" />
-            </button>
-
-            <!-- Floating Mini Player / Picture-in-Picture Button -->
-            <button
-              type="button"
-              on:click={togglePictureInPicture}
-              class="p-1 rounded-lg transition cursor-pointer {isPiP
-                ? 'text-cyan-400 bg-slate-800 border border-cyan-500/30'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'}"
-              title={isPiP ? "Exit Mini Player (PiP)" : "Floating Mini Player (PiP)"}
-            >
-              <PictureInPicture2 class="w-3.5 h-3.5" />
-            </button>
-
-            <!-- Laser Pointer & Screen Annotation Toggle -->
-            <button
-              type="button"
-              on:click={() => (showAnnotation = !showAnnotation)}
-              class="p-1 rounded-lg transition cursor-pointer {showAnnotation
-                ? 'text-rose-400 bg-slate-800 border border-rose-500/40'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'}"
-              title="Laser Pointer & Screen Annotation"
-            >
-              <PenTool class="w-3.5 h-3.5" />
-            </button>
-
-            <!-- Second Display / Tablet Stretch Fill Mode -->
-            <button
-              type="button"
-              on:click={() => (isSecondDisplayFill = !isSecondDisplayFill)}
-              class="p-1 rounded-lg transition cursor-pointer {isSecondDisplayFill
-                ? 'text-indigo-400 bg-slate-800 border border-indigo-500/40'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'}"
-              title={isSecondDisplayFill ? "Fit Aspect Ratio" : "Second Display Mode (Fill Screen)"}
-            >
-              <Tv class="w-3.5 h-3.5" />
-            </button>
-
-            <!-- Fullscreen Button -->
-            <button
-              type="button"
-              on:click={toggleFullscreen}
-              class="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
-              title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
-            >
-              {#if isFullscreen}
-                <Minimize class="w-3.5 h-3.5" />
-              {:else}
-                <Maximize class="w-3.5 h-3.5" />
-              {/if}
-            </button>
-
-            <!-- Disconnect Button -->
-            <button
-              type="button"
-              on:click={disconnectRemoteSession}
-              class="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
-              title="Disconnect Remote Session"
-            >
-              <LogOut class="w-3.5 h-3.5 shrink-0" />
-              <span>Disconnect</span>
-            </button>
-
-            <!-- Collapse Toolbar Button -->
-            <button
-              type="button"
-              on:click={() => (showToolbar = false)}
-              class="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition ml-0.5 cursor-pointer"
-              title="Hide toolbar"
-            >
-              <ChevronUp class="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      </div>
 
       <!-- Main Video Display Canvas -->
       <!-- svelte-ignore a11y-no-static-element-interactions -->
