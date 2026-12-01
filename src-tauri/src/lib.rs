@@ -606,6 +606,18 @@ pub fn run() {
                     .await;
                 });
                 browser_bridge::start_browser_bridge_daemon(handle.clone(), state_for_setup.clone());
+                let state_outbox = state_for_setup.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                        if state_outbox
+                            .signaling_connected
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                        {
+                            commands::probe_queued_transfer_peers_presence(&state_outbox);
+                        }
+                    }
+                });
                 let handle_bg = handle.clone();
                 let state_bg = state_for_setup.clone();
                 tauri::async_runtime::spawn(async move {

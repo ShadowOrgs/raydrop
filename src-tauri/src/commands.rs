@@ -2095,22 +2095,43 @@ pub(crate) fn flush_all_pending_outbox(state: &Arc<AppState>) {
 }
 
 pub(crate) fn probe_queued_transfer_peers_presence(state: &Arc<AppState>) {
+    let mut target_peers = std::collections::HashSet::new();
+
     if let Ok(queued) = state.db.list_all_queued_outgoing_transfers() {
-        if queued.is_empty() {
-            return;
+        for (_, peer_id) in queued {
+            target_peers.insert(peer_id);
         }
-        let mut seen = std::collections::HashSet::new();
-        if let Some(tx) = state.signaling_tx.lock().unwrap().as_ref() {
-            for (_, peer_id) in queued {
-                if seen.insert(peer_id.clone()) {
-                    let lookup = serde_json::json!({
-                        "type": "PEER_LOOKUP",
-                        "target_device_id": peer_id
-                    })
-                    .to_string();
-                    let _ = tx.send(lookup);
+    }
+
+    if let Ok(pending_chats) = state.db.list_all_pending_outgoing_chats() {
+        let my_id = &state.identity.device_id;
+        for msg in pending_chats {
+            if msg.peer_device_id.starts_with("group_") {
+                if let Ok(Some(group)) = state.db.get_chat_group(&msg.peer_device_id) {
+                    for m in group.members {
+                        if &m.device_id != my_id {
+                            target_peers.insert(m.device_id);
+                        }
+                    }
                 }
+            } else {
+                target_peers.insert(msg.peer_device_id);
             }
+        }
+    }
+
+    if target_peers.is_empty() {
+        return;
+    }
+
+    if let Some(tx) = state.signaling_tx.lock().unwrap().as_ref() {
+        for peer_id in target_peers {
+            let lookup = serde_json::json!({
+                "type": "PEER_LOOKUP",
+                "target_device_id": peer_id
+            })
+            .to_string();
+            let _ = tx.send(lookup);
         }
     }
 }
