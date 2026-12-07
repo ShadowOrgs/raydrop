@@ -2585,14 +2585,19 @@
           <!-- Status indicator if currently connecting -->
           {#if $remoteConnectionStatus === "verifying_pin" || $remoteConnectionStatus === "connecting"}
             <div
-              class="p-2.5 rounded-xl bg-cyan-950/60 border border-cyan-800/80 flex items-center gap-2 text-cyan-300 text-xs"
+              class="p-2.5 rounded-xl bg-cyan-950/60 border border-cyan-800/80 flex flex-col gap-1 text-cyan-300 text-xs"
             >
-              <RefreshCw class="w-4 h-4 animate-spin text-cyan-400 shrink-0" />
-              <span>
-                {$remoteConnectionStatus === "verifying_pin"
-                  ? "Verifying PIN & authenticating..."
-                  : "Connecting WebRTC stream..."}
-              </span>
+              <div class="flex items-center gap-2">
+                <RefreshCw class="w-4 h-4 animate-spin text-cyan-400 shrink-0" />
+                <span>
+                  {$remoteConnectionStatus === "verifying_pin"
+                    ? "Verifying PIN & authenticating..."
+                    : "Connecting WebRTC stream..."}
+                </span>
+              </div>
+              {#if $remoteDebugInfo}
+                <span class="text-[10px] font-mono text-cyan-200/75 pl-6">{$remoteDebugInfo}</span>
+              {/if}
             </div>
           {:else if $remoteErrorMessage}
             <div

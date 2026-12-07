@@ -34,6 +34,7 @@
     FolderOpen,
     RefreshCw,
     FolderGit2,
+    ChevronDown,
   } from "lucide-svelte";
 
   interface RaybotAttachment {
@@ -231,6 +232,7 @@
   }> = [];
   let chatAvailableModels: string[] = [];
   let fetchingChatModels = false;
+  let showModelPicker = false;
 
   async function loadChatLlmOptions() {
     const [bRes, pRes, lRes] = await Promise.allSettled([
@@ -348,12 +350,12 @@
     await saveQuickAiConfig(next);
   }
 
-  async function onChatModelChange(e: Event) {
-    const model = (e.currentTarget as HTMLSelectElement).value;
+  async function selectChatModel(model: string) {
     if (!model) return;
     if (!aiConfig) {
       aiConfig = await raydropApi.getAiMcpConfig();
     }
+    showModelPicker = false;
     await saveQuickAiConfig({ ...aiConfig, llm_model: model });
   }
 
@@ -1034,70 +1036,6 @@
       </div>
 
       <div class="flex items-center gap-1.5 flex-wrap">
-        <!-- Quick Provider & Model Selector (Local RayBot) -->
-        {#if !targetDeviceId && aiConfig}
-          <div class="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-xs">
-            <Sparkles class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <select
-              value={aiConfig.llm_provider}
-              on:change={onChatProviderChange}
-              class="bg-transparent text-slate-200 text-xs outline-none cursor-pointer max-w-[130px]"
-              title="Select LLM Provider"
-            >
-              {#each Object.entries(CHAT_PROVIDER_PRESETS) as [key, p]}
-                <option value={key} class="bg-slate-900 text-slate-100">{p.label}</option>
-              {/each}
-              {#if localBridges.length > 0 || peerProxies.length > 0}
-                <optgroup label="LLM Bridges" class="bg-slate-900 text-slate-300">
-                  {#each localBridges as b}
-                    <option value={`bridge:${b.id}`} class="bg-slate-900 text-slate-100">
-                      Bridge: {b.name} {b.running ? "(ON)" : "(OFF)"}
-                    </option>
-                  {/each}
-                  {#each peerProxies as px}
-                    <option value={`peer:${px.id}`} class="bg-slate-900 text-slate-100">
-                      Peer: {px.peer_alias} ({px.provider_id})
-                    </option>
-                  {/each}
-                </optgroup>
-              {/if}
-              {#if localAiServices.some((s) => s.running)}
-                <optgroup label="Local AI" class="bg-slate-900 text-slate-300">
-                  {#each localAiServices.filter((s) => s.running && s.id !== "comfyui") as svc}
-                    <option value={svc.id} class="bg-slate-900 text-slate-100">
-                      ● {svc.name}
-                    </option>
-                  {/each}
-                </optgroup>
-              {/if}
-            </select>
-          </div>
-
-          <div class="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-xs">
-            <select
-              value={aiConfig.llm_model}
-              on:change={onChatModelChange}
-              class="bg-transparent text-cyan-300 text-xs font-mono outline-none cursor-pointer max-w-[165px]"
-              title="Select Model"
-            >
-              {#each (chatAvailableModels.includes(aiConfig.llm_model) ? chatAvailableModels : [aiConfig.llm_model, ...chatAvailableModels].filter(Boolean)) as m}
-                <option value={m} class="bg-slate-900 text-slate-100">{m}</option>
-              {/each}
-            </select>
-            {#if aiConfig.llm_provider.startsWith("bridge:") || aiConfig.llm_provider.startsWith("peer:")}
-              <button
-                type="button"
-                disabled={fetchingChatModels}
-                on:click={() => aiConfig && fetchChatModelsForProvider(aiConfig.llm_provider, true)}
-                class="text-slate-400 hover:text-cyan-300 cursor-pointer disabled:opacity-50"
-                title="Refresh models from bridge"
-              >
-                <RefreshCw class="w-3 h-3 {fetchingChatModels ? 'animate-spin' : ''}" />
-              </button>
-            {/if}
-          </div>
-        {/if}
-
         <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-xs">
           <Laptop class="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <select
@@ -1280,7 +1218,7 @@
     </div>
 
     <!-- Composer -->
-    <div class="p-4 border-t border-slate-800/80 bg-slate-900/40 space-y-2.5">
+    <div class="p-2.5 sm:p-4 border-t border-slate-800/80 bg-slate-900/40 space-y-2">
       {#if pendingAttachments.length > 0}
         <div class="flex flex-wrap gap-2">
           {#each pendingAttachments as att, idx}
@@ -1316,34 +1254,10 @@
           on:send={sendVoiceRecord}
         />
       {:else}
-        <div class="flex items-end gap-2">
-          <button
-            type="button"
-            on:click={handleAttachFile}
-            title="Attach File"
-            class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition active:scale-95 cursor-pointer"
-          >
-            <Paperclip class="w-4 h-4" />
-          </button>
-          <label
-            title="Attach Image"
-            class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition active:scale-95 cursor-pointer"
-          >
-            <ImageIcon class="w-4 h-4" />
-            <input type="file" accept="image/*" multiple class="hidden" on:change={handleImageInputChange} />
-          </label>
-          <button
-            type="button"
-            on:click={toggleVoiceRecord}
-            title="Record Voice / Dictate"
-            class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition active:scale-95 flex items-center gap-1 cursor-pointer"
-          >
-            <Mic class="w-4 h-4" />
-          </button>
-
+        <div class="rounded-2xl bg-slate-950/90 border border-slate-700/80 focus-within:border-cyan-500/70 px-3 pt-2.5 pb-2 space-y-2 transition">
           <textarea
             bind:value={inputText}
-            rows="1"
+            rows="2"
             on:paste={handlePaste}
             on:keydown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
@@ -1352,22 +1266,154 @@
               }
             }}
             placeholder="Message RayBot... (Ctrl+V to paste image, Enter to send)"
-            class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white resize-none max-h-32 focus:outline-none focus:border-cyan-500"
+            class="w-full bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 resize-none max-h-32 focus:outline-none leading-relaxed"
           />
 
-          <button
-            type="button"
-            disabled={sending || (!inputText.trim() && pendingAttachments.length === 0)}
-            on:click={() => sendMessage()}
-            class="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer"
-          >
-            {#if sending}
-              <Loader2 class="w-4 h-4 animate-spin" />
-            {:else}
-              <Send class="w-4 h-4" />
-            {/if}
-            <span>Send</span>
-          </button>
+          <div class="flex items-center justify-between gap-1.5">
+            <div class="flex items-center gap-1 min-w-0 relative">
+              <button
+                type="button"
+                on:click={handleAttachFile}
+                title="Attach File"
+                class="p-1.5 rounded-full hover:bg-slate-800 text-slate-300 transition active:scale-95 cursor-pointer shrink-0"
+              >
+                <Paperclip class="w-4 h-4" />
+              </button>
+              <label
+                title="Attach Image"
+                class="p-1.5 rounded-full hover:bg-slate-800 text-slate-300 transition active:scale-95 cursor-pointer shrink-0"
+              >
+                <ImageIcon class="w-4 h-4" />
+                <input type="file" accept="image/*" multiple class="hidden" on:change={handleImageInputChange} />
+              </label>
+
+              {#if !targetDeviceId && aiConfig}
+                <button
+                  type="button"
+                  on:click={() => (showModelPicker = !showModelPicker)}
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-800/85 hover:bg-slate-700/90 border border-slate-700/80 text-[11px] text-slate-200 transition cursor-pointer min-w-0"
+                  title="Pilih LLM Provider & Model"
+                >
+                  <Sparkles class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span class="max-w-[125px] sm:max-w-[240px] truncate font-medium">
+                    {aiConfig.llm_model || "Select Model"}
+                  </span>
+                  <ChevronDown class="w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform {showModelPicker ? 'rotate-180' : ''}" />
+                </button>
+
+                {#if showModelPicker}
+                  <!-- Backdrop to close on outside click -->
+                  <button
+                    type="button"
+                    aria-label="Close model picker"
+                    on:click={() => (showModelPicker = false)}
+                    class="fixed inset-0 z-30 cursor-default bg-transparent"
+                  ></button>
+
+                  <div class="absolute bottom-full left-0 mb-2 w-72 sm:w-80 rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl p-3 space-y-2.5 z-40">
+                    <div class="flex items-center justify-between">
+                      <span class="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
+                        <Sparkles class="w-3.5 h-3.5 text-amber-400" />
+                        <span>LLM Provider &amp; Model</span>
+                      </span>
+                      {#if aiConfig.llm_provider.startsWith("bridge:") || aiConfig.llm_provider.startsWith("peer:")}
+                        <button
+                          type="button"
+                          disabled={fetchingChatModels}
+                          on:click={() => aiConfig && fetchChatModelsForProvider(aiConfig.llm_provider, true)}
+                          class="text-[10px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          title="Refresh models from bridge"
+                        >
+                          <RefreshCw class="w-3 h-3 {fetchingChatModels ? 'animate-spin' : ''}" />
+                          <span>{fetchingChatModels ? "Fetching..." : "Refresh"}</span>
+                        </button>
+                      {/if}
+                    </div>
+
+                    <div>
+                      <label for="raybot-popup-provider" class="block text-[10px] text-slate-400 mb-1">Provider</label>
+                      <select
+                        id="raybot-popup-provider"
+                        value={aiConfig.llm_provider}
+                        on:change={onChatProviderChange}
+                        class="w-full px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 outline-none cursor-pointer"
+                      >
+                        {#each Object.entries(CHAT_PROVIDER_PRESETS) as [key, p]}
+                          <option value={key}>{p.label}</option>
+                        {/each}
+                        {#if localBridges.length > 0 || peerProxies.length > 0}
+                          <optgroup label="Raydrop LLM Bridges">
+                            {#each localBridges as b}
+                              <option value={`bridge:${b.id}`}>
+                                Bridge: {b.name} {b.running ? "(ON)" : "(OFF)"}
+                              </option>
+                            {/each}
+                            {#each peerProxies as px}
+                              <option value={`peer:${px.id}`}>
+                                Peer: {px.peer_alias} ({px.provider_id})
+                              </option>
+                            {/each}
+                          </optgroup>
+                        {/if}
+                        {#if localAiServices.some((s) => s.running)}
+                          <optgroup label="Local AI">
+                            {#each localAiServices.filter((s) => s.running && s.id !== "comfyui") as svc}
+                              <option value={svc.id}>● {svc.name}</option>
+                            {/each}
+                          </optgroup>
+                        {/if}
+                      </select>
+                    </div>
+
+                    <div>
+                      <span class="block text-[10px] text-slate-400 mb-1">Model</span>
+                      <div class="max-h-44 overflow-y-auto space-y-1 pr-0.5">
+                        {#each (chatAvailableModels.includes(aiConfig.llm_model) ? chatAvailableModels : [aiConfig.llm_model, ...chatAvailableModels].filter(Boolean)) as m}
+                          <button
+                            type="button"
+                            on:click={() => selectChatModel(m)}
+                            class="w-full px-2.5 py-1.5 rounded-xl text-left text-xs font-mono flex items-center justify-between gap-2 transition cursor-pointer {aiConfig.llm_model === m
+                              ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
+                              : 'bg-slate-950/60 hover:bg-slate-800 text-slate-300 border border-transparent'}"
+                          >
+                            <span class="truncate">{m}</span>
+                            {#if aiConfig.llm_model === m}
+                              <Check class="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                            {/if}
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+                  </div>
+                {/if}
+              {/if}
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                on:click={toggleVoiceRecord}
+                title="Record Voice / Dictate"
+                class="p-2 rounded-full hover:bg-slate-800 text-slate-300 transition active:scale-95 cursor-pointer"
+              >
+                <Mic class="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={sending || (!inputText.trim() && pendingAttachments.length === 0)}
+                on:click={() => sendMessage()}
+                class="p-2 sm:px-3.5 sm:py-1.5 rounded-full bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer"
+                title="Send message"
+              >
+                {#if sending}
+                  <Loader2 class="w-4 h-4 animate-spin" />
+                {:else}
+                  <Send class="w-4 h-4" />
+                {/if}
+                <span class="hidden sm:inline">Send</span>
+              </button>
+            </div>
+          </div>
         </div>
       {/if}
     </div>

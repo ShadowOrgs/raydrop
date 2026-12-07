@@ -1350,8 +1350,9 @@ pub async fn download_and_install_update(
         let path_str = temp_file_path.to_string_lossy().to_string();
 
         if is_msi {
-            // Ensure all child DB admin processes & SSH sessions are closed before upgrading
+            // Ensure all child DB admin processes, SSH sessions, & signaling are closed before upgrading
             if let Some(state) = app.try_state::<Arc<AppState>>() {
+                *state.signaling_tx.lock().unwrap() = None;
                 if let Ok(mut admins) = state.db_manager.admins.lock() {
                     for (_, mut proc) in admins.drain() {
                         let _ = proc.child.kill();
@@ -1364,6 +1365,18 @@ pub async fn download_and_install_update(
                 }
             }
 
+            // Terminate any other lingering Raydrop instances (except ourselves) so MSI upgrade never leaves double instances
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let my_pid = std::process::id();
+                let filter = format!("PID ne {}", my_pid);
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/FI", &filter, "/IM", "raydrop.exe"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
+
             std::process::Command::new("msiexec.exe")
                 .arg("/i")
                 .arg(&path_str)
@@ -1373,7 +1386,7 @@ pub async fn download_and_install_update(
             let app_exit = app.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
-                app_exit.exit(0);
+                let _ = app_exit;
                 std::process::exit(0);
             });
 

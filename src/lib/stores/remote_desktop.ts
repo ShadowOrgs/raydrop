@@ -147,6 +147,9 @@ function sendRemoteSignal(targetDeviceId: string, sessionId: string, payload: an
     .sendMeetingSignal(targetDeviceId, `remote:${sessionId}`, payload)
     .catch((err) => {
       console.warn(`Failed to send remote signal to ${targetDeviceId}:`, err);
+      if (get(remoteConnectionStatus) === 'verifying_pin' || get(remoteConnectionStatus) === 'connecting') {
+        remoteDebugInfo.set(`Signal warning: ${String(err)}`);
+      }
     });
 }
 
@@ -194,6 +197,7 @@ export function initRemoteDesktopListener() {
       clearAuthTimer();
       // Guard against dual-path out-of-order delivery: if offer/track already arrived and set 'connected', don't revert to 'connecting'
       if (get(remoteConnectionStatus) !== 'connected' && !activePeerConnection?.remoteDescription) {
+        remoteDebugInfo.set('Auth accepted, waiting for host video offer...');
         remoteConnectionStatus.set('connecting');
         offerWaitTimer = setTimeout(() => {
           const sess = get(activeRemoteSession);
@@ -1254,10 +1258,10 @@ export async function connectToRemoteHost(targetDeviceId: string, pin: string) {
 
   const settings = get(appSettings);
   const myDeviceId = settings.device_id;
-  cleanupPeerConnection();
   const myAlias = settings.alias_name || 'Raydrop Client';
 
   remoteErrorMessage.set(null);
+  remoteDebugInfo.set('Sending PIN verification to host...');
   remoteConnectionStatus.set('verifying_pin');
 
   const sessionId = `rem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;

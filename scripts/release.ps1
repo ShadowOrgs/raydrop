@@ -148,12 +148,10 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### Features & Highlights in $tag
-- **Remote Desktop PC-to-PC Stability & Toolbar UX:** Fixed dual-path (WAN + LAN) out-of-order signaling race, added offer-wait watchdog, ICE candidate deduplication, RFC-compliant STUN ordering, centered Disconnect button, and clean 1-line docked toolbar with auto-disconnect on app quit.
-- **Database Manager Auto-Backup Cronjob & Organized Folders:** Fixed `cron_expr` SQLite migration order, added 20s scheduler with 24h catch-up & 5/6-field cron support (so daily `00:00` backups never skip), and auto-organized backups into `<download_dir>/db-backups/<db_name>/<YYYY-MM-DD>/`.
-- **LLM Bridge CLI Installer, Dynamic PATH & `agy` Default Model:** Added one-click **Install CLI** buttons (`agy`, `claude`, `codex`, `gemini`, `opencode`), live OS Registry/shell `PATH` refresh without restarting Raydrop, default `agy` model set to `gemini-4-hydrogen-medium`, and auto-configuration of RayBot when enabling an LLM Bridge for the first time.
-- **RayBot Chat UI Provider/Model Picker & Remote PC Projects:** Pick LLM providers and auto-fetched models directly inside RayBot Chat UI and Settings; fixed `from_device_id` timeout in Remote RayBot chat and populated remote PC coding projects across Desktop & Mobile.
-- **Offline Chat/Group File Auto-Accept & Queued Transfers:** Fixed `transfer_history` SQL query for queued transfers, added 15s `HELLO_ACK` relay timeout, enabled automatic acceptance for 1-on-1 & group chat file/image attachments, and auto-queued offline transfers that resume as soon as the peer comes online.
-- **Grouped Settings Modal & Porcelain Daylight Theme:** Split Settings into 5 clean category tabs (**General & UI**, **Downloads & IDM**, **Network & WoL**, **AI & RayBot**, **Updates**) and refined light-theme contrast across chat, modals, and navigation.
+- **Clean MSI Auto-Update (No Double Instance):** `download_and_install_update` now closes signaling and terminates all other lingering `raydrop.exe` processes before launching `msiexec.exe`, preventing duplicate instances from breaking Remote Desktop signaling.
+- **RayBot Composer Redesign (Mobile & Desktop) + Bottom Model Picker:** Moved the LLM Provider & Model selector into a sleek bottom pill popup inside a full-width two-row composer card, keeping chat input spacious on mobile and desktop.
+- **Remote Desktop PIN & Handshake Diagnostics:** Added live signaling status/warning details inside the PIN authentication card alongside dual-path (WAN + LAN) race fixes, offer-wait watchdog, and RFC-compliant STUN ordering.
+- **DB Cronjob, LLM Bridge CLI Installer & Offline File Auto-Accept:** Includes `0 0 * * *` 24h catch-up backups, one-click CLI installer (`agy`, `claude`, `codex`, `gemini`, `opencode`), live PATH refresh, `gemini-4-hydrogen-medium` default for `agy`, and auto-accepted offline-queued chat/group attachments.
 "@
 
 # 7. Create or Get GitHub Release
