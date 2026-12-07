@@ -148,10 +148,10 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### Features & Highlights in $tag
-- **Clean MSI Auto-Update (No Double Instance):** `download_and_install_update` now closes signaling and terminates all other lingering `raydrop.exe` processes before launching `msiexec.exe`, preventing duplicate instances from breaking Remote Desktop signaling.
-- **RayBot Composer Redesign (Mobile & Desktop) + Bottom Model Picker:** Moved the LLM Provider & Model selector into a sleek bottom pill popup inside a full-width two-row composer card, keeping chat input spacious on mobile and desktop.
-- **Remote Desktop PIN & Handshake Diagnostics:** Added live signaling status/warning details inside the PIN authentication card alongside dual-path (WAN + LAN) race fixes, offer-wait watchdog, and RFC-compliant STUN ordering.
-- **DB Cronjob, LLM Bridge CLI Installer & Offline File Auto-Accept:** Includes `0 0 * * *` 24h catch-up backups, one-click CLI installer (`agy`, `claude`, `codex`, `gemini`, `opencode`), live PATH refresh, `gemini-4-hydrogen-medium` default for `agy`, and auto-accepted offline-queued chat/group attachments.
+- **WhatsApp Bot (Baileys + RayBot AI):** Scan QR code with persistent session, strict broadcast/newsletter filtering & `@lid` resolution, DM/Group allowlists, Owner vs safe CS sandbox tiers, chunked Knowledge Base (`PDF`, `DOCX`, `XLSX`, `CSV`, `TXT`, `MD`, Images), custom `/commands`, and incoming/outgoing Image, Voice Note, & File support.
+- **Rich Chat Markdown & Auto-Expanding Composer:** Added distinct dark/light `.markdown-body` colors & generous line spacing for RayBot & User Chat, distinct Persona name color, and a compact 1-line auto-expanding RayBot textarea.
+- **SSH Terminal & DevOps Upgrades:** Fixed double-paste (`Ctrl+Shift+V`) and added `Ctrl+Click` URL opening in default browser inside SSH terminal.
+- **UI Polish & Bug Fixes:** Fixed Remote Desktop header layout, Dashboard Metric pill spacing, LLM Bridge CLI installer (`Node.js` / `PowerShell` path detection + native `claude` installer), and Browser Extension `v1.1.3` seamless fallback to native browser downloads when Raydrop is closed.
 "@
 
 # 7. Create or Get GitHub Release

@@ -268,18 +268,33 @@ pub fn get_fresh_system_path() -> String {
                 push_entries(&p);
             }
         }
-        // 3. Common CLI install locations (agy, npm global, bun, cargo, local bin)
+        // 3. Common CLI & runtime install locations (agy, nodejs/npm, bun, cargo, winget, powershell)
         if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
             push_entries(&format!("{}\\agy\\bin", local_app));
             push_entries(&format!("{}\\Programs\\antigravity\\bin", local_app));
+            push_entries(&format!("{}\\Programs\\nodejs", local_app));
+            push_entries(&format!("{}\\Volta\\bin", local_app));
+            push_entries(&format!("{}\\Microsoft\\WinGet\\Links", local_app));
         }
         if let Ok(app_data) = std::env::var("APPDATA") {
             push_entries(&format!("{}\\npm", app_data));
+        }
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            push_entries(&format!("{}\\nodejs", pf));
+        } else {
+            push_entries("C:\\Program Files\\nodejs");
+        }
+        if let Ok(nvm_sym) = std::env::var("NVM_SYMLINK") {
+            push_entries(&nvm_sym);
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
             push_entries(&format!("{}\\.local\\bin", profile));
             push_entries(&format!("{}\\.bun\\bin", profile));
             push_entries(&format!("{}\\.cargo\\bin", profile));
+        }
+        if let Ok(sys_root) = std::env::var("SystemRoot") {
+            push_entries(&format!("{}\\System32\\WindowsPowerShell\\v1.0", sys_root));
+            push_entries(&format!("{}\\System32", sys_root));
         }
         // 4. Current process PATH as fallback
         if let Ok(cur) = std::env::var("PATH") {
@@ -2036,6 +2051,28 @@ pub async fn update_llm_bridge_provider(
     Ok(state.llm_bridge.list_providers())
 }
 
+#[cfg(target_os = "windows")]
+fn run_windows_powershell_script(script: &str, fresh_path: &str) -> std::io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let ps_exe = std::env::var("SystemRoot")
+        .map(|r| format!("{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", r))
+        .ok()
+        .filter(|p| std::path::Path::new(p).exists())
+        .unwrap_or_else(|| "powershell.exe".to_string());
+    std::process::Command::new(ps_exe)
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .env("PATH", fresh_path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+}
+
 #[tauri::command]
 pub async fn install_llm_bridge_cli(
     app: AppHandle,
@@ -2046,24 +2083,32 @@ pub async fn install_llm_bridge_cli(
     let st = state.inner().clone();
     let app_clone = app.clone();
     tokio::task::spawn_blocking(move || {
-        let fresh_path = get_fresh_system_path();
+        let mut fresh_path = get_fresh_system_path();
+
+        // Ensure npm is available for npm-based CLIs (auto-install Node.js LTS via winget on Windows if missing)
+        let needs_npm = matches!(pid.as_str(), "codex" | "gemini" | "opencode");
+        if needs_npm && !check_cli_installed("npm") {
+            #[cfg(target_os = "windows")]
+            {
+                let _ = run_windows_powershell_script(
+                    "winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements --silent",
+                    &fresh_path,
+                );
+                fresh_path = get_fresh_system_path();
+            }
+            if !check_cli_installed("npm") {
+                return Err("Node.js (npm) belum terinstall di PC ini. Silakan install Node.js LTS (https://nodejs.org) lalu coba lagi.".to_string());
+            }
+        }
+
         let output = match pid.as_str() {
             "agy" => {
                 #[cfg(target_os = "windows")]
                 {
-                    use std::os::windows::process::CommandExt;
-                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    std::process::Command::new("powershell")
-                        .args([
-                            "-NoProfile",
-                            "-ExecutionPolicy",
-                            "Bypass",
-                            "-Command",
-                            "irm https://antigravity.google/cli/install.ps1 | iex",
-                        ])
-                        .env("PATH", &fresh_path)
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output()
+                    run_windows_powershell_script(
+                        "irm https://antigravity.google/cli/install.ps1 | iex",
+                        &fresh_path,
+                    )
                 }
                 #[cfg(not(target_os = "windows"))]
                 {
@@ -2076,11 +2121,25 @@ pub async fn install_llm_bridge_cli(
                         .output()
                 }
             }
-            "claude" => run_hidden_command_with_optional_stdin(
-                "npm",
-                &["install", "-g", "@anthropic-ai/claude-code"],
-                None,
-            ),
+            "claude" => {
+                #[cfg(target_os = "windows")]
+                {
+                    run_windows_powershell_script(
+                        "irm https://claude.ai/install.ps1 | iex",
+                        &fresh_path,
+                    )
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    std::process::Command::new("bash")
+                        .args([
+                            "-lc",
+                            "curl -fsSL https://claude.ai/install.sh | bash",
+                        ])
+                        .env("PATH", &fresh_path)
+                        .output()
+                }
+            }
             "codex" => run_hidden_command_with_optional_stdin(
                 "npm",
                 &["install", "-g", "@openai/codex"],
@@ -2100,7 +2159,7 @@ pub async fn install_llm_bridge_cli(
                 return Err(format!("No automatic installer configured for '{}'", pid));
             }
         }
-        .map_err(|e| format!("Failed to start installer (ensure PowerShell/curl/npm is available): {}", e))?;
+        .map_err(|e| format!("Failed to start installer for '{}': {}", pid, e))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

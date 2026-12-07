@@ -58,9 +58,11 @@ pub struct AppState {
     pub media_player: Arc<Mutex<crate::media_player::MediaPlayerState>>,
     pub mcp_server: Arc<crate::mcp_server::McpServerManager>,
     pub telegram_bot: Arc<crate::telegram_bot::TelegramBotManager>,
+    pub whatsapp_bot: Arc<crate::whatsapp_bot::WhatsAppBotManager>,
     pub llm_bridge: Arc<crate::llm_bridge::LlmBridgeManager>,
     pub ssh_manager: Arc<crate::ssh_manager::SshManager>,
     pub db_manager: Arc<crate::db_manager::DbManagerState>,
+    pub devops_share: Arc<crate::devops_share::DevopsShareManager>,
 }
 
 impl AppState {

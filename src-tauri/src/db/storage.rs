@@ -658,6 +658,43 @@ fn open_and_migrate_db(db_path: &std::path::Path) -> Result<Connection, String> 
             error_msg TEXT NOT NULL DEFAULT '',
             checked_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS wa_knowledge_docs (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            filename TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS wa_knowledge_chunks (
+            id TEXT PRIMARY KEY,
+            doc_id TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            content TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_wa_kb_doc ON wa_knowledge_chunks(doc_id);
+
+        CREATE TABLE IF NOT EXISTS wa_commands (
+            id TEXT PRIMARY KEY,
+            trigger TEXT NOT NULL UNIQUE,
+            description TEXT NOT NULL DEFAULT '',
+            mode TEXT NOT NULL DEFAULT 'static',
+            response_template TEXT NOT NULL DEFAULT '',
+            owner_only INTEGER NOT NULL DEFAULT 0,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS wa_chat_history (
+            id TEXT PRIMARY KEY,
+            chat_jid TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            sender_name TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_wa_chat_jid_time ON wa_chat_history(chat_jid, created_at);
         ",
     )
     .map_err(|e| e.to_string())?;

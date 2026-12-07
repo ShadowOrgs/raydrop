@@ -4,6 +4,7 @@ pub mod commands;
 pub mod crypto;
 pub mod db;
 pub mod db_manager;
+pub mod devops_share;
 pub mod folder_sync;
 pub mod http_downloader;
 pub mod image_tools;
@@ -27,6 +28,7 @@ pub mod telegram_bot;
 pub mod torrent;
 pub mod tray_badge;
 pub mod uptime_monitor;
+pub mod whatsapp_bot;
 pub mod win_service;
 
 use crate::db::storage::Database;
@@ -240,9 +242,11 @@ pub fn run() {
                 media_player: Arc::new(Mutex::new(persisted_media_player)),
                 mcp_server: Arc::new(crate::mcp_server::McpServerManager::default()),
                 telegram_bot: Arc::new(crate::telegram_bot::TelegramBotManager::default()),
+                whatsapp_bot: Arc::new(crate::whatsapp_bot::WhatsAppBotManager::default()),
                 llm_bridge: Arc::new(crate::llm_bridge::LlmBridgeManager::default()),
                 ssh_manager: Arc::new(crate::ssh_manager::SshManager::default()),
                 db_manager: Arc::new(crate::db_manager::DbManagerState::default()),
+                devops_share: Arc::new(crate::devops_share::DevopsShareManager::default()),
             });
 
             let state_for_setup = app_state.clone();
@@ -623,7 +627,8 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
                     db_manager::start_db_backup_scheduler(handle_bg.clone(), state_bg.clone());
-                    uptime_monitor::start_uptime_monitor_loop(handle_bg, state_bg);
+                    uptime_monitor::start_uptime_monitor_loop(handle_bg.clone(), state_bg.clone());
+                    whatsapp_bot::auto_start_whatsapp_bot_if_enabled(handle_bg, state_bg);
                 });
             }
 
@@ -918,7 +923,24 @@ pub fn run() {
             uptime_monitor::uptime_export_status_html,
             uptime_monitor::uptime_publish_status_page,
             uptime_monitor::uptime_unpublish_status_page,
+            devops_share::devops_share_config,
+            devops_share::devops_respond_share,
             llm_bridge::install_llm_bridge_cli,
+            whatsapp_bot::wa_get_status,
+            whatsapp_bot::wa_get_config,
+            whatsapp_bot::wa_save_config,
+            whatsapp_bot::wa_connect,
+            whatsapp_bot::wa_disconnect,
+            whatsapp_bot::wa_logout,
+            whatsapp_bot::wa_list_groups,
+            whatsapp_bot::wa_list_knowledge,
+            whatsapp_bot::wa_add_knowledge,
+            whatsapp_bot::wa_add_knowledge_file,
+            whatsapp_bot::wa_delete_knowledge,
+            whatsapp_bot::wa_list_commands,
+            whatsapp_bot::wa_save_command,
+            whatsapp_bot::wa_delete_command,
+            whatsapp_bot::wa_get_logs,
             remote_input::check_vigem_installed,
             remote_input::install_vigem_driver,
         ])
@@ -931,6 +953,7 @@ pub fn run() {
                 crate::remote_audio::stop_host_audio_loopback();
                 crate::remote_capture::stop_native_screen_capture();
                 if let Some(state_ref) = app_handle.try_state::<Arc<AppState>>() {
+                    state_ref.whatsapp_bot.shutdown();
                     *state_ref.signaling_tx.lock().unwrap() = None;
                     state_ref.db.checkpoint_wal();
                 }

@@ -218,23 +218,19 @@ async function tryInterceptDownload(downloadItem, suggestedFilename = "") {
     handledDownloadIds.delete(downloadItem.id);
   }, 5000);
 
+  // Forward to Raydrop Multi-Segment Accelerator FIRST; only cancel browser download if Raydrop accepted it
+  const success = await sendToRaydrop(url, filename, downloadItem.referrer || "");
+  if (!success) {
+    // Raydrop is closed/offline — silently fall back to normal browser download
+    return false;
+  }
+
   try {
-    // Cancel Chrome's native single-threaded download
+    // Cancel Chrome's native single-threaded download now that Raydrop is handling it
     await chrome.downloads.cancel(downloadItem.id);
     chrome.downloads.erase({ id: downloadItem.id });
   } catch (e) {
     console.warn("Could not cancel native download:", e);
-  }
-
-  // Forward to Raydrop Multi-Segment Accelerator
-  const success = await sendToRaydrop(url, filename, downloadItem.referrer || "");
-  if (!success) {
-    chrome.notifications.create({
-      type: "basic",
-      iconUrl: "icons/icon128.png",
-      title: "Raydrop Downloader",
-      message: "Raydrop desktop app is not running. Please open Raydrop to start accelerated download."
-    });
   }
   return true;
 }

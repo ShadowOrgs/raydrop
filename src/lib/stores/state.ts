@@ -65,6 +65,7 @@ export type MainTab =
   | 'mcplibrary'
   | 'raybot'
   | 'llmbridge'
+  | 'whatsappbot'
   | 'devops';
 
 export const activeMainTab = writable<MainTab>('transfers');

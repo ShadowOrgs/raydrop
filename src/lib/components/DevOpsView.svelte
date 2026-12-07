@@ -8,7 +8,8 @@
   import { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
   import { notifyToast } from "../stores/presence";
-  import { appSettings } from "../stores/state";
+  import { contacts } from "../stores/contacts";
+  import { appSettings, cloudMyDevices, cloudContacts } from "../stores/state";
   import {
     Terminal,
     Database,
@@ -253,12 +254,52 @@
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
+      term.registerLinkProvider({
+        provideLinks(bufferLineNumber, callback) {
+          const line = term.buffer.active.getLine(bufferLineNumber - 1);
+          if (!line) {
+            callback(undefined);
+            return;
+          }
+          const lineText = line.translateToString(true);
+          const urlRegex = /https?:\/\/[^\s"'<>()\[\]{}]+/g;
+          const links: Array<{
+            range: { start: { x: number; y: number }; end: { x: number; y: number } };
+            text: string;
+            activate: (ev: MouseEvent, text: string) => void;
+          }> = [];
+          let m: RegExpExecArray | null;
+          while ((m = urlRegex.exec(lineText)) !== null) {
+            let url = m[0].replace(/[.,;:!?]+$/, "");
+            if (!url) continue;
+            const startX = m.index + 1;
+            const endX = startX + url.length - 1;
+            links.push({
+              range: {
+                start: { x: startX, y: bufferLineNumber },
+                end: { x: endX, y: bufferLineNumber },
+              },
+              text: url,
+              activate(ev, text) {
+                if (ev.ctrlKey || ev.metaKey) {
+                  invoke("open_external_url", { url: text }).catch(() => openExternal(text).catch(() => {}));
+                }
+              },
+            });
+          }
+          callback(links.length > 0 ? links : undefined);
+        },
+      });
       term.attachCustomKeyEventHandler((ev) => {
         if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && ev.code === "KeyC") {
+          ev.preventDefault();
+          ev.stopPropagation();
           copyTerminalSelection();
           return false;
         }
         if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && ev.code === "KeyV") {
+          ev.preventDefault();
+          ev.stopPropagation();
           pasteToTerminal();
           return false;
         }
@@ -334,14 +375,28 @@
     notifyToast("Copied", "Teks terminal disalin ke clipboard", "cyan");
   }
 
+  let isPastingTerminal = false;
   async function pasteToTerminal() {
-    if (!activeTermId) return;
-    const text = await navigator.clipboard.readText();
-    if (!text) return;
-    const bytes = new TextEncoder().encode(text);
-    let bin = "";
-    for (const b of bytes) bin += String.fromCharCode(b);
-    await invoke("ssh_send_input", { sessionId: activeTermId, dataB64: btoa(bin) });
+    if (!activeTermId || isPastingTerminal) return;
+    isPastingTerminal = true;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) return;
+      const inst = termInstances.get(activeTermId);
+      if (inst) {
+        inst.term.paste(text);
+        inst.term.focus();
+      } else {
+        const bytes = new TextEncoder().encode(text);
+        let bin = "";
+        for (const b of bytes) bin += String.fromCharCode(b);
+        await invoke("ssh_send_input", { sessionId: activeTermId, dataB64: btoa(bin) });
+      }
+    } finally {
+      setTimeout(() => {
+        isPastingTerminal = false;
+      }, 150);
+    }
   }
 
   async function checkSshHealth(srv: SshServer) {
@@ -917,8 +972,166 @@
     }
   }
 
+  // ===================== DEVOPS CONFIG SHARING =====================
+  interface ShareConfigTarget {
+    itemType: "ssh" | "db" | "uptime";
+    itemId: string;
+    itemName: string;
+    summary: string;
+  }
+
+  let shareModalTarget: ShareConfigTarget | null = null;
+  let shareSearchQuery = "";
+  let sendingDevopsShareId: string | null = null;
+  let unlistenDevopsReceived: UnlistenFn | null = null;
+  let unlistenDevopsAck: UnlistenFn | null = null;
+
+  $: shareDeviceCandidates = (() => {
+    const myId = $appSettings.device_id;
+    const map = new Map<
+      string,
+      {
+        device_id: string;
+        name: string;
+        subtitle: string;
+        is_online: boolean;
+        is_own: boolean;
+        auto_accept: boolean;
+      }
+    >();
+
+    for (const c of $contacts) {
+      if (!c.device_id || c.device_id === myId || c.trust_level === "blocked") continue;
+      map.set(c.device_id, {
+        device_id: c.device_id,
+        name: c.custom_name || c.alias_name || c.device_id,
+        subtitle: c.is_own_device
+          ? "Device Saya"
+          : c.user_email || (c.network_type === "lan" ? "LAN Device" : "WAN Contact"),
+        is_online: c.is_online,
+        is_own: c.is_own_device,
+        auto_accept: c.is_own_device || c.trust_level === "trusted_auto_accept",
+      });
+    }
+
+    for (const d of $cloudMyDevices) {
+      if (!d.device_id || d.device_id === myId) continue;
+      if (!map.has(d.device_id)) {
+        map.set(d.device_id, {
+          device_id: d.device_id,
+          name: d.device_name || d.device_id,
+          subtitle: "Device Saya (Cloud)",
+          is_online: d.is_online,
+          is_own: true,
+          auto_accept: true,
+        });
+      }
+    }
+
+    for (const g of $cloudContacts) {
+      for (const d of g.devices || []) {
+        if (!d.device_id || d.device_id === myId) continue;
+        if (!map.has(d.device_id)) {
+          map.set(d.device_id, {
+            device_id: d.device_id,
+            name: d.device_name || g.user_name || d.device_id,
+            subtitle: g.user_email || "Cloud Contact",
+            is_online: d.is_online,
+            is_own: false,
+            auto_accept: false,
+          });
+        }
+      }
+    }
+
+    const q = shareSearchQuery.trim().toLowerCase();
+    return Array.from(map.values())
+      .filter((item) => {
+        if (!q) return true;
+        return (
+          item.name.toLowerCase().includes(q) ||
+          item.device_id.toLowerCase().includes(q) ||
+          item.subtitle.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
+        if (a.is_own !== b.is_own) return a.is_own ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+  })();
+
+  function openShareConfigModal(
+    itemType: "ssh" | "db" | "uptime",
+    itemId: string,
+    itemName: string,
+    summary: string
+  ) {
+    shareModalTarget = { itemType, itemId, itemName, summary };
+    shareSearchQuery = "";
+    sendingDevopsShareId = null;
+  }
+
+  async function sendDevopsShare(targetDeviceId: string, targetName: string) {
+    if (!shareModalTarget || sendingDevopsShareId) return;
+    sendingDevopsShareId = targetDeviceId;
+    try {
+      await invoke("devops_share_config", {
+        targetDeviceId,
+        itemType: shareModalTarget.itemType,
+        itemId: shareModalTarget.itemId,
+      });
+      notifyToast(
+        "Config Dikirim",
+        `'${shareModalTarget.itemName}' dikirim ke ${targetName}.`,
+        "cyan",
+        4000
+      );
+      shareModalTarget = null;
+    } catch (e) {
+      notifyToast("Gagal Share Config", String(e), "rose", 5000);
+    } finally {
+      sendingDevopsShareId = null;
+    }
+  }
+
   onMount(async () => {
     await Promise.all([loadSshWorkspace(), loadDbOverview(), loadUptimeOverview()]);
+    unlistenDevopsReceived = await listen<{
+      item_type: string;
+      item_name: string;
+      from_alias: string;
+      auto_accepted: boolean;
+    }>("devops_config_received", async (ev) => {
+      const p = ev.payload;
+      if (p.item_type === "ssh") await loadSshWorkspace();
+      else if (p.item_type === "db") await loadDbOverview();
+      else if (p.item_type === "uptime") await loadUptimeOverview();
+      else await Promise.all([loadSshWorkspace(), loadDbOverview(), loadUptimeOverview()]);
+    });
+    unlistenDevopsAck = await listen<{
+      share_id: string;
+      accepted: boolean;
+      item_name: string;
+      peer_alias: string;
+    }>("devops_share_ack", (ev) => {
+      const p = ev.payload;
+      if (p.accepted) {
+        notifyToast(
+          "Config Diterima",
+          `${p.peer_alias} menerima config '${p.item_name}'.`,
+          "emerald",
+          4500
+        );
+      } else {
+        notifyToast(
+          "Config Ditolak",
+          `${p.peer_alias} menolak config '${p.item_name}'.`,
+          "amber",
+          4500
+        );
+      }
+    });
     unlistenSshOut = await listen<{ session_id: string; data_b64: string }>("ssh_output", (ev) => {
       const inst = termInstances.get(ev.payload.session_id);
       if (!inst) return;
@@ -939,6 +1152,8 @@
   onDestroy(() => {
     if (unlistenSshOut) unlistenSshOut();
     if (unlistenSshStatus) unlistenSshStatus();
+    if (unlistenDevopsReceived) unlistenDevopsReceived();
+    if (unlistenDevopsAck) unlistenDevopsAck();
     for (const [, inst] of termInstances) {
       inst.term.dispose();
     }
@@ -1122,6 +1337,20 @@
                     {:else}
                       <HeartPulse class="w-3.5 h-3.5" />
                     {/if}
+                  </button>
+                  <button
+                    type="button"
+                    title="Share config ke user/device lain"
+                    on:click={() =>
+                      openShareConfigModal(
+                        "ssh",
+                        srv.id,
+                        srv.name,
+                        `${srv.username}@${srv.host}:${srv.port}`
+                      )}
+                    class="p-1 rounded-lg bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 cursor-pointer transition active:scale-95"
+                  >
+                    <Share2 class="w-3 h-3" />
                   </button>
                   <button
                     type="button"
@@ -1429,6 +1658,20 @@
               <div class="flex items-center gap-1">
                 <button
                   type="button"
+                  title="Share config ke user/device lain"
+                  on:click={() =>
+                    openShareConfigModal(
+                      "db",
+                      conn.id,
+                      conn.name,
+                      `${conn.db_type} • ${conn.host}:${conn.port}/${conn.database_name}`
+                    )}
+                  class="p-1.5 rounded-lg bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 cursor-pointer"
+                >
+                  <Share2 class="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
                   on:click={() => {
                     dbForm = { ...conn };
                     showDbModal = true;
@@ -1727,6 +1970,20 @@
                   class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[11px] font-semibold cursor-pointer"
                 >
                   {checkingMonitorId === mon.id ? "..." : "Check"}
+                </button>
+                <button
+                  type="button"
+                  title="Share config ke user/device lain"
+                  on:click={() =>
+                    openShareConfigModal(
+                      "uptime",
+                      mon.id,
+                      mon.name,
+                      `${mon.monitor_type.toUpperCase()} • ${mon.target}`
+                    )}
+                  class="p-1 rounded-lg bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 cursor-pointer"
+                >
+                  <Share2 class="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
@@ -2319,6 +2576,95 @@
           <span>Backup Sekarang</span>
         </button>
         <button type="button" on:click={() => (activeBackupDb = null)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer">
+          Tutup
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if shareModalTarget}
+  <div class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-md rounded-2xl bg-slate-900 border border-cyan-500/30 p-5 space-y-3 text-xs shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+            <Share2 class="w-4 h-4" />
+          </div>
+          <div class="min-w-0">
+            <h3 class="text-sm font-bold text-white truncate">
+              Share {shareModalTarget.itemType === "ssh" ? "SSH Server" : shareModalTarget.itemType === "db" ? "Database Config" : "Uptime Monitor"}
+            </h3>
+            <p class="text-[11px] text-cyan-300 truncate">{shareModalTarget.itemName}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          on:click={() => (shareModalTarget = null)}
+          class="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+        >
+          <X class="w-4 h-4" />
+        </button>
+      </div>
+
+      <div class="px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] font-mono text-slate-300 truncate">
+        {shareModalTarget.summary}
+      </div>
+
+      <input
+        type="text"
+        bind:value={shareSearchQuery}
+        placeholder="Cari nama device, email, atau device ID..."
+        class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500/50"
+      />
+
+      <div class="max-h-64 overflow-y-auto space-y-1.5 pr-1">
+        {#if shareDeviceCandidates.length === 0}
+          <div class="text-slate-500 py-8 text-center">
+            Tidak ada device atau kontak yang ditemukan.
+          </div>
+        {:else}
+          {#each shareDeviceCandidates as dev}
+            <div class="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 hover:border-slate-700 transition">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full shrink-0 {dev.is_online ? 'bg-emerald-400' : 'bg-slate-600'}"></span>
+                  <span class="font-semibold text-white truncate">{dev.name}</span>
+                  {#if dev.auto_accept}
+                    <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px] font-semibold shrink-0">
+                      Auto-Accept
+                    </span>
+                  {/if}
+                </div>
+                <div class="text-[10px] text-slate-400 truncate mt-0.5">
+                  {dev.subtitle} • <span class="font-mono">{dev.device_id}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={!dev.is_online || sendingDevopsShareId !== null}
+                on:click={() => sendDevopsShare(dev.device_id, dev.name)}
+                class="px-3 py-1.5 rounded-xl font-bold shrink-0 cursor-pointer transition active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed {dev.is_online ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950' : 'bg-slate-800 text-slate-400'}"
+              >
+                {#if sendingDevopsShareId === dev.device_id}
+                  Mengirim...
+                {:else if !dev.is_online}
+                  Offline
+                {:else}
+                  Kirim
+                {/if}
+              </button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+
+      <div class="flex justify-end pt-2 border-t border-slate-800">
+        <button
+          type="button"
+          on:click={() => (shareModalTarget = null)}
+          class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+        >
           Tutup
         </button>
       </div>

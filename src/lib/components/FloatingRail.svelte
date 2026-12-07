@@ -54,6 +54,7 @@
     { id: "skills", label: "AI Skills Library", icon: Sparkles },
     { id: "mcplibrary", label: "MCP Library", icon: Plug },
     { id: "llmbridge", label: "LLM Bridge", icon: Bot },
+    { id: "whatsappbot", label: "WhatsApp Bot", icon: MessageCircle },
     { id: "devops", label: "DevOps (SSH • DB • Uptime)", icon: Terminal },
   ];
 

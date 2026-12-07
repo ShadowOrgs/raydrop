@@ -589,7 +589,7 @@
         </div>
       </div>
 
-      <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.1] border border-white/15 -mt-2">
+      <div class="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-white/[0.1] border border-white/15 mt-3">
         <button
           type="button"
           on:click={() => cycleDial(-1)}

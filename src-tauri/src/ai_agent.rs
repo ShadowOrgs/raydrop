@@ -200,6 +200,159 @@ pub async fn test_llm_connection(cfg: &AiMcpConfig) -> Result<String, String> {
 }
 
 /// Run an AI conversation turn with full RayDrop MCP tool-calling support.
+pub async fn chat_plain_llm(
+    cfg: &AiMcpConfig,
+    system_prompt: &str,
+    history: &[Value],
+    user_message: &str,
+    image_data_url: Option<&str>,
+) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    if cfg.llm_provider == "anthropic" {
+        let base = cfg.llm_base_url.trim_end_matches('/');
+        let url = if base.ends_with("/v1") {
+            format!("{}/messages", base)
+        } else {
+            format!("{}/v1/messages", base)
+        };
+        let mut msgs: Vec<Value> = history.to_vec();
+        let user_content = if let Some(data_url) = image_data_url {
+            if let Some((meta, b64)) = data_url.split_once(',') {
+                let mime = meta
+                    .strip_prefix("data:")
+                    .and_then(|s| s.split(';').next())
+                    .unwrap_or("image/jpeg");
+                json!([
+                    { "type": "image", "source": { "type": "base64", "media_type": mime, "data": b64 } },
+                    { "type": "text", "text": user_message }
+                ])
+            } else {
+                json!(user_message)
+            }
+        } else {
+            json!(user_message)
+        };
+        msgs.push(json!({ "role": "user", "content": user_content }));
+        let body = json!({
+            "model": cfg.llm_model,
+            "max_tokens": cfg.llm_max_tokens,
+            "system": system_prompt,
+            "messages": msgs,
+        });
+        let resp = client
+            .post(&url)
+            .header("x-api-key", cfg.llm_api_key.trim())
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("LLM request failed: {e}"))?;
+        let status = resp.status();
+        let val: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("HTTP {}: {}", status, val));
+        }
+        let text = val["content"]
+            .as_array()
+            .and_then(|arr| arr.iter().find_map(|b| b.get("text").and_then(|t| t.as_str())))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        return Ok(text);
+    }
+
+    let base = cfg.llm_base_url.trim_end_matches('/');
+    let url = format!("{}/chat/completions", base);
+    let mut msgs = vec![json!({ "role": "system", "content": system_prompt })];
+    msgs.extend(history.iter().cloned());
+    let user_content = if let Some(data_url) = image_data_url {
+        json!([
+            { "type": "text", "text": user_message },
+            { "type": "image_url", "image_url": { "url": data_url } }
+        ])
+    } else {
+        json!(user_message)
+    };
+    msgs.push(json!({ "role": "user", "content": user_content }));
+
+    let body = json!({
+        "model": cfg.llm_model,
+        "temperature": cfg.llm_temperature,
+        "max_tokens": cfg.llm_max_tokens,
+        "messages": msgs,
+    });
+    let mut req = client.post(&url).json(&body);
+    if !cfg.llm_api_key.trim().is_empty() {
+        req = req.bearer_auth(cfg.llm_api_key.trim());
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("LLM request failed: {e}"))?;
+    let status = resp.status();
+    let val: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("HTTP {}: {}", status, val));
+    }
+    let text = val["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok(text)
+}
+
+pub async fn transcribe_audio_file(cfg: &AiMcpConfig, file_path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(file_path).map_err(|e| format!("Failed to read audio: {e}"))?;
+    let base = cfg.llm_base_url.trim_end_matches('/');
+    if base.is_empty() || cfg.llm_api_key.trim().is_empty() {
+        return Err("No STT API key configured".to_string());
+    }
+    let url = format!("{}/audio/transcriptions", base);
+    let model = if cfg.llm_provider == "groq" {
+        "whisper-large-v3-turbo"
+    } else {
+        "whisper-1"
+    };
+    let fname = std::path::Path::new(file_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("voice.ogg");
+
+    let boundary = format!("----raydropWaAudio{}", uuid::Uuid::new_v4().simple());
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n").as_bytes(),
+    );
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\nContent-Type: audio/ogg\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(&bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(&url)
+        .bearer_auth(cfg.llm_api_key.trim())
+        .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("STT HTTP {}", resp.status()));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(val["text"].as_str().unwrap_or("").trim().to_string())
+}
+
 pub async fn chat_with_mcp_tools(
     app: &AppHandle,
     state: &Arc<AppState>,

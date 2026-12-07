@@ -370,6 +370,13 @@
   }
 
   let inputText = "";
+  let chatTextareaEl: HTMLTextAreaElement | null = null;
+  function autoResizeTextarea() {
+    if (!chatTextareaEl) return;
+    chatTextareaEl.style.height = "auto";
+    const maxH = 112;
+    chatTextareaEl.style.height = `${Math.min(chatTextareaEl.scrollHeight, maxH)}px`;
+  }
   let pendingAttachments: RaybotAttachment[] = [];
   let chatScrollEl: HTMLDivElement | null = null;
   let lightboxImage: string | null = null;
@@ -813,6 +820,9 @@
     const atts = [...pendingAttachments];
     if (!overrideText) {
       inputText = "";
+      if (chatTextareaEl) {
+        chatTextareaEl.style.height = "auto";
+      }
       pendingAttachments = [];
     }
 
@@ -1164,7 +1174,7 @@
                 : 'bg-slate-900/90 border border-slate-800 text-slate-100'}"
             >
               {#if msg.role === "assistant"}
-                <div class="text-[11px] font-bold text-cyan-300">{personaName}</div>
+                <div class="inline-flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide text-emerald-300">{personaName}</div>
               {/if}
               {#if msg.attachments && msg.attachments.length > 0}
                 <div class="space-y-2">
@@ -1194,11 +1204,11 @@
 
               {#if msg.content}
                 {#if msg.role === "assistant"}
-                  <div class="prose prose-invert prose-xs max-w-none leading-relaxed break-words">
+                  <div class="markdown-body max-w-none break-words">
                     {@html renderMarkdown(msg.content)}
                   </div>
                 {:else}
-                  <div class="whitespace-pre-wrap leading-relaxed break-words">{msg.content}</div>
+                  <div class="whitespace-pre-wrap text-[13px] leading-relaxed break-words">{msg.content}</div>
                 {/if}
               {/if}
               <div class="text-[10px] text-slate-400/80 text-right">{formatTime(msg.created_at)}</div>
@@ -1254,11 +1264,16 @@
           on:send={sendVoiceRecord}
         />
       {:else}
-        <div class="rounded-2xl bg-slate-950/90 border border-slate-700/80 focus-within:border-cyan-500/70 px-3 pt-2.5 pb-2 space-y-2 transition">
+        <div class="rounded-2xl bg-slate-950/90 border border-slate-700/80 focus-within:border-cyan-500/70 px-3 pt-2 pb-1.5 space-y-1.5 transition">
           <textarea
+            bind:this={chatTextareaEl}
             bind:value={inputText}
-            rows="2"
-            on:paste={handlePaste}
+            rows="1"
+            on:input={autoResizeTextarea}
+            on:paste={(e) => {
+              handlePaste(e);
+              setTimeout(autoResizeTextarea, 0);
+            }}
             on:keydown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -1266,7 +1281,7 @@
               }
             }}
             placeholder="Message RayBot... (Ctrl+V to paste image, Enter to send)"
-            class="w-full bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 resize-none max-h-32 focus:outline-none leading-relaxed"
+            class="w-full bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 resize-none min-h-[24px] max-h-[112px] overflow-y-auto focus:outline-none leading-snug"
           />
 
           <div class="flex items-center justify-between gap-1.5">

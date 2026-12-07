@@ -95,15 +95,15 @@ def update_release(tag="v1.2.15", title=None, body=None, wait_for_assets=False):
 if __name__ == "__main__":
     wait_flag = "--wait" in sys.argv
     clean_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    tag = clean_args[0] if clean_args else "v1.2.117"
+    tag = clean_args[0] if clean_args else "v1.2.118"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: Clean MSI Upgrade Fix, Mobile RayBot Composer & Bottom Model Picker, Remote Desktop Diagnostics"
+    title = f"Raydrop {tag}: WhatsApp Bot (Baileys + RAG Knowledge), Rich Chat Markdown, SSH Ctrl+Click URL & Extension Fallback Fix"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: Clean MSI Upgrade Fix, Mobile RayBot Composer & Bottom Model Picker, Remote Desktop Diagnostics</h2>
+<h2 align="center">Raydrop {tag}: WhatsApp Bot (Baileys + RAG Knowledge), Rich Chat Markdown, SSH Ctrl+Click URL & Extension Fallback Fix</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, BitTorrent Swarm Engine & High-Speed Multi-Threaded Download Accelerator.</strong><br/>
@@ -126,16 +126,14 @@ if __name__ == "__main__":
 
 ### 🚀 What's New & Highlights in {tag}
 
-#### 🖥️ Updater, Remote Desktop & Settings
-- **Clean MSI Auto-Update (No Double Instance):** Closing `signaling_tx` and terminating lingering `raydrop.exe` processes before launching `msiexec.exe` prevents duplicate instances from stealing Remote Desktop signaling.
-- **Remote Desktop PC-to-PC Stability & Diagnostics:** Fixed dual-path (WAN + LAN) out-of-order signaling race, added live signaling/auth status inside the PIN verification modal, offer-wait watchdog, ICE deduplication, and clean 1-line docked toolbar.
-- **Database Manager Cronjob (`0 0 * * *`) & Categorized Settings:** Fixed `cron_expr` migration, added 24h missed-run catch-up with `<download_dir>/db-backups/<db_name>/<YYYY-MM-DD>/` organization, and split Settings into 5 grouped tabs.
+#### 💬 WhatsApp Bot (Baileys + RayBot AI)
+- **QR Login & Persistent Session:** Built-in `wa-bridge` Baileys worker with persistent auth state, anti-desync `msgRetryCounterCache`, strict `status@broadcast`/`@newsletter` filtering, and bidirectional `@lid` ↔ `@s.whatsapp.net` resolution.
+- **DM & Group Rules + Custom Commands:** Choose All DMs, Selected Numbers, or Off; Exclude All Groups, Selected Groups Only (`Fetch Groups`), or All Groups (with optional `@mention` guard); create `/commands` (`Static Reply` or `AI Prompt`) with Owner vs safe CS sandbox tiers.
+- **Chunked Knowledge Base & Multimodal Media:** Upload `.pdf`, `.docx`, `.xlsx`, `.csv`, `.txt`, `.md`, or images (chunked at 1200 chars with 200 overlap for accurate retrieval); recognize incoming Images (Vision), Voice Notes (STT/Whisper), & Documents, and send generated RayBot images or Knowledge Base images back to WhatsApp.
 
-#### 🤖 RayBot Mobile/Desktop Composer & LLM Bridge
-- **Full-Width Mobile Composer & Bottom Model Picker Popup:** Redesigned RayBot's chat input into a spacious two-row card with a compact bottom pill popup (`Provider` + auto-fetched `Model` list) so mobile & desktop typing stays comfortable.
-- **One-Click CLI Installer & Live PATH Refresh:** Added **Install CLI** buttons (`agy`, `claude`, `codex`, `gemini`, `opencode`), live Registry/shell `PATH` refresh without restarting Raydrop, `gemini-4-hydrogen-medium` default for `agy`, and Remote PC project list/chat fixes.
-
-#### 💬 Offline Chat/Group File Auto-Accept & Queued Transfers
-- **Offline Queuing & Auto-Resume:** Fixed the `transfer_history` SQL query for queued transfers, added a 15s `HELLO_ACK` relay timeout, enabled auto-accept for 1-on-1 & group chat file/image attachments, and auto-resumed offline transfers once peers come online.
+#### ✨ Chat UI, SSH Terminal, UI Polish & Browser Extension
+- **Rich Chat Markdown & 1-Line Auto-Expand Composer:** Added `.markdown-body` formatting with distinct dark/light element colors, comfortable line spacing, distinct Persona name color, and a 1-line auto-expanding RayBot textarea.
+- **SSH Terminal Upgrades:** Fixed `Ctrl+Shift+V` double-paste and added `Ctrl+Click` to open URLs from SSH terminal in the default browser.
+- **UI & Stability Fixes:** Cleaned up Remote Desktop header & status strip, fixed Dashboard Metric pill spacing, improved LLM Bridge CLI installer (`Node.js` / `PowerShell` detection + native `claude` installer), and fixed Browser Extension (`v1.1.3`) to seamlessly fall back to normal browser downloads when Raydrop is closed.
 """
     update_release(tag=tag, title=title, body=body, wait_for_assets=wait_flag)

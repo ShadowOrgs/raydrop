@@ -1961,132 +1961,15 @@
       <div
         class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-800"
       >
-        <div class="flex items-center gap-3">
+        <div class="flex items-center gap-3 min-w-0">
           <div
-            class="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-indigo-600/30 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shadow-xl shadow-cyan-500/10"
+            class="w-11 h-11 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-indigo-600/30 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shadow-xl shadow-cyan-500/10 shrink-0"
           >
-            <Monitor class="w-6 h-6 stroke-[1.8]" />
+            <Monitor class="w-5 h-5 stroke-[1.8]" />
           </div>
-          <div>
-            <h2 class="text-lg font-bold text-white flex items-center gap-2 flex-wrap">
-              <span>Raydrop Remote Desktop</span>
-              <span
-                class="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-mono text-[10px] border border-cyan-500/30"
-              >
-                P2P Ultra-Low Latency
-              </span>
-              <!-- Host Ready / Disabled Badge -->
-              <button
-                type="button"
-                on:click={() => (isHostSettingsModalOpen = true)}
-                class="px-2 py-0.5 rounded-full text-[10px] font-semibold border transition cursor-pointer flex items-center gap-1 {hostEnabled
-                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
-                  : 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25'}"
-                title="Click to configure Host Remote Access & PIN"
-              >
-                <span class="w-1.5 h-1.5 rounded-full {hostEnabled ? 'bg-emerald-400' : 'bg-rose-400'}"></span>
-                <span>
-                  {hostEnabled
-                    ? $remoteHostSettings.pin
-                      ? 'Host Ready • PIN Set'
-                      : 'Host Ready • Approval'
-                    : 'Host Disabled'}
-                </span>
-              </button>
-              <!-- Pre-Login Service Active Badge -->
-              {#if windowsServiceStatus === "running"}
-                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold flex items-center gap-1">
-                  <Shield class="w-3 h-3 text-emerald-400" />
-                  <span>Pre-Login Active</span>
-                </span>
-              {/if}
-              <!-- Desktop vs Game Mode Selector -->
-              <div class="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-slate-900 border border-slate-700/80">
-                <button
-                  type="button"
-                  on:click={() => setRemoteSessionMode("desktop")}
-                  class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'desktop'
-                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                    : 'text-slate-400 hover:text-white border border-transparent'}"
-                  title="Desktop Mode: Sharp UI/text, Lock Screen & UAC support"
-                >
-                  <Monitor class="w-3 h-3" />
-                  <span>Desktop Mode</span>
-                </button>
-                <button
-                  type="button"
-                  on:click={() => setRemoteSessionMode("game")}
-                  class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'game'
-                    ? 'bg-purple-500/25 text-purple-300 border border-purple-500/40'
-                    : 'text-slate-400 hover:text-white border border-transparent'}"
-                  title="Game Mode: 60 FPS GPU capture, 35 Mbps & Virtual Xbox 360 Gamepad"
-                >
-                  <Gamepad2 class="w-3 h-3" />
-                  <span>Game Mode (60 FPS)</span>
-                </button>
-              </div>
-              {#if vigemInstalled}
-                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold flex items-center gap-1" title="ViGEmBus Virtual Xbox 360 Controller aktif di Host">
-                  <Gamepad2 class="w-3 h-3" />
-                  <span>Xbox Gamepad Ready</span>
-                </span>
-              {:else}
-                <button
-                  type="button"
-                  disabled={installingVigem}
-                  on:click={handleInstallVigemDriver}
-                  class="px-2.5 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition active:scale-95 disabled:opacity-60"
-                  title="Install ViGEmBus driver agar Gamepad/Joystick terdeteksi sebagai Xbox 360 Controller di game PC"
-                >
-                  <Gamepad2 class="w-3 h-3 {installingVigem ? 'animate-spin' : ''}" />
-                  <span>{installingVigem ? "Installing Driver..." : "Install Gamepad Driver"}</span>
-                </button>
-              {/if}
-              <!-- Admin / UIPI Elevated Control Badge -->
-              {#if windowsServiceStatus !== "unsupported"}
-                {#if isBootServiceInstalled}
-                  <span
-                    class="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[10px] font-semibold"
-                    title="Elevated UIPI task is installed: can control Admin apps & Task Manager"
-                  >
-                    Admin/UIPI Active
-                  </span>
-                {:else}
-                  <button
-                    type="button"
-                    disabled={isInstallingBootService}
-                    on:click={handleInstallBootService}
-                    class="px-2 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-[10px] font-semibold transition cursor-pointer disabled:opacity-60"
-                    title="Click to enable Admin/UIPI privileges so remote sessions can control Task Manager & elevated apps"
-                  >
-                    {isInstallingBootService ? "Enabling Admin..." : "+ Enable Admin Control"}
-                  </button>
-                {/if}
-              {/if}
-
-              <!-- Virtual Display Driver ON/OFF Toggle -->
-              {#if vddStatus?.supported}
-                <button
-                  type="button"
-                  disabled={isTogglingVdd}
-                  on:click={handleToggleVirtualDisplay}
-                  class="px-2 py-0.5 rounded-full text-[10px] font-semibold border transition cursor-pointer flex items-center gap-1 disabled:opacity-60 {vddStatus.enabled
-                    ? 'bg-emerald-500/15 hover:bg-rose-500/20 text-emerald-300 hover:text-rose-300 border-emerald-500/35 hover:border-rose-500/35'
-                    : 'bg-slate-800 hover:bg-cyan-500/20 text-slate-400 hover:text-cyan-300 border-slate-700 hover:border-cyan-500/40'}"
-                  title={vddStatus.enabled
-                    ? "Virtual Display Driver aktif (Klik untuk mematikan / OFF)"
-                    : "Virtual Display Driver mati (Klik untuk mengaktifkan / ON)"}
-                >
-                  <Tv class="w-3 h-3" />
-                  <span>
-                    {#if isTogglingVdd}
-                      Updating VDD...
-                    {:else}
-                      Virtual Display: {vddStatus.enabled ? "ON" : "OFF"}
-                    {/if}
-                  </span>
-                </button>
-              {/if}
+          <div class="min-w-0">
+            <h2 class="text-base sm:text-lg font-bold text-white truncate">
+              Raydrop Remote Desktop
             </h2>
             <p class="text-xs text-slate-400 mt-0.5">
               Click any device below to connect with PIN or request access.
@@ -2094,7 +1977,7 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-2.5 self-end sm:self-auto flex-wrap">
+        <div class="flex items-center gap-2 flex-wrap shrink-0">
           {#if isHostActive}
             <div
               class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold"
@@ -2118,7 +2001,7 @@
           <button
             type="button"
             on:click={openSecondScreenModal}
-            class="px-3 py-2 rounded-xl bg-gradient-to-r from-indigo-500/20 to-cyan-500/20 hover:from-indigo-500/30 hover:to-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-sm"
+            class="px-3 py-2 rounded-xl bg-gradient-to-r from-indigo-500/20 to-cyan-500/20 hover:from-indigo-500/30 hover:to-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-sm whitespace-nowrap"
             title="Use iPad, Tablet or Phone as Wireless Second Display via QR Code"
           >
             <QrCode class="w-3.5 h-3.5 text-cyan-400" />
@@ -2132,7 +2015,7 @@
           <button
             type="button"
             on:click={openManualConnectModal}
-            class="px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-sm"
+            class="px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-sm whitespace-nowrap"
           >
             <Plus class="w-3.5 h-3.5 text-cyan-400" />
             <span>Connect by ID</span>
@@ -2142,7 +2025,7 @@
           <button
             type="button"
             on:click={() => (isHostSettingsModalOpen = true)}
-            class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 text-xs font-semibold transition flex items-center gap-2 cursor-pointer shadow-sm active:scale-95"
+            class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 text-xs font-semibold transition flex items-center gap-2 cursor-pointer shadow-sm active:scale-95 whitespace-nowrap"
             title="Configure Host Remote Access, Device ID & PIN"
           >
             <Shield
@@ -2156,6 +2039,126 @@
             ></span>
           </button>
         </div>
+      </div>
+
+      <!-- Compact Mode & Host Status Strip -->
+      <div class="flex flex-wrap items-center gap-2 -mt-2 pb-1">
+        <!-- Desktop vs Game Mode Selector -->
+        <div class="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-slate-900 border border-slate-700/80">
+          <button
+            type="button"
+            on:click={() => setRemoteSessionMode("desktop")}
+            class="px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'desktop'
+              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+              : 'text-slate-400 hover:text-white border border-transparent'}"
+            title="Desktop Mode: Sharp UI/text, Lock Screen & UAC support"
+          >
+            <Monitor class="w-3 h-3" />
+            <span>Desktop Mode</span>
+          </button>
+          <button
+            type="button"
+            on:click={() => setRemoteSessionMode("game")}
+            class="px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'game'
+              ? 'bg-purple-500/25 text-purple-300 border border-purple-500/40'
+              : 'text-slate-400 hover:text-white border border-transparent'}"
+            title="Game Mode: 60 FPS GPU capture, 35 Mbps & Virtual Xbox 360 Gamepad"
+          >
+            <Gamepad2 class="w-3 h-3" />
+            <span>Game Mode (60 FPS)</span>
+          </button>
+        </div>
+
+        <!-- Host Ready / Disabled Badge -->
+        <button
+          type="button"
+          on:click={() => (isHostSettingsModalOpen = true)}
+          class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition cursor-pointer flex items-center gap-1.5 {hostEnabled
+            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+            : 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25'}"
+          title="Click to configure Host Remote Access & PIN"
+        >
+          <span class="w-1.5 h-1.5 rounded-full {hostEnabled ? 'bg-emerald-400' : 'bg-rose-400'}"></span>
+          <span>
+            {hostEnabled
+              ? $remoteHostSettings.pin
+                ? 'Host Ready • PIN Set'
+                : 'Host Ready • Approval'
+              : 'Host Disabled'}
+          </span>
+        </button>
+
+        <!-- Pre-Login Service Active Badge -->
+        {#if windowsServiceStatus === "running"}
+          <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold flex items-center gap-1">
+            <Shield class="w-3 h-3 text-emerald-400" />
+            <span>Pre-Login Active</span>
+          </span>
+        {/if}
+
+        {#if vigemInstalled}
+          <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold flex items-center gap-1" title="ViGEmBus Virtual Xbox 360 Controller aktif di Host">
+            <Gamepad2 class="w-3 h-3" />
+            <span>Xbox Gamepad Ready</span>
+          </span>
+        {:else}
+          <button
+            type="button"
+            disabled={installingVigem}
+            on:click={handleInstallVigemDriver}
+            class="px-2.5 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition active:scale-95 disabled:opacity-60"
+            title="Install ViGEmBus driver agar Gamepad/Joystick terdeteksi sebagai Xbox 360 Controller di game PC"
+          >
+            <Gamepad2 class="w-3 h-3 {installingVigem ? 'animate-spin' : ''}" />
+            <span>{installingVigem ? "Installing Driver..." : "Install Gamepad Driver"}</span>
+          </button>
+        {/if}
+
+        <!-- Admin / UIPI Elevated Control Badge -->
+        {#if windowsServiceStatus !== "unsupported"}
+          {#if isBootServiceInstalled}
+            <span
+              class="px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold"
+              title="Elevated UIPI task is installed: can control Admin apps & Task Manager"
+            >
+              Admin/UIPI Active
+            </span>
+          {:else}
+            <button
+              type="button"
+              disabled={isInstallingBootService}
+              on:click={handleInstallBootService}
+              class="px-2.5 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-[11px] font-semibold transition cursor-pointer disabled:opacity-60"
+              title="Click to enable Admin/UIPI privileges so remote sessions can control Task Manager & elevated apps"
+            >
+              {isInstallingBootService ? "Enabling Admin..." : "+ Enable Admin Control"}
+            </button>
+          {/if}
+        {/if}
+
+        <!-- Virtual Display Driver ON/OFF Toggle -->
+        {#if vddStatus?.supported}
+          <button
+            type="button"
+            disabled={isTogglingVdd}
+            on:click={handleToggleVirtualDisplay}
+            class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition cursor-pointer flex items-center gap-1 disabled:opacity-60 {vddStatus.enabled
+              ? 'bg-emerald-500/15 hover:bg-rose-500/20 text-emerald-300 hover:text-rose-300 border-emerald-500/35 hover:border-rose-500/35'
+              : 'bg-slate-800 hover:bg-cyan-500/20 text-slate-400 hover:text-cyan-300 border-slate-700 hover:border-cyan-500/40'}"
+            title={vddStatus.enabled
+              ? "Virtual Display Driver aktif (Klik untuk mematikan / OFF)"
+              : "Virtual Display Driver mati (Klik untuk mengaktifkan / ON)"}
+          >
+            <Tv class="w-3 h-3" />
+            <span>
+              {#if isTogglingVdd}
+                Updating VDD...
+              {:else}
+                Virtual Display: {vddStatus.enabled ? "ON" : "OFF"}
+              {/if}
+            </span>
+          </button>
+        {/if}
       </div>
 
       <!-- Windows System Service Install Prompt Banner (shown when service is not running on Windows) -->

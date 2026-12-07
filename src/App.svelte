@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { get } from "svelte/store";
+  import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import Header from "./lib/components/Header.svelte";
@@ -27,6 +28,7 @@
   import McpLibraryView from "./lib/components/McpLibraryView.svelte";
   import RayBotChatView from "./lib/components/RayBotChatView.svelte";
   import LlmBridgeView from "./lib/components/LlmBridgeView.svelte";
+  import WhatsAppBotView from "./lib/components/WhatsAppBotView.svelte";
   import DevOpsView from "./lib/components/DevOpsView.svelte";
   import {
     initWebDebuggerListeners,
@@ -81,6 +83,8 @@
     Plug,
     Terminal,
     Globe,
+    Database,
+    Share2,
   } from "lucide-svelte";
   import {
     appSettings,
@@ -170,6 +174,7 @@
     { id: "skills", label: "AI Skills" },
     { id: "raybot", label: "RayBot Chat" },
     { id: "llmbridge", label: "LLM Bridge" },
+    { id: "whatsappbot", label: "WA Bot" },
     { id: "mcplibrary", label: "MCP Library" },
     { id: "webdebugger", label: "Web Debug" },
     { id: "devops", label: "DevOps" },
@@ -510,6 +515,49 @@
         },
       );
 
+      await raydropApi.listenEvent<IncomingDevopsShare>(
+        "incoming_devops_share",
+        async (evt) => {
+          if (!incomingDevopsShareQueue.some((x) => x.share_id === evt.share_id)) {
+            incomingDevopsShareQueue = [...incomingDevopsShareQueue, evt];
+          }
+          playAppSound("incoming");
+          try {
+            const win = getCurrentWindow();
+            await win.setAlwaysOnTop(true);
+            await win.show();
+            await win.unminimize();
+            await win.setFocus();
+            await win.requestUserAttention(UserAttentionType.Critical);
+            setTimeout(() => {
+              win.setAlwaysOnTop(false).catch(() => {});
+            }, 1800);
+          } catch (err) {
+            console.warn("Window auto-focus fallback error:", err);
+          }
+        },
+      );
+
+      await raydropApi.listenEvent<{
+        item_type: string;
+        item_name: string;
+        from_alias: string;
+        auto_accepted: boolean;
+      }>("devops_config_received", (evt) => {
+        const label =
+          evt.item_type === "ssh"
+            ? "SSH Server"
+            : evt.item_type === "db"
+              ? "Database Config"
+              : "Uptime Monitor";
+        notifyToast(
+          evt.auto_accepted ? `${label} Auto-Accepted` : `${label} Disimpan`,
+          `'${evt.item_name}' dari ${evt.from_alias} telah disimpan ke DevOps.`,
+          "emerald",
+          5000,
+        );
+      });
+
       await raydropApi.listenEvent<string[]>(
         "cli_send_files",
         async (paths) => {
@@ -843,6 +891,42 @@
       window.removeEventListener("drop", preventBrowserDragDefault);
     };
   });
+
+  interface IncomingDevopsShare {
+    share_id: string;
+    from_device_id: string;
+    from_alias: string;
+    item_type: "ssh" | "db" | "uptime" | string;
+    item_name: string;
+    summary: string;
+  }
+
+  let incomingDevopsShareQueue: IncomingDevopsShare[] = [];
+  let respondingDevopsShareId: string | null = null;
+
+  async function respondDevopsShare(shareId: string, accepted: boolean) {
+    if (respondingDevopsShareId) return;
+    respondingDevopsShareId = shareId;
+    try {
+      await invoke("devops_respond_share", { shareId, accepted });
+      incomingDevopsShareQueue = incomingDevopsShareQueue.filter(
+        (x) => x.share_id !== shareId,
+      );
+      if (!accepted) {
+        notifyToast("Share Ditolak", "Konfigurasi DevOps ditolak.", "amber", 3000);
+      }
+    } catch (e) {
+      const msg = String(e);
+      if (msg.includes("kadaluarsa") || msg.includes("tidak ditemukan")) {
+        incomingDevopsShareQueue = incomingDevopsShareQueue.filter(
+          (x) => x.share_id !== shareId,
+        );
+      }
+      notifyToast("Gagal Memproses Share", msg, "rose", 5000);
+    } finally {
+      respondingDevopsShareId = null;
+    }
+  }
 </script>
 
 <div
@@ -1199,6 +1283,25 @@
                 </div>
               </button>
 
+              <!-- WhatsApp Bot -->
+              <button
+                type="button"
+                on:click={() => activeMainTab.set("whatsappbot")}
+                class="relative p-3.5 rounded-2xl bg-gradient-to-br from-emerald-600/25 to-slate-900 border border-emerald-500/40 text-left flex flex-col justify-between min-h-[100px] shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                <div
+                  class="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300"
+                >
+                  <MessageSquare class="w-5 h-5" />
+                </div>
+                <div class="mt-2">
+                  <div class="text-xs font-bold text-white">WhatsApp Bot</div>
+                  <div class="text-[10px] text-emerald-200/75 truncate">
+                    Baileys QR &amp; AI CS
+                  </div>
+                </div>
+              </button>
+
               <!-- MCP Library -->
               <button
                 type="button"
@@ -1374,6 +1477,15 @@
               : 'hidden'}"
           >
             <LlmBridgeView />
+          </div>
+        {/if}
+        {#if visitedTabs.whatsappbot}
+          <div
+            class="h-full w-full {$activeMainTab === 'whatsappbot'
+              ? 'flex flex-col'
+              : 'hidden'}"
+          >
+            <WhatsAppBotView />
           </div>
         {/if}
         {#if visitedTabs.devops}
@@ -1730,6 +1842,80 @@
             class="flex-1 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-xs font-bold text-slate-950 transition cursor-pointer"
           >
             Approve Mesh
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if incomingDevopsShareQueue.length > 0}
+    {@const req = incomingDevopsShareQueue[0]}
+    <div
+      class="fixed inset-0 z-[92] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150"
+    >
+      <div
+        class="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-2xl bg-slate-900 border border-cyan-500/40 p-5 shadow-2xl space-y-4"
+      >
+        <div class="flex items-center gap-3 pb-3 border-b border-slate-800">
+          <div
+            class="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0"
+          >
+            {#if req.item_type === "ssh"}
+              <Terminal class="w-5 h-5" />
+            {:else if req.item_type === "db"}
+              <Database class="w-5 h-5" />
+            {:else if req.item_type === "uptime"}
+              <Activity class="w-5 h-5" />
+            {:else}
+              <Share2 class="w-5 h-5" />
+            {/if}
+          </div>
+          <div class="min-w-0">
+            <h3 class="text-sm font-bold text-white">
+              Incoming {req.item_type === "ssh"
+                ? "SSH Config"
+                : req.item_type === "db"
+                  ? "Database Config"
+                  : "Uptime Monitor"}
+            </h3>
+            <p class="text-xs text-cyan-300 font-semibold truncate">
+              Dari {req.from_alias}
+            </p>
+          </div>
+        </div>
+
+        <div class="space-y-1.5 rounded-xl bg-slate-950/80 border border-slate-800 p-3">
+          <div class="text-xs font-bold text-white truncate">{req.item_name}</div>
+          <div class="text-[11px] font-mono text-slate-400 break-all">{req.summary}</div>
+        </div>
+
+        <p class="text-xs text-slate-300 leading-relaxed">
+          Terima konfigurasi ini untuk menyimpannya langsung ke DevOps di device ini?
+          {#if incomingDevopsShareQueue.length > 1}
+            <span class="text-cyan-300 font-semibold">
+              (+{incomingDevopsShareQueue.length - 1} antrean lainnya)
+            </span>
+          {/if}
+        </p>
+
+        <div
+          class="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800"
+        >
+          <button
+            type="button"
+            disabled={respondingDevopsShareId === req.share_id}
+            on:click={() => respondDevopsShare(req.share_id, false)}
+            class="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 transition cursor-pointer disabled:opacity-50"
+          >
+            Tolak
+          </button>
+          <button
+            type="button"
+            disabled={respondingDevopsShareId === req.share_id}
+            on:click={() => respondDevopsShare(req.share_id, true)}
+            class="px-4 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs shadow-lg shadow-cyan-500/20 transition cursor-pointer active:scale-95 disabled:opacity-50"
+          >
+            {respondingDevopsShareId === req.share_id ? "Menyimpan..." : "Terima & Simpan"}
           </button>
         </div>
       </div>

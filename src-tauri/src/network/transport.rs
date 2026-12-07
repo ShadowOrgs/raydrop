@@ -906,6 +906,10 @@ where
             let _ = writer.write_all(b"OK").await;
             return Ok(());
         }
+        if crate::devops_share::handle_devops_share_signal(&app, &state, &from_dev_id, &session_id, &payload) {
+            let _ = writer.write_all(b"OK").await;
+            return Ok(());
+        }
         if crate::llm_bridge::handle_llm_bridge_relay_signal(&app, &state, &from_dev_id, &session_id, &payload) {
             let _ = writer.write_all(b"OK").await;
             return Ok(());
