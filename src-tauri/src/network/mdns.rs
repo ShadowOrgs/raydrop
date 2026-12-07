@@ -190,6 +190,7 @@ pub fn start_mdns_daemon(app: AppHandle, state: Arc<AppState>) {
                         crate::commands::request_peer_avatar_internal(&state, &contact.device_id);
                     }
                     let _ = app.emit("peer_discovered", &contact);
+                    crate::commands::flush_pending_for_peer(&app, &state, &contact.device_id);
                 }
             }
         }

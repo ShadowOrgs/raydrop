@@ -832,6 +832,8 @@ pub fn run() {
             ai_agent::raybot_get_messages,
             ai_agent::raybot_send_message,
             ai_agent::raybot_remote_send_message,
+            ai_agent::raybot_remote_get_projects_overview,
+            ai_agent::raybot_remote_select_project,
             ai_agent::broadcast_rayamp_activity,
             commands::test_llm_connection_cmd,
             commands::verify_telegram_token_cmd,
@@ -916,6 +918,7 @@ pub fn run() {
             uptime_monitor::uptime_export_status_html,
             uptime_monitor::uptime_publish_status_page,
             uptime_monitor::uptime_unpublish_status_page,
+            llm_bridge::install_llm_bridge_cli,
             remote_input::check_vigem_installed,
             remote_input::install_vigem_driver,
         ])

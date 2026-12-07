@@ -888,6 +888,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                                 let payload_hex = hex::encode(resp_payload.to_string().as_bytes());
                                 let relay_msg = serde_json::json!({
                                     "type": "RELAY_CONTROL",
+                                    "from_device_id": state_clone.identity.device_id,
                                     "target_device_id": from_id,
                                     "session_id": format!("raybot:{}", req_id),
                                     "payload_json": payload_hex,
@@ -898,6 +899,58 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                                     }
                                 }
                             });
+                        } else if (kind == "RAYBOT_REMOTE_PROJECTS_REQ"
+                            || kind == "RAYBOT_REMOTE_SELECT_PROJECT_REQ")
+                            && !req_id.is_empty()
+                        {
+                            let from_id = from_device_id.clone();
+                            let res = if kind == "RAYBOT_REMOTE_SELECT_PROJECT_REQ" {
+                                let name = rb_val
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                crate::project_workspace::select_active_project(&state.db, &name)
+                                    .and_then(|_| {
+                                        crate::project_workspace::get_projects_overview(&state.db)
+                                    })
+                            } else {
+                                crate::project_workspace::get_projects_overview(&state.db)
+                            };
+                            let resp_payload = match res {
+                                Ok(overview) => serde_json::json!({
+                                    "kind": "RAYBOT_REMOTE_PROJECTS_RES",
+                                    "req_id": req_id,
+                                    "overview": overview,
+                                }),
+                                Err(err) => serde_json::json!({
+                                    "kind": "RAYBOT_REMOTE_PROJECTS_RES",
+                                    "req_id": req_id,
+                                    "error": err,
+                                }),
+                            };
+                            let payload_hex = hex::encode(resp_payload.to_string().as_bytes());
+                            let relay_msg = serde_json::json!({
+                                "type": "RELAY_CONTROL",
+                                "from_device_id": state.identity.device_id,
+                                "target_device_id": from_id,
+                                "session_id": format!("raybot:{}", req_id),
+                                "payload_json": payload_hex,
+                            });
+                            if let Ok(guard) = state.signaling_tx.lock() {
+                                if let Some(tx) = guard.as_ref() {
+                                    let _ = tx.send(relay_msg.to_string());
+                                }
+                            }
+                        } else if kind == "RAYBOT_REMOTE_PROJECTS_RES" && !req_id.is_empty() {
+                            if let Some(tx) = state
+                                .pending_fs_requests
+                                .lock()
+                                .ok()
+                                .and_then(|mut m| m.remove(&req_id))
+                            {
+                                let _ = tx.send(rb_val);
+                            }
                         } else if kind == "RAYBOT_REMOTE_RES" && !req_id.is_empty() {
                             let sender_opt = state
                                 .pending_raybot_remote

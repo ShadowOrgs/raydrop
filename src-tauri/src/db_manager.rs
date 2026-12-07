@@ -1639,26 +1639,43 @@ pub async fn check_connection_health_internal(
     }
 }
 
-fn cron_field_matches(field: &str, value: i64) -> bool {
+fn cron_field_matches(field: &str, value: i64, is_dow: bool) -> bool {
+    let val = if is_dow && value == 7 { 0 } else { value };
     for part in field.split(',') {
         let p = part.trim();
         if p == "*" {
             return true;
         }
-        if let Some(step_str) = p.strip_prefix("*/") {
-            if let Ok(step) = step_str.parse::<i64>() {
-                if step > 0 && value % step == 0 {
-                    return true;
+        if let Some((range_part, step_str)) = p.split_once('/') {
+            if let Ok(step) = step_str.trim().parse::<i64>() {
+                if step <= 0 {
+                    continue;
+                }
+                if range_part.trim() == "*" {
+                    if val % step == 0 {
+                        return true;
+                    }
+                } else if let Some((a_str, b_str)) = range_part.split_once('-') {
+                    if let (Ok(a), Ok(b)) = (a_str.trim().parse::<i64>(), b_str.trim().parse::<i64>()) {
+                        if val >= a && val <= b && (val - a) % step == 0 {
+                            return true;
+                        }
+                    }
                 }
             }
         } else if let Some((a_str, b_str)) = p.split_once('-') {
-            if let (Ok(a), Ok(b)) = (a_str.trim().parse::<i64>(), b_str.trim().parse::<i64>()) {
-                if value >= a && value <= b {
+            if let (Ok(mut a), Ok(mut b)) = (a_str.trim().parse::<i64>(), b_str.trim().parse::<i64>()) {
+                if is_dow && a == 7 { a = 0; }
+                if is_dow && b == 7 { b = 0; }
+                if val >= a && val <= b {
                     return true;
                 }
             }
-        } else if let Ok(exact) = p.parse::<i64>() {
-            if value == exact {
+        } else if let Ok(mut exact) = p.parse::<i64>() {
+            if is_dow && exact == 7 {
+                exact = 0;
+            }
+            if val == exact {
                 return true;
             }
         }
@@ -1666,69 +1683,126 @@ fn cron_field_matches(field: &str, value: i64) -> bool {
     false
 }
 
-fn cron_matches_local_now(db: &Database, expr: &str) -> bool {
-    let parts: Vec<&str> = expr.split_whitespace().collect();
-    if parts.len() != 5 {
-        return false;
-    }
+/// Howard Hinnant's civil_from_days: converts days since 1970-01-01 to (year, month 1..12, day 1..31).
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m, d)
+}
+
+fn local_utc_offset_secs(db: &Database) -> i64 {
     let Ok(conn) = db.conn.lock() else {
-        return false;
+        return 0;
     };
-    let res: Result<(i64, i64, i64, i64, i64), _> = conn.query_row(
-        "SELECT CAST(strftime('%M','now','localtime') AS INTEGER),
-                CAST(strftime('%H','now','localtime') AS INTEGER),
-                CAST(strftime('%d','now','localtime') AS INTEGER),
-                CAST(strftime('%m','now','localtime') AS INTEGER),
-                CAST(strftime('%w','now','localtime') AS INTEGER)",
+    conn.query_row(
+        "SELECT CAST(strftime('%s','now','localtime') AS INTEGER) - CAST(strftime('%s','now') AS INTEGER)",
         [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-    );
-    let Ok((min, hour, dom, month, dow)) = res else {
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+}
+
+fn cron_matches_local_ts(utc_ts: i64, local_offset_secs: i64, expr: &str) -> bool {
+    let parts: Vec<&str> = expr.split_whitespace().collect();
+    // Support both standard 5-field (min hour dom mon dow) and 6-field (sec min hour dom mon dow)
+    let fields = if parts.len() == 5 {
+        &parts[0..5]
+    } else if parts.len() == 6 {
+        &parts[1..6]
+    } else {
         return false;
     };
-    cron_field_matches(parts[0], min)
-        && cron_field_matches(parts[1], hour)
-        && cron_field_matches(parts[2], dom)
-        && cron_field_matches(parts[3], month)
-        && cron_field_matches(parts[4], dow)
+    let local_ts = utc_ts + local_offset_secs;
+    let sec_of_day = local_ts.rem_euclid(86400);
+    let hour = (sec_of_day / 3600) % 24;
+    let min = (sec_of_day % 3600) / 60;
+    let days = local_ts.div_euclid(86400);
+    let dow = (days + 4).rem_euclid(7); // 1970-01-01 was Thursday (4)
+    let (_year, month, dom) = civil_from_days(days);
+
+    cron_field_matches(fields[0], min, false)
+        && cron_field_matches(fields[1], hour, false)
+        && cron_field_matches(fields[2], dom, false)
+        && cron_field_matches(fields[3], month, false)
+        && cron_field_matches(fields[4], dow, true)
+}
+
+fn latest_cron_occurrence(now_utc: i64, local_offset_secs: i64, expr: &str) -> Option<i64> {
+    let now_min_start = now_utc - now_utc.rem_euclid(60);
+    // Scan back up to 24 hours (1440 minutes) to catch skipped ticks or sleep/wake
+    for mins_ago in 0..1440 {
+        let cand = now_min_start - mins_ago * 60;
+        if cron_matches_local_ts(cand, local_offset_secs, expr) {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 pub fn start_db_backup_scheduler(app: AppHandle, state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(20));
         loop {
             interval.tick().await;
             let schedules = list_schedules(&state.db).unwrap_or_default();
             let now = now_unix_secs() as i64;
+            let offset_secs = local_utc_offset_secs(&state.db);
             for sched in schedules {
                 if !sched.enabled {
                     continue;
                 }
                 let due = if !sched.cron_expr.trim().is_empty() {
-                    now - sched.last_run_at >= 55 && cron_matches_local_now(&state.db, &sched.cron_expr)
+                    if let Some(latest_occ) = latest_cron_occurrence(now, offset_secs, &sched.cron_expr) {
+                        latest_occ > sched.last_run_at
+                            && (now - latest_occ <= 180 || sched.last_run_at > 0)
+                    } else {
+                        false
+                    }
                 } else {
                     now - sched.last_run_at >= sched.interval_minutes * 60
                 };
                 if !due {
                     continue;
                 }
-                let tools = detect_tools_status(&state.db_manager);
-                let res = run_backup_for_connection(&state.db, &tools, &sched.connection_id).await;
-                let status_str = match &res {
-                    Ok(_) => "ok".to_string(),
-                    Err(e) => format!("err: {}", e.chars().take(120).collect::<String>()),
-                };
+                // Mark last_run_at immediately before spawning so the next 20s tick doesn't double-trigger
                 if let Ok(conn) = state.db.conn.lock() {
                     let _ = conn.execute(
-                        "UPDATE db_backup_schedules SET last_run_at = ?1, last_status = ?2 WHERE id = ?3",
-                        params![now, status_str, sched.id],
+                        "UPDATE db_backup_schedules SET last_run_at = ?1, last_status = 'running' WHERE id = ?2",
+                        params![now, sched.id],
                     );
                 }
-                let _ = app.emit("dbm_backup_completed", serde_json::json!({
-                    "connection_id": sched.connection_id,
-                    "ok": res.is_ok(),
-                    "status": status_str,
-                }));
+                let app_clone = app.clone();
+                let state_clone = state.clone();
+                let sched_id = sched.id.clone();
+                let conn_id = sched.connection_id.clone();
+                tauri::async_runtime::spawn(async move {
+                    let tools = detect_tools_status(&state_clone.db_manager);
+                    let res = run_backup_for_connection(&state_clone.db, &tools, &conn_id).await;
+                    let status_str = match &res {
+                        Ok(_) => "ok".to_string(),
+                        Err(e) => format!("err: {}", e.chars().take(120).collect::<String>()),
+                    };
+                    let finished_at = now_unix_secs() as i64;
+                    if let Ok(conn) = state_clone.db.conn.lock() {
+                        let _ = conn.execute(
+                            "UPDATE db_backup_schedules SET last_run_at = ?1, last_status = ?2 WHERE id = ?3",
+                            params![finished_at, status_str, sched_id],
+                        );
+                    }
+                    let _ = app_clone.emit("dbm_backup_completed", serde_json::json!({
+                        "connection_id": conn_id,
+                        "ok": res.is_ok(),
+                        "status": status_str,
+                    }));
+                });
             }
         }
     });

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { notifyToast } from "../stores/presence";
   import {
     Bot,
@@ -127,8 +128,12 @@
     port: number;
     api_key: string;
     default_model: string;
+    available_models?: string[];
     running: boolean;
   }> = [];
+  let availableModels: string[] = [];
+  let fetchingModels = false;
+  let customModelMode = false;
   let peerProxies: Array<{
     id: string;
     peer_alias: string;
@@ -160,25 +165,102 @@
     }
   }
 
-  onMount(async () => {
-    const [cfgRes, rtRes, bridgesRes, proxiesRes, localRes] = await Promise.allSettled([
-      raydropApi.getAiMcpConfig(),
-      raydropApi.getAiMcpRuntimeStatus(),
-      invoke<typeof localBridges>("get_llm_bridge_status"),
-      invoke<typeof peerProxies>("get_peer_llm_proxies"),
-      invoke<typeof localAiServices>("detect_local_ai_services"),
-    ]);
-    if (bridgesRes.status === "fulfilled") localBridges = bridgesRes.value;
-    if (proxiesRes.status === "fulfilled") peerProxies = proxiesRes.value;
-    if (localRes.status === "fulfilled") localAiServices = localRes.value;
-    if (rtRes.status === "fulfilled") runtime = rtRes.value;
-    if (cfgRes.status === "fulfilled") {
-      config = { persona_avatar: "", ...cfgRes.value };
+  async function fetchModelsForCurrentProvider(refreshCli = false) {
+    const pk = config.llm_provider || "";
+    fetchingModels = true;
+    try {
+      if (pk.startsWith("bridge:")) {
+        const bid = pk.slice(7);
+        let found = localBridges.find((b) => b.id === bid);
+        if (refreshCli || !found?.available_models?.length) {
+          try {
+            localBridges = await invoke<typeof localBridges>("refresh_llm_bridge_models", {
+              providerId: bid,
+            });
+            found = localBridges.find((b) => b.id === bid);
+          } catch (_) {}
+        }
+        const list = [...(found?.available_models || [])];
+        if (found?.default_model && !list.includes(found.default_model)) {
+          list.unshift(found.default_model);
+        }
+        availableModels = list;
+        if (!config.llm_model && list.length > 0) {
+          config.llm_model = found?.default_model || list[0];
+        }
+        customModelMode = false;
+        return;
+      }
+
+      const detectedSvc = localAiServices.find((s) => s.running && s.id === pk);
+      if (detectedSvc && detectedSvc.models.length > 0 && !refreshCli) {
+        availableModels = [...detectedSvc.models];
+        customModelMode = false;
+        return;
+      }
+
+      // Try fetching /models from OpenAI-compatible endpoint (peer bridge or local AI)
+      const baseUrl = (config.llm_base_url || "").trim().replace(/\/+$/, "");
+      if (baseUrl && (pk.startsWith("peer:") || detectedSvc || baseUrl.includes("127.0.0.1") || baseUrl.includes("localhost"))) {
+        try {
+          const resp = await fetch(`${baseUrl}/models`, {
+            headers: config.llm_api_key ? { Authorization: `Bearer ${config.llm_api_key}` } : {},
+          });
+          if (resp.ok) {
+            const json = await resp.json();
+            const ids: string[] = Array.isArray(json?.data)
+              ? json.data.map((m: any) => String(m?.id || "")).filter(Boolean)
+              : [];
+            if (ids.length > 0) {
+              availableModels = ids;
+              if (!config.llm_model) config.llm_model = ids[0];
+              customModelMode = false;
+              return;
+            }
+          }
+        } catch (_) {}
+      }
+      availableModels = [];
+    } finally {
+      fetchingModels = false;
     }
+  }
+
+  onMount(() => {
+    let unlistenAiCfg: UnlistenFn | null = null;
+    (async () => {
+      const [cfgRes, rtRes, bridgesRes, proxiesRes, localRes] = await Promise.allSettled([
+        raydropApi.getAiMcpConfig(),
+        raydropApi.getAiMcpRuntimeStatus(),
+        invoke<typeof localBridges>("get_llm_bridge_status"),
+        invoke<typeof peerProxies>("get_peer_llm_proxies"),
+        invoke<typeof localAiServices>("detect_local_ai_services"),
+      ]);
+      if (bridgesRes.status === "fulfilled") localBridges = bridgesRes.value;
+      if (proxiesRes.status === "fulfilled") peerProxies = proxiesRes.value;
+      if (localRes.status === "fulfilled") localAiServices = localRes.value;
+      if (rtRes.status === "fulfilled") runtime = rtRes.value;
+      if (cfgRes.status === "fulfilled") {
+        config = { persona_avatar: "", ...cfgRes.value };
+      }
+      await fetchModelsForCurrentProvider(false);
+    })();
+    listen<AiMcpConfig>("ai_mcp_config_updated", (ev) => {
+      if (ev.payload) {
+        config = { persona_avatar: "", ...ev.payload };
+        void fetchModelsForCurrentProvider(false);
+      }
+    }).then((fn) => {
+      unlistenAiCfg = fn;
+    });
+    return () => {
+      if (unlistenAiCfg) unlistenAiCfg();
+    };
   });
 
   function handleProviderChange(providerKey: string) {
     config.llm_provider = providerKey;
+    customModelMode = false;
     if (providerKey.startsWith("bridge:")) {
       const bid = providerKey.slice(7);
       const found = localBridges.find((b) => b.id === bid);
@@ -187,6 +269,7 @@
         config.llm_api_key = found.api_key;
         config.llm_model = found.default_model;
       }
+      void fetchModelsForCurrentProvider(false);
       return;
     }
     if (providerKey.startsWith("peer:")) {
@@ -197,6 +280,7 @@
         config.llm_api_key = found.remote_api_key;
         config.llm_model = found.provider_id;
       }
+      void fetchModelsForCurrentProvider(false);
       return;
     }
     const detectedSvc = localAiServices.find((s) => s.running && s.id === providerKey);
@@ -205,6 +289,7 @@
       if (detectedSvc.api_key) config.llm_api_key = detectedSvc.api_key;
       if (detectedSvc.models.length > 0) {
         config.llm_model = detectedSvc.models[0];
+        availableModels = [...detectedSvc.models];
         return;
       }
     }
@@ -218,6 +303,7 @@
       config.llm_base_url = preset.baseUrl;
       config.llm_model = preset.defaultModel;
     }
+    availableModels = [];
   }
 
   function addTelegramUser() {
@@ -497,14 +583,61 @@
         </select>
       </div>
       <div>
-        <label class="block text-[11px] text-slate-400 mb-1" for="llm-model">Model Name</label>
-        <input
-          id="llm-model"
-          type="text"
-          bind:value={config.llm_model}
-          placeholder="gpt-4o-mini / gemini-2.5-flash / custom"
-          class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
-        />
+        <div class="flex items-center justify-between mb-1">
+          <label class="block text-[11px] text-slate-400" for="llm-model">Model Name</label>
+          {#if config.llm_provider.startsWith("bridge:") || config.llm_provider.startsWith("peer:") || availableModels.length > 0}
+            <button
+              type="button"
+              disabled={fetchingModels}
+              on:click={() => fetchModelsForCurrentProvider(true)}
+              class="text-[10px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              title="Refresh available models"
+            >
+              <RefreshCw class="w-2.5 h-2.5 {fetchingModels ? 'animate-spin' : ''}" />
+              <span>{fetchingModels ? "Fetching..." : "Fetch"}</span>
+            </button>
+          {/if}
+        </div>
+        {#if availableModels.length > 0 && !customModelMode}
+          <select
+            id="llm-model"
+            value={availableModels.includes(config.llm_model) ? config.llm_model : "__custom__"}
+            on:change={(e) => {
+              const v = e.currentTarget.value;
+              if (v === "__custom__") {
+                customModelMode = true;
+              } else {
+                config.llm_model = v;
+              }
+            }}
+            class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+          >
+            {#each availableModels as m}
+              <option value={m}>{m}</option>
+            {/each}
+            <option value="__custom__">Custom model...</option>
+          </select>
+        {:else}
+          <div class="flex items-center gap-1">
+            <input
+              id="llm-model"
+              type="text"
+              bind:value={config.llm_model}
+              placeholder="gpt-4o-mini / gemini-2.5-flash / custom"
+              class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+            />
+            {#if availableModels.length > 0}
+              <button
+                type="button"
+                on:click={() => (customModelMode = false)}
+                class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 shrink-0 cursor-pointer"
+                title="Back to model list"
+              >
+                List
+              </button>
+            {/if}
+          </div>
+        {/if}
       </div>
     </div>
 

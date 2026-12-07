@@ -95,15 +95,15 @@ def update_release(tag="v1.2.15", title=None, body=None, wait_for_assets=False):
 if __name__ == "__main__":
     wait_flag = "--wait" in sys.argv
     clean_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    tag = clean_args[0] if clean_args else "v1.2.110"
+    tag = clean_args[0] if clean_args else "v1.2.116"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: Startup Freeze Fix, Live Voice Waveform, Realtime Uptime & WAMP PHP Settings"
+    title = f"Raydrop {tag}: Remote Desktop PC-to-PC Fix, DB Cronjob Fix, LLM Bridge CLI Installer, RayBot Remote & Offline File Auto-Accept"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: Startup Freeze Fix, Live Voice Waveform, Realtime Uptime & WAMP PHP Settings</h2>
+<h2 align="center">Raydrop {tag}: Remote Desktop PC-to-PC Fix, DB Cronjob Fix, LLM Bridge CLI Installer, RayBot Remote & Offline File Auto-Accept</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, BitTorrent Swarm Engine & High-Speed Multi-Threaded Download Accelerator.</strong><br/>
@@ -126,14 +126,17 @@ if __name__ == "__main__":
 
 ### 🚀 What's New & Highlights in {tag}
 
-#### 🎙️ Voice Recorder Waveform, Hardware Monitor & UI Polish
-- **Live Voice Waveform (User Chat & RayBot):** Redesigned voice recording with a WhatsApp-style live scrolling audio waveform, timer, pause/resume, cancel, and clean `[Send Voice]` notifications instead of raw base64/MD5 previews.
-- **Dashboard Hardware & Storage Monitor + Startup Freeze Fix:** Auto-starts live hardware telemetry on Windows, Linux, and macOS (CPU, RAM/Swap, GPU, Storage) without process-list overhead, staggered background startup on 4-thread CPUs, and removed WebView2 occlusion-bypass flags to prevent DWM/DXGI freezes on Dual-GPU + Virtual Display systems.
-- **Simplified LLM Bridge & SSH Fullscreen:** Streamlined LLM Bridge into a clean provider list with View/Edit, Remote Peers, and Live Logs modals; added SSH Terminal Fullscreen with persistent top session tabs.
+#### 🖥️ Remote Desktop, DB Cronjob & Grouped Settings
+- **Remote Desktop PC-to-PC Stability:** Fixed dual-path (WAN + LAN) out-of-order signaling race where `remote_auth_accepted` could revert `'connected'` back to `'connecting'`, added offer-wait watchdog, ICE candidate deduplication, RFC-compliant STUN server ordering, centered Disconnect button, and clean 1-line docked toolbar with auto-disconnect on quit.
+- **Database Manager Daily Cronjob (`0 0 * * *`) & Backup Folders:** Fixed `cron_expr` SQLite migration order, upgraded the backup scheduler to 20s polling with 24h missed-run catch-up & 5/6-field cron support, and organized backups into `<download_dir>/db-backups/<db_name>/<YYYY-MM-DD>/`.
+- **Categorized Settings Modal:** Split the configuration modal into 5 focused tabs (**General & UI**, **Downloads & IDM**, **Network & WoL**, **AI & RayBot**, and **Updates**).
 
-#### 🗄️ Database Manager, SSH & Uptime Realtime Upgrades
-- **Database Groups, PHP Settings & Adminer SSH Tunnel:** Added Database Groups, WAMP-style **PHP Settings** (configurable up to `2048M` / 2 GB for `upload_max_filesize` & `post_max_size`), passwordless Adminer auto-login, automatic SSH Tunneling for DB Admin, `pgweb` installer binary fix, concurrent per-DB backup loading states, and modal z-index fix.
-- **Realtime Uptime Share URLs & Empty-Group Deletion:** Public status links now include random UUID tokens, auto-sync in real time on every manual/scheduled check or monitor edit/delete, can be deleted/revoked (`404 Not Found`), and empty groups can now be deleted across Uptime Monitor, SSH Terminal, and Database Manager.
-- **RayBot `agy` CLI Fix:** Fixed long-prompt passing for `agy` (including Prompt-based Tool Mode) by sending up to 24,000 chars inline via `-p=<prompt>` and automatically falling back to a temp prompt file when longer.
+#### 🤖 LLM Bridge & RayBot Upgrades
+- **One-Click CLI Installer & Live PATH Refresh:** Added **Install CLI** buttons (`agy`, `claude`, `codex`, `gemini`, `opencode`) in LLM Bridge and dynamic OS Registry/shell `PATH` resolution so newly installed CLIs work in RayBot immediately without restarting Raydrop.
+- **RayBot Provider/Model Picker & Auto-Fetch:** Select LLM providers and auto-fetched models directly in RayBot Chat UI and Settings; set `agy` default model to `gemini-4-hydrogen-medium`; auto-configured RayBot when enabling an LLM Bridge for the first time.
+- **Remote RayBot Chat & Remote Project List:** Fixed missing `from_device_id` timeout in Remote RayBot relay and added remote PC project list & selection across Desktop and Mobile.
+
+#### 💬 Offline Chat/Group File Auto-Accept & Queued Transfers
+- **Offline Queuing & Auto-Resume:** Fixed the `transfer_history` SQL query for queued transfers, added a 15s `HELLO_ACK` relay timeout, enabled auto-accept for 1-on-1 & group chat file/image attachments, and ensured offline file transfers queue and resume automatically when the peer comes online.
 """
     update_release(tag=tag, title=title, body=body, wait_for_assets=wait_flag)

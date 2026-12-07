@@ -2087,8 +2087,22 @@ async fn handle_socket(socket: WebSocket, client_ip: String, state: ServerState)
                                 .map(|s| s.contains("remote_session_ended"))
                                 .unwrap_or(false);
                             if is_ended {
-                                state.active_rd_peers.remove(&from_device_id);
-                                state.active_rd_peers.remove(&target_device_id);
+                                if state
+                                    .active_rd_peers
+                                    .get(&from_device_id)
+                                    .map(|e| e.1 == session_id)
+                                    .unwrap_or(false)
+                                {
+                                    state.active_rd_peers.remove(&from_device_id);
+                                }
+                                if state
+                                    .active_rd_peers
+                                    .get(&target_device_id)
+                                    .map(|e| e.1 == session_id)
+                                    .unwrap_or(false)
+                                {
+                                    state.active_rd_peers.remove(&target_device_id);
+                                }
                             } else {
                                 state.active_rd_peers.insert(
                                     from_device_id.clone(),
@@ -2124,6 +2138,7 @@ async fn handle_socket(socket: WebSocket, client_ip: String, state: ServerState)
                             || session_id.starts_with("chat_ack:")
                             || session_id.starts_with("chat_read:")
                             || session_id.starts_with("group_meta:")
+                            || session_id.starts_with("grp_ctl:")
                         {
                             let conn = state.db.lock().unwrap();
                             let count: i64 = conn

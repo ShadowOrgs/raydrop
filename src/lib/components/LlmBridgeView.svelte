@@ -6,6 +6,7 @@
     Bot,
     Check,
     Copy,
+    Download,
     Eye,
     EyeOff,
     Image as ImageIcon,
@@ -64,6 +65,7 @@
   let showEditKey = false;
   let viewingProviderId: string | null = null;
   let editingProvider: LlmBridgeProvider | null = null;
+  let installingId = "";
   let showRemotePeerModal = false;
   let showLogsModal = false;
   let testResults: Record<string, { ok: boolean; latency_ms: number; text: string }> = {};
@@ -330,6 +332,26 @@
     }
   }
 
+  async function installCli(p: LlmBridgeProvider) {
+    installingId = p.id;
+    try {
+      const res = await invoke<{ ok: boolean; message: string; providers?: LlmBridgeProvider[] }>(
+        "install_llm_bridge_cli",
+        { providerId: p.id }
+      );
+      if (Array.isArray(res?.providers)) {
+        providers = res.providers;
+      } else {
+        providers = await invoke<LlmBridgeProvider[]>("get_llm_bridge_status");
+      }
+      notifyToast("CLI Installed", `${p.cli_command} berhasil diinstall & PATH aktif otomatis.`, "emerald");
+    } catch (err: any) {
+      notifyToast("Install CLI Failed", String(err), "rose");
+    } finally {
+      installingId = "";
+    }
+  }
+
   async function refreshModels(p: LlmBridgeProvider) {
     refreshingId = p.id;
     try {
@@ -513,6 +535,23 @@
 
           <!-- Right: Quick Toggles + View & Edit Buttons -->
           <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+            {#if !p.cli_installed}
+              <button
+                type="button"
+                disabled={installingId === p.id}
+                on:click={() => installCli(p)}
+                class="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-xs font-bold text-indigo-200 flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+                title={`Install ${p.cli_command} CLI automatically`}
+              >
+                {#if installingId === p.id}
+                  <Loader2 class="w-3.5 h-3.5 animate-spin text-indigo-300" />
+                  <span>Installing...</span>
+                {:else}
+                  <Download class="w-3.5 h-3.5 text-indigo-300" />
+                  <span>Install {p.cli_command}</span>
+                {/if}
+              </button>
+            {/if}
             <button
               type="button"
               disabled={savingId === p.id}

@@ -113,6 +113,7 @@
   let saveError = "";
   let isSaving = false;
   let justSaved = false;
+  let activeSettingsTab: "general" | "transfers" | "network" | "ai" | "updates" = "general";
   let appVersion = "1.2.61";
 
   onMount(async () => {
@@ -334,7 +335,7 @@
     class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 select-none"
   >
     <div
-      class="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl flex flex-col max-h-[90vh] overflow-hidden"
+      class="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col max-h-[90vh] overflow-hidden"
     >
       <div
         class="flex items-center justify-between pb-3 border-b border-slate-800 shrink-0"
@@ -342,19 +343,41 @@
         <div>
           <h3 class="text-base font-bold text-white">Raydrop Configuration</h3>
           <p class="text-xs text-slate-400">
-            Configure Device Alias, Dokploy WAN Signaling/STUN endpoints, and OS
-            Context Menus
+            Grouped settings for profile, transfers, network, AI &amp; updates
           </p>
         </div>
         <button
           on:click={() => settingsModalOpen.set(false)}
-          class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+          class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
         >
           <X class="w-4 h-4" />
         </button>
       </div>
 
+      <!-- Category Tabs -->
+      <div class="flex items-center gap-1.5 pt-3 pb-2 border-b border-slate-800/70 overflow-x-auto shrink-0">
+        {#each [
+          { id: "general", label: "General & UI" },
+          { id: "transfers", label: "Downloads & IDM" },
+          { id: "network", label: "Network & WoL" },
+          { id: "ai", label: "AI & RayBot" },
+          { id: "updates", label: "Updates" },
+        ] as tab}
+          <button
+            type="button"
+            on:click={() => (activeSettingsTab = tab.id)}
+            class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer {activeSettingsTab === tab.id
+              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
+              : 'bg-slate-950/60 text-slate-400 hover:text-slate-200 border border-slate-800'}"
+          >
+            {tab.label}
+          </button>
+        {/each}
+      </div>
+
       <div class="space-y-4 py-4 flex-1 overflow-y-auto pr-1">
+        <!-- TAB 1: GENERAL & UI -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "general"}>
         <!-- Profile Avatar Section -->
         <div
           class="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 flex items-center justify-between gap-3"
@@ -405,6 +428,10 @@
             class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-500"
           />
         </div>
+        </div>
+
+        <!-- TAB 2: DOWNLOADS & IDM -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "transfers"}>
 
         <div>
           <label
@@ -429,6 +456,10 @@
             </button>
           </div>
         </div>
+        </div>
+
+        <!-- TAB 3: NETWORK & SHARING -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "network"}>
 
         <!-- Shared Folders (Remote Browser / On-Demand Pulling) -->
         <div
@@ -491,6 +522,10 @@
             </div>
           {/if}
         </div>
+        </div>
+
+        <!-- TAB 1 CONTINUED: THEME -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "general"}>
 
         <!-- Custom Appearance Theme Selector -->
         <div
@@ -538,6 +573,10 @@
             {/each}
           </div>
         </div>
+        </div>
+
+        <!-- TAB 2 CONTINUED: CATEGORIZATION & QUEUE -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "transfers"}>
 
         <!-- IDM-style Auto-Categorize Subfolders -->
         <div
@@ -611,7 +650,10 @@
             {/each}
           </div>
         </div>
+        </div>
 
+        <!-- TAB 3 CONTINUED: SIGNALING & STUN -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "network"}>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
             <label
@@ -644,6 +686,10 @@
             />
           </div>
         </div>
+        </div>
+
+        <!-- TAB 2 CONTINUED: SPEED LIMITER -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "transfers"}>
 
         <!-- Bandwidth Speed Limiter (QoS) -->
         <div
@@ -687,6 +733,10 @@
             {/each}
           </div>
         </div>
+        </div>
+
+        <!-- TAB 1 CONTINUED: OS INTEGRATION -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "general"}>
 
         <!-- Autorun at Startup Toggle -->
         <div
@@ -771,6 +821,10 @@
             >
           </button>
         </div>
+        </div>
+
+        <!-- TAB 2 CONTINUED: BROWSER EXTENSION -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "transfers"}>
 
         <!-- Browser Extension Integration (IDM Mode) -->
         <div
@@ -807,6 +861,10 @@
             <span>Install Extension</span>
           </button>
         </div>
+        </div>
+
+        <!-- TAB 3 CONTINUED: WAKE-ON-LAN -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "network"}>
 
         <!-- Wake-on-LAN Device Configuration -->
         <div class="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-3">
@@ -942,9 +1000,16 @@
 
           <WolSetupGuide />
         </div>
+        </div>
 
-        <!-- AI Remote Control (MCP, LLM Provider, Persona & Telegram Bot) -->
-        <AiMcpSettingsCard bind:this={aiMcpCardRef} />
+        <!-- TAB 4: AI & RAYBOT -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "ai"}>
+          <!-- AI Remote Control (MCP, LLM Provider, Persona & Telegram Bot) -->
+          <AiMcpSettingsCard bind:this={aiMcpCardRef} />
+        </div>
+
+        <!-- TAB 5: UPDATES -->
+        <div class="space-y-4" class:hidden={activeSettingsTab !== "updates"}>
 
         <!-- Software Updates -->
         <div
@@ -998,6 +1063,7 @@
               <span>Check Updates</span>
             {/if}
           </button>
+        </div>
         </div>
       </div>
 

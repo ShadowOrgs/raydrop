@@ -148,13 +148,12 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### Features & Highlights in $tag
-- **Snipping-Tool Image Editor in Copy History:** Edit captured images directly in Copy History with Pen, Highlighter, Eraser, Arrow, Rectangle, Circle, Blur/Redact, Text, Crop, Undo/Redo, Save PNG, and Save & Copy.
-- **RayAmp Now-Playing Broadcast & Remote RayBot:** Discord-style `Listening to ...` presence in Contacts & Chat, remote RayBot device switcher across your own online devices, Share Contact, global toast notifications, complete bottom menu, and Mobile/WebRTC reconnect fixes.
-- **Startup Freeze & WebView2 CPU Hotfix:** Stopped the 60fps RayAmp visualizer loop when idle/hidden, moved `llm_bridge::init_from_db` off the Tokio async worker into `spawn_blocking`, disabled UI torrent/HTTP broadcast loops inside `--system-agent`, and relaxed frontend polling to `10s`.
-- **RayBot Persistent Coding Workspace & Cross-Project Relations:** Configurable projects root (default `~`), persistent SQLite project registry & relation graph (`raybot_projects`, `raybot_project_relations`), Chat UI workspace bar, and 13 scoped `project_*` / `code_*` MCP tools for Chat UI & Telegram Bot.
-- **Direct RayBot Skills, MCP & Language Tutor Skill:** Install Skills & MCP servers directly onto RayBot across any LLM provider, plus a built-in `language-tutor` skill with dynamic CEFR syllabus and persistent per-language SQLite progress.
-- **LLM Bridge CLI Execution Modes & Extra Flags:** Per-provider execution modes (`YOLO`, `Auto-Edit`, `Safe` with read-only prompt guard) across `agy`, `claude`, `codex`, `gemini`, and `opencode`/custom CLIs, plus custom extra flags.
-- **Image Bridge, Local Vision & ComfyUI + Waifu Persona:** Host-side image storage & local path forwarding to CLIs, automatic Local LLM vision routing, ComfyUI image generation in RayBot Chat UI & Telegram Bot, and a **Waifu Companion** persona style.
+- **Remote Desktop PC-to-PC Stability & Toolbar UX:** Fixed dual-path (WAN + LAN) out-of-order signaling race, added offer-wait watchdog, ICE candidate deduplication, RFC-compliant STUN ordering, centered Disconnect button, and clean 1-line docked toolbar with auto-disconnect on app quit.
+- **Database Manager Auto-Backup Cronjob & Organized Folders:** Fixed `cron_expr` SQLite migration order, added 20s scheduler with 24h catch-up & 5/6-field cron support (so daily `00:00` backups never skip), and auto-organized backups into `<download_dir>/db-backups/<db_name>/<YYYY-MM-DD>/`.
+- **LLM Bridge CLI Installer, Dynamic PATH & `agy` Default Model:** Added one-click **Install CLI** buttons (`agy`, `claude`, `codex`, `gemini`, `opencode`), live OS Registry/shell `PATH` refresh without restarting Raydrop, default `agy` model set to `gemini-4-hydrogen-medium`, and auto-configuration of RayBot when enabling an LLM Bridge for the first time.
+- **RayBot Chat UI Provider/Model Picker & Remote PC Projects:** Pick LLM providers and auto-fetched models directly inside RayBot Chat UI and Settings; fixed `from_device_id` timeout in Remote RayBot chat and populated remote PC coding projects across Desktop & Mobile.
+- **Offline Chat/Group File Auto-Accept & Queued Transfers:** Fixed `transfer_history` SQL query for queued transfers, added 15s `HELLO_ACK` relay timeout, enabled automatic acceptance for 1-on-1 & group chat file/image attachments, and auto-queued offline transfers that resume as soon as the peer comes online.
+- **Grouped Settings Modal & Porcelain Daylight Theme:** Split Settings into 5 clean category tabs (**General & UI**, **Downloads & IDM**, **Network & WoL**, **AI & RayBot**, **Updates**) and refined light-theme contrast across chat, modals, and navigation.
 "@
 
 # 7. Create or Get GitHub Release

@@ -94,10 +94,22 @@
   let scanningProjects = false;
 
   async function loadProjectsOverview() {
+    scanningProjects = true;
     try {
-      projectsOverview = await invoke<ProjectsOverview>("raybot_get_projects_overview");
+      if (targetDeviceId) {
+        projectsOverview = await invoke<ProjectsOverview>("raybot_remote_get_projects_overview", {
+          targetDeviceId,
+        });
+      } else {
+        projectsOverview = await invoke<ProjectsOverview>("raybot_get_projects_overview");
+      }
     } catch (e) {
       console.error("Failed to load projects overview:", e);
+      if (targetDeviceId) {
+        projectsOverview = null;
+      }
+    } finally {
+      scanningProjects = false;
     }
   }
 
@@ -124,7 +136,13 @@
   async function scanProjects() {
     scanningProjects = true;
     try {
-      projectsOverview = await invoke<ProjectsOverview>("raybot_scan_projects");
+      if (targetDeviceId) {
+        projectsOverview = await invoke<ProjectsOverview>("raybot_remote_get_projects_overview", {
+          targetDeviceId,
+        });
+      } else {
+        projectsOverview = await invoke<ProjectsOverview>("raybot_scan_projects");
+      }
     } catch (e) {
       errorMsg = String(e);
     } finally {
@@ -135,7 +153,14 @@
   async function selectActiveProject(name: string) {
     if (!name) return;
     try {
-      projectsOverview = await invoke<ProjectsOverview>("raybot_select_project", { name });
+      if (targetDeviceId) {
+        projectsOverview = await invoke<ProjectsOverview>("raybot_remote_select_project", {
+          targetDeviceId,
+          name,
+        });
+      } else {
+        projectsOverview = await invoke<ProjectsOverview>("raybot_select_project", { name });
+      }
     } catch (e) {
       errorMsg = String(e);
     }
@@ -161,9 +186,182 @@
   let personaAvatar = "";
   let personaModel = "";
   let targetDeviceId = "";
+  let lastLoadedDeviceId: string | null = null;
+  $: if (targetDeviceId !== lastLoadedDeviceId) {
+    lastLoadedDeviceId = targetDeviceId;
+    void loadProjectsOverview();
+  }
+
+  const CHAT_PROVIDER_PRESETS: Record<string, { label: string; baseUrl: string; defaultModel: string }> = {
+    openai: { label: "OpenAI", baseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini" },
+    gemini: { label: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", defaultModel: "gemini-2.5-flash" },
+    anthropic: { label: "Anthropic", baseUrl: "https://api.anthropic.com", defaultModel: "claude-sonnet-4-5" },
+    deepseek: { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat" },
+    groq: { label: "Groq", baseUrl: "https://api.groq.com/openai/v1", defaultModel: "llama-3.3-70b-versatile" },
+    openrouter: { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", defaultModel: "openai/gpt-4o-mini" },
+    ollama: { label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", defaultModel: "qwen2.5:7b" },
+    lmstudio: { label: "LM Studio", baseUrl: "http://127.0.0.1:1234/v1", defaultModel: "local-model" },
+    custom: { label: "Custom", baseUrl: "", defaultModel: "" },
+  };
+
+  let aiConfig: AiMcpConfig | null = null;
+  let localBridges: Array<{
+    id: string;
+    name: string;
+    port: number;
+    api_key: string;
+    default_model: string;
+    available_models?: string[];
+    running: boolean;
+  }> = [];
+  let peerProxies: Array<{
+    id: string;
+    peer_alias: string;
+    provider_id: string;
+    local_port: number;
+    remote_api_key: string;
+  }> = [];
+  let localAiServices: Array<{
+    id: string;
+    name: string;
+    base_url: string;
+    api_key: string;
+    running: boolean;
+    models: string[];
+  }> = [];
+  let chatAvailableModels: string[] = [];
+  let fetchingChatModels = false;
+
+  async function loadChatLlmOptions() {
+    const [bRes, pRes, lRes] = await Promise.allSettled([
+      invoke<typeof localBridges>("get_llm_bridge_status"),
+      invoke<typeof peerProxies>("get_peer_llm_proxies"),
+      invoke<typeof localAiServices>("detect_local_ai_services"),
+    ]);
+    if (bRes.status === "fulfilled") localBridges = bRes.value;
+    if (pRes.status === "fulfilled") peerProxies = pRes.value;
+    if (lRes.status === "fulfilled") localAiServices = lRes.value;
+  }
+
+  async function fetchChatModelsForProvider(providerKey: string, refreshCli = false) {
+    fetchingChatModels = true;
+    try {
+      if (providerKey.startsWith("bridge:")) {
+        const bid = providerKey.slice(7);
+        let found = localBridges.find((b) => b.id === bid);
+        if (refreshCli || !found?.available_models?.length) {
+          try {
+            localBridges = await invoke<typeof localBridges>("refresh_llm_bridge_models", {
+              providerId: bid,
+            });
+            found = localBridges.find((b) => b.id === bid);
+          } catch (_) {}
+        }
+        const list = [...(found?.available_models || [])];
+        if (found?.default_model && !list.includes(found.default_model)) {
+          list.unshift(found.default_model);
+        }
+        chatAvailableModels = list;
+        return;
+      }
+      const svc = localAiServices.find((s) => s.running && s.id === providerKey);
+      if (svc?.models?.length && !refreshCli) {
+        chatAvailableModels = [...svc.models];
+        return;
+      }
+      const baseUrl = (aiConfig?.llm_base_url || "").trim().replace(/\/+$/, "");
+      if (baseUrl && (providerKey.startsWith("peer:") || svc || baseUrl.includes("127.0.0.1") || baseUrl.includes("localhost"))) {
+        try {
+          const resp = await fetch(`${baseUrl}/models`, {
+            headers: aiConfig?.llm_api_key ? { Authorization: `Bearer ${aiConfig.llm_api_key}` } : {},
+          });
+          if (resp.ok) {
+            const json = await resp.json();
+            const ids: string[] = Array.isArray(json?.data)
+              ? json.data.map((m: any) => String(m?.id || "")).filter(Boolean)
+              : [];
+            if (ids.length > 0) {
+              chatAvailableModels = ids;
+              return;
+            }
+          }
+        } catch (_) {}
+      }
+      const preset = CHAT_PROVIDER_PRESETS[providerKey];
+      chatAvailableModels = preset?.defaultModel ? [preset.defaultModel] : [];
+    } finally {
+      fetchingChatModels = false;
+    }
+  }
+
+  async function saveQuickAiConfig(nextCfg: AiMcpConfig) {
+    aiConfig = nextCfg;
+    applyAiConfig(nextCfg);
+    try {
+      await raydropApi.saveAiMcpConfig(nextCfg);
+      window.dispatchEvent(new CustomEvent("raybot-config-updated", { detail: nextCfg }));
+    } catch (e) {
+      errorMsg = String(e);
+    }
+  }
+
+  async function onChatProviderChange(e: Event) {
+    const providerKey = (e.currentTarget as HTMLSelectElement).value;
+    if (!aiConfig) {
+      aiConfig = await raydropApi.getAiMcpConfig();
+    }
+    const next: AiMcpConfig = { ...aiConfig, llm_provider: providerKey };
+    if (providerKey.startsWith("bridge:")) {
+      const bid = providerKey.slice(7);
+      const found = localBridges.find((b) => b.id === bid);
+      if (found) {
+        next.llm_base_url = `http://127.0.0.1:${found.port}/v1`;
+        next.llm_api_key = found.api_key;
+        next.llm_model = found.default_model;
+      }
+    } else if (providerKey.startsWith("peer:")) {
+      const pid = providerKey.slice(5);
+      const found = peerProxies.find((p) => p.id === pid);
+      if (found) {
+        next.llm_base_url = `http://127.0.0.1:${found.local_port}/v1`;
+        next.llm_api_key = found.remote_api_key;
+        next.llm_model = found.provider_id;
+      }
+    } else {
+      const svc = localAiServices.find((s) => s.running && s.id === providerKey);
+      if (svc) {
+        next.llm_base_url = svc.base_url;
+        if (svc.api_key) next.llm_api_key = svc.api_key;
+        if (svc.models.length > 0) next.llm_model = svc.models[0];
+      } else {
+        const preset = CHAT_PROVIDER_PRESETS[providerKey];
+        if (preset && providerKey !== "custom") {
+          next.llm_base_url = preset.baseUrl;
+          next.llm_model = preset.defaultModel;
+        }
+      }
+    }
+    await fetchChatModelsForProvider(providerKey, false);
+    if (chatAvailableModels.length > 0 && !chatAvailableModels.includes(next.llm_model)) {
+      next.llm_model = chatAvailableModels[0];
+    }
+    await saveQuickAiConfig(next);
+  }
+
+  async function onChatModelChange(e: Event) {
+    const model = (e.currentTarget as HTMLSelectElement).value;
+    if (!model) return;
+    if (!aiConfig) {
+      aiConfig = await raydropApi.getAiMcpConfig();
+    }
+    await saveQuickAiConfig({ ...aiConfig, llm_model: model });
+  }
 
   function applyAiConfig(cfg: Partial<AiMcpConfig> | null | undefined) {
     if (!cfg) return;
+    if ("llm_provider" in cfg && "llm_model" in cfg) {
+      aiConfig = cfg as AiMcpConfig;
+    }
     personaName = (cfg.persona_name || "RayBot").trim() || "RayBot";
     personaAvatar = cfg.persona_avatar || "";
     personaModel = cfg.llm_model || "";
@@ -221,12 +419,25 @@
 
   onMount(() => {
     loadSessions(true);
-    raydropApi.getAiMcpConfig().then(applyAiConfig).catch(() => {});
+    loadChatLlmOptions().then(async () => {
+      try {
+        const cfg = await raydropApi.getAiMcpConfig();
+        applyAiConfig(cfg);
+        if (cfg?.llm_provider) {
+          await fetchChatModelsForProvider(cfg.llm_provider, false);
+        }
+      } catch (_) {}
+    });
     const onCfgUpdated = (e: Event) => {
-      applyAiConfig((e as CustomEvent<AiMcpConfig>).detail);
+      const detail = (e as CustomEvent<AiMcpConfig>).detail;
+      applyAiConfig(detail);
+      if (detail?.llm_provider) {
+        void fetchChatModelsForProvider(detail.llm_provider, false);
+      }
     };
     window.addEventListener("raybot-config-updated", onCfgUpdated);
     let unlistenChatUpdated: UnlistenFn | null = null;
+    let unlistenAiCfg: UnlistenFn | null = null;
     listen<string>("raybot_chat_updated", (ev) => {
       loadSessions(false);
       if (ev.payload && ev.payload === activeSessionId) {
@@ -235,9 +446,18 @@
     }).then((fn) => {
       unlistenChatUpdated = fn;
     });
+    listen<AiMcpConfig>("ai_mcp_config_updated", (ev) => {
+      if (ev.payload) {
+        applyAiConfig(ev.payload);
+        void loadChatLlmOptions().then(() => fetchChatModelsForProvider(ev.payload.llm_provider, false));
+      }
+    }).then((fn) => {
+      unlistenAiCfg = fn;
+    });
     return () => {
       window.removeEventListener("raybot-config-updated", onCfgUpdated);
       if (unlistenChatUpdated) unlistenChatUpdated();
+      if (unlistenAiCfg) unlistenAiCfg();
       if (recordTimer) clearInterval(recordTimer);
     };
   });
@@ -814,6 +1034,70 @@
       </div>
 
       <div class="flex items-center gap-1.5 flex-wrap">
+        <!-- Quick Provider & Model Selector (Local RayBot) -->
+        {#if !targetDeviceId && aiConfig}
+          <div class="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-xs">
+            <Sparkles class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <select
+              value={aiConfig.llm_provider}
+              on:change={onChatProviderChange}
+              class="bg-transparent text-slate-200 text-xs outline-none cursor-pointer max-w-[130px]"
+              title="Select LLM Provider"
+            >
+              {#each Object.entries(CHAT_PROVIDER_PRESETS) as [key, p]}
+                <option value={key} class="bg-slate-900 text-slate-100">{p.label}</option>
+              {/each}
+              {#if localBridges.length > 0 || peerProxies.length > 0}
+                <optgroup label="LLM Bridges" class="bg-slate-900 text-slate-300">
+                  {#each localBridges as b}
+                    <option value={`bridge:${b.id}`} class="bg-slate-900 text-slate-100">
+                      Bridge: {b.name} {b.running ? "(ON)" : "(OFF)"}
+                    </option>
+                  {/each}
+                  {#each peerProxies as px}
+                    <option value={`peer:${px.id}`} class="bg-slate-900 text-slate-100">
+                      Peer: {px.peer_alias} ({px.provider_id})
+                    </option>
+                  {/each}
+                </optgroup>
+              {/if}
+              {#if localAiServices.some((s) => s.running)}
+                <optgroup label="Local AI" class="bg-slate-900 text-slate-300">
+                  {#each localAiServices.filter((s) => s.running && s.id !== "comfyui") as svc}
+                    <option value={svc.id} class="bg-slate-900 text-slate-100">
+                      ● {svc.name}
+                    </option>
+                  {/each}
+                </optgroup>
+              {/if}
+            </select>
+          </div>
+
+          <div class="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-xs">
+            <select
+              value={aiConfig.llm_model}
+              on:change={onChatModelChange}
+              class="bg-transparent text-cyan-300 text-xs font-mono outline-none cursor-pointer max-w-[165px]"
+              title="Select Model"
+            >
+              {#each (chatAvailableModels.includes(aiConfig.llm_model) ? chatAvailableModels : [aiConfig.llm_model, ...chatAvailableModels].filter(Boolean)) as m}
+                <option value={m} class="bg-slate-900 text-slate-100">{m}</option>
+              {/each}
+            </select>
+            {#if aiConfig.llm_provider.startsWith("bridge:") || aiConfig.llm_provider.startsWith("peer:")}
+              <button
+                type="button"
+                disabled={fetchingChatModels}
+                on:click={() => aiConfig && fetchChatModelsForProvider(aiConfig.llm_provider, true)}
+                class="text-slate-400 hover:text-cyan-300 cursor-pointer disabled:opacity-50"
+                title="Refresh models from bridge"
+              >
+                <RefreshCw class="w-3 h-3 {fetchingChatModels ? 'animate-spin' : ''}" />
+              </button>
+            {/if}
+          </div>
+        {/if}
+
         <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-xs">
           <Laptop class="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <select
@@ -851,23 +1135,25 @@
           </select>
         </div>
 
-        <button
-          type="button"
-          on:click={pickProjectsRoot}
-          disabled={scanningProjects}
-          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs transition active:scale-[0.97] disabled:opacity-50 cursor-pointer"
-          title={projectsOverview ? `Projects Root: ${projectsOverview.root_dir}` : "Set Projects Root Folder"}
-        >
-          <FolderOpen class="w-3.5 h-3.5 text-amber-400" />
-          <span>Root</span>
-        </button>
+        {#if !targetDeviceId}
+          <button
+            type="button"
+            on:click={pickProjectsRoot}
+            disabled={scanningProjects}
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs transition active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+            title={projectsOverview ? `Projects Root: ${projectsOverview.root_dir}` : "Set Projects Root Folder"}
+          >
+            <FolderOpen class="w-3.5 h-3.5 text-amber-400" />
+            <span>Root</span>
+          </button>
+        {/if}
 
         <button
           type="button"
           on:click={scanProjects}
           disabled={scanningProjects}
           class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs transition active:scale-[0.97] disabled:opacity-50 cursor-pointer"
-          title="Scan Projects Root"
+          title={targetDeviceId ? "Refresh Remote PC Projects" : "Scan Projects Root"}
         >
           {#if scanningProjects}
             <Loader2 class="w-3.5 h-3.5 animate-spin text-cyan-400" />

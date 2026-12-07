@@ -599,6 +599,7 @@ fn open_and_migrate_db(db_path: &std::path::Path) -> Result<Connection, String> 
             id TEXT PRIMARY KEY,
             connection_id TEXT NOT NULL,
             interval_minutes INTEGER NOT NULL DEFAULT 1440,
+            cron_expr TEXT NOT NULL DEFAULT '',
             keep_last INTEGER NOT NULL DEFAULT 7,
             enabled INTEGER NOT NULL DEFAULT 1,
             last_run_at INTEGER NOT NULL DEFAULT 0,
@@ -1671,7 +1672,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
-                "SELECT session_id FROM transfers WHERE peer_device_id = ?1 AND direction = 'outgoing' AND status = 'queued' ORDER BY created_at ASC LIMIT 20",
+                "SELECT id FROM transfer_history WHERE peer_device_id = ?1 AND direction = 'outgoing' AND status = 'queued' ORDER BY created_at ASC LIMIT 20",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -1682,6 +1683,18 @@ impl Database {
             ids.push(r.map_err(|e| e.to_string())?);
         }
         Ok(ids)
+    }
+
+    pub fn has_chat_message_for_transfer(&self, session_id: &str) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        conn.query_row(
+            "SELECT 1 FROM chat_messages WHERE transfer_session_id = ?1 LIMIT 1",
+            params![session_id],
+            |_| Ok(true),
+        )
+        .unwrap_or(false)
     }
 
     pub fn list_all_pending_outgoing_chats(&self) -> Result<Vec<ChatMessage>, String> {
@@ -1724,7 +1737,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
-                "SELECT session_id, peer_device_id FROM transfers WHERE direction = 'outgoing' AND status = 'queued' ORDER BY created_at ASC LIMIT 50",
+                "SELECT id, peer_device_id FROM transfer_history WHERE direction = 'outgoing' AND status = 'queued' ORDER BY created_at ASC LIMIT 50",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt

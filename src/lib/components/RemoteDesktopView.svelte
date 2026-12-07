@@ -1895,7 +1895,7 @@
             {zoomScale.toFixed(1)}x • Reset
           </button>
         {/if}
-        {#if $remoteLatencyMs === 0 && $remoteStreamFps === 0}
+        {#if $remoteLatencyMs === 0 && $remoteStreamFps === 0 && (!videoEl || videoEl.readyState < 2)}
           <div class="pointer-events-none absolute inset-0 flex items-center justify-center z-20">
             <div class="pointer-events-auto px-4 py-3 rounded-2xl bg-slate-900/95 border border-cyan-500/30 shadow-2xl flex flex-col items-center gap-2 text-xs text-slate-200 backdrop-blur-md">
               <div class="flex items-center gap-2.5">

@@ -105,7 +105,7 @@ fn default_providers() -> Vec<LlmBridgeProvider> {
             enabled: false,
             port: 48811,
             api_key: generate_api_key("agy"),
-            default_model: "gemini-3.8-flash-medium".to_string(),
+            default_model: "gemini-4-hydrogen-medium".to_string(),
             available_models: vec![
                 "gemini-4-hydrogen-medium".to_string(),
                 "gemini-4-hydrogen-high".to_string(),
@@ -214,11 +214,122 @@ fn default_providers() -> Vec<LlmBridgeProvider> {
 }
 
 #[cfg(target_os = "windows")]
+fn expand_windows_env_vars(input: &str) -> String {
+    let mut out = input.to_string();
+    for (k, v) in std::env::vars() {
+        let token = format!("%{}%", k);
+        if out.to_ascii_lowercase().contains(&token.to_ascii_lowercase()) {
+            // Case-insensitive replace for %VAR%
+            let lower_out = out.to_ascii_lowercase();
+            let lower_tok = token.to_ascii_lowercase();
+            let mut result = String::with_capacity(out.len());
+            let mut pos = 0;
+            while let Some(idx) = lower_out[pos..].find(&lower_tok) {
+                result.push_str(&out[pos..pos + idx]);
+                result.push_str(&v);
+                pos += idx + lower_tok.len();
+            }
+            result.push_str(&out[pos..]);
+            out = result;
+        }
+    }
+    out
+}
+
+/// Build a fresh PATH string from OS environment / Windows Registry + common CLI install dirs
+/// so CLIs installed while Raydrop is running are discovered immediately without restarting.
+pub fn get_fresh_system_path() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+        use winreg::RegKey;
+
+        let mut dirs: Vec<String> = Vec::new();
+        let mut push_entries = |raw: &str| {
+            for seg in raw.split(';') {
+                let expanded = expand_windows_env_vars(seg.trim());
+                if !expanded.is_empty() && !dirs.iter().any(|d| d.eq_ignore_ascii_case(&expanded)) {
+                    dirs.push(expanded);
+                }
+            }
+        };
+
+        // 1. User Registry PATH (highest priority)
+        if let Ok(hkcu) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags("Environment", KEY_READ) {
+            if let Ok(p) = hkcu.get_value::<String, _>("Path") {
+                push_entries(&p);
+            }
+        }
+        // 2. Machine Registry PATH
+        if let Ok(hklm) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", KEY_READ)
+        {
+            if let Ok(p) = hklm.get_value::<String, _>("Path") {
+                push_entries(&p);
+            }
+        }
+        // 3. Common CLI install locations (agy, npm global, bun, cargo, local bin)
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            push_entries(&format!("{}\\agy\\bin", local_app));
+            push_entries(&format!("{}\\Programs\\antigravity\\bin", local_app));
+        }
+        if let Ok(app_data) = std::env::var("APPDATA") {
+            push_entries(&format!("{}\\npm", app_data));
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            push_entries(&format!("{}\\.local\\bin", profile));
+            push_entries(&format!("{}\\.bun\\bin", profile));
+            push_entries(&format!("{}\\.cargo\\bin", profile));
+        }
+        // 4. Current process PATH as fallback
+        if let Ok(cur) = std::env::var("PATH") {
+            push_entries(&cur);
+        }
+        dirs.join(";")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut dirs: Vec<String> = Vec::new();
+        let mut push_dir = |p: String| {
+            if !p.is_empty() && !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        };
+        if let Ok(home) = std::env::var("HOME") {
+            push_dir(format!("{}/.agy/bin", home));
+            push_dir(format!("{}/.local/bin", home));
+            push_dir(format!("{}/.npm-global/bin", home));
+            push_dir(format!("{}/.bun/bin", home));
+            push_dir(format!("{}/.cargo/bin", home));
+            let nvm_dir = format!("{}/.nvm/versions/node", home);
+            if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
+                for entry in entries.flatten() {
+                    let bin = entry.path().join("bin");
+                    if bin.is_dir() {
+                        push_dir(bin.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+        push_dir("/opt/homebrew/bin".to_string());
+        push_dir("/usr/local/bin".to_string());
+        if let Ok(cur) = std::env::var("PATH") {
+            for seg in cur.split(':') {
+                push_dir(seg.trim().to_string());
+            }
+        }
+        dirs.join(":")
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn resolve_windows_cli_path(program: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let fresh_path = get_fresh_system_path();
     let out = std::process::Command::new("where")
         .arg(program.trim())
+        .env("PATH", &fresh_path)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
@@ -249,6 +360,7 @@ fn build_hidden_command_inner(program: &str, args: &[&str], pipe_stdin: bool) ->
     } else {
         std::process::Stdio::null()
     };
+    let fresh_path = get_fresh_system_path();
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -261,6 +373,7 @@ fn build_hidden_command_inner(program: &str, args: &[&str], pipe_stdin: bool) ->
             for a in args {
                 cmd.arg(a);
             }
+            cmd.env("PATH", &fresh_path);
             cmd.stdin(stdin_cfg);
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd
@@ -269,6 +382,7 @@ fn build_hidden_command_inner(program: &str, args: &[&str], pipe_stdin: bool) ->
             for a in args {
                 cmd.arg(a);
             }
+            cmd.env("PATH", &fresh_path);
             cmd.stdin(stdin_cfg);
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd
@@ -280,6 +394,7 @@ fn build_hidden_command_inner(program: &str, args: &[&str], pipe_stdin: bool) ->
         for a in args {
             cmd.arg(a);
         }
+        cmd.env("PATH", &fresh_path);
         cmd.stdin(stdin_cfg);
         cmd
     }
@@ -310,12 +425,14 @@ fn check_cli_installed(cli_command: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
+    let fresh_path = get_fresh_system_path();
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::process::Command::new("where")
             .arg(trimmed)
+            .env("PATH", &fresh_path)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|o| o.status.success())
@@ -325,6 +442,7 @@ fn check_cli_installed(cli_command: &str) -> bool {
     {
         std::process::Command::new("which")
             .arg(trimmed)
+            .env("PATH", &fresh_path)
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
@@ -364,13 +482,21 @@ impl LlmBridgeManager {
                             p.api_key = s.api_key;
                         }
                         if !s.default_model.trim().is_empty() {
-                            p.default_model = s.default_model;
+                            // Migrate legacy default model for agy to gemini-4-hydrogen-medium
+                            if p.id == "agy" && s.default_model.trim() == "gemini-3.8-flash-medium" {
+                                p.default_model = "gemini-4-hydrogen-medium".to_string();
+                            } else {
+                                p.default_model = s.default_model;
+                            }
                         }
                         if !s.cli_command.trim().is_empty() {
                             p.cli_command = s.cli_command;
                         }
                         if !s.available_models.is_empty() {
                             p.available_models = s.available_models;
+                        }
+                        if !p.default_model.is_empty() && !p.available_models.contains(&p.default_model) {
+                            p.available_models.insert(0, p.default_model.clone());
                         }
                         p.supports_image_gen = s.supports_image_gen;
                         p.is_public = s.is_public;
@@ -1879,13 +2005,122 @@ pub async fn update_llm_bridge_provider(
 
     state.llm_bridge.persist_to_db(&state.db);
     if should_start {
-        state.llm_bridge.start_provider_server(app, pid);
+        state.llm_bridge.start_provider_server(app.clone(), pid.clone());
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+        // If user has never configured an LLM provider for RayBot yet, auto-set it to this newly enabled bridge
+        let mut ai_cfg = crate::ai_agent::load_ai_mcp_config(&state.db);
+        let unconfigured = ai_cfg.llm_api_key.trim().is_empty()
+            && (ai_cfg.llm_base_url.trim().is_empty()
+                || ai_cfg.llm_base_url.trim() == "https://api.openai.com/v1");
+        if unconfigured {
+            let bridge_info = state
+                .llm_bridge
+                .list_providers()
+                .into_iter()
+                .find(|p| p.id == pid);
+            if let Some(bp) = bridge_info {
+                ai_cfg.llm_provider = format!("bridge:{}", bp.id);
+                ai_cfg.llm_base_url = format!("http://127.0.0.1:{}/v1", bp.port);
+                ai_cfg.llm_api_key = bp.api_key;
+                ai_cfg.llm_model = bp.default_model;
+                if crate::ai_agent::save_ai_mcp_config(&state.db, &ai_cfg).is_ok() {
+                    let _ = app.emit("ai_mcp_config_updated", &ai_cfg);
+                }
+            }
+        }
     } else {
         state.llm_bridge.stop_provider_server(&pid);
     }
 
     Ok(state.llm_bridge.list_providers())
+}
+
+#[tauri::command]
+pub async fn install_llm_bridge_cli(
+    app: AppHandle,
+    state: State<'_, Arc<crate::state::AppState>>,
+    provider_id: String,
+) -> Result<Value, String> {
+    let pid = provider_id.trim().to_lowercase();
+    let st = state.inner().clone();
+    let app_clone = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let fresh_path = get_fresh_system_path();
+        let output = match pid.as_str() {
+            "agy" => {
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    std::process::Command::new("powershell")
+                        .args([
+                            "-NoProfile",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-Command",
+                            "irm https://antigravity.google/cli/install.ps1 | iex",
+                        ])
+                        .env("PATH", &fresh_path)
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    std::process::Command::new("bash")
+                        .args([
+                            "-lc",
+                            "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+                        ])
+                        .env("PATH", &fresh_path)
+                        .output()
+                }
+            }
+            "claude" => run_hidden_command_with_optional_stdin(
+                "npm",
+                &["install", "-g", "@anthropic-ai/claude-code"],
+                None,
+            ),
+            "codex" => run_hidden_command_with_optional_stdin(
+                "npm",
+                &["install", "-g", "@openai/codex"],
+                None,
+            ),
+            "gemini" => run_hidden_command_with_optional_stdin(
+                "npm",
+                &["install", "-g", "@google/gemini-cli"],
+                None,
+            ),
+            "opencode" => run_hidden_command_with_optional_stdin(
+                "npm",
+                &["install", "-g", "opencode-ai"],
+                None,
+            ),
+            _ => {
+                return Err(format!("No automatic installer configured for '{}'", pid));
+            }
+        }
+        .map_err(|e| format!("Failed to start installer (ensure PowerShell/curl/npm is available): {}", e))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let providers = st.llm_bridge.list_providers();
+        st.llm_bridge.persist_to_db(&st.db);
+        let _ = app_clone.emit("llm_bridge_status_changed", &providers);
+
+        if output.status.success() {
+            Ok(json!({
+                "ok": true,
+                "message": if stdout.is_empty() { "CLI installed successfully.".to_string() } else { stdout.chars().take(400).collect::<String>() },
+                "providers": providers,
+            }))
+        } else {
+            let err_msg = if !stderr.is_empty() { stderr } else { stdout };
+            Err(format!("Installer exited with error: {}", err_msg.chars().take(500).collect::<String>()))
+        }
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command]

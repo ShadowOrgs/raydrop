@@ -160,12 +160,16 @@ pub fn logout_cloud_session(state: State<'_, Arc<AppState>>) -> Result<AppSettin
 
 #[tauri::command]
 pub async fn sync_cloud_data_to_local(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     my_devices: Vec<CloudDeviceItem>,
     contacts: Vec<CloudContactItem>,
 ) -> Result<Vec<Contact>, String> {
     let st = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    let app_clone = app.clone();
+    let online_peer_ids = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let online_peer_ids_clone = online_peer_ids.clone();
+    let res = tokio::task::spawn_blocking(move || {
         let now = now_unix_secs();
 
         // 1. Upsert all other devices belonging to the user's own account (My Devices / Tailnet)
@@ -238,7 +242,13 @@ pub async fn sync_cloud_data_to_local(
                     network_type: net_type,
                     last_known_ip: last_ip,
                     last_known_port: last_port,
-                    trust_level: contact_group.trust_level.clone(),
+                    trust_level: if existing.as_ref().map(|c| c.trust_level.as_str()) == Some("trusted_auto_accept")
+                        && contact_group.trust_level != "blocked"
+                    {
+                        "trusted_auto_accept".to_string()
+                    } else {
+                        contact_group.trust_level.clone()
+                    },
                     is_online: dev.is_online,
                     last_seen_at: now,
                     created_at: now,
@@ -248,6 +258,11 @@ pub async fn sync_cloud_data_to_local(
                     mesh_status: existing.as_ref().map(|c| c.mesh_status.clone()).unwrap_or_else(|| "none".to_string()),
                     app_version: existing.as_ref().and_then(|c| c.app_version.clone()),
                 };
+                if c.is_online {
+                    if let Ok(mut guard) = online_peer_ids_clone.lock() {
+                        guard.push(c.device_id.clone());
+                    }
+                }
                 let _ = st.db.upsert_contact(&c);
             }
         }
@@ -255,7 +270,14 @@ pub async fn sync_cloud_data_to_local(
         st.db.list_contacts()
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| format!("Task join error: {e}"))?;
+
+    if let Ok(ids) = online_peer_ids.lock() {
+        for pid in ids.iter() {
+            flush_pending_for_peer(&app_clone, state.inner(), pid);
+        }
+    }
+    res
 }
 
 #[tauri::command]
@@ -547,8 +569,16 @@ pub async fn initiate_transfer(
     state: State<'_, Arc<AppState>>,
     target_device_id: String,
     file_paths: Vec<String>,
+    chat_attachment: Option<bool>,
 ) -> Result<String, String> {
-    initiate_peer_transfer(app, state.inner().clone(), target_device_id, file_paths).await
+    crate::network::transport::initiate_peer_transfer_with_options(
+        app,
+        state.inner().clone(),
+        target_device_id,
+        file_paths,
+        chat_attachment.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2767,6 +2797,28 @@ pub fn send_group_chat_message(
         None
     };
 
+    let mut enriched_files_json = files_json.clone();
+    let mut attached_paths: Vec<String> = Vec::new();
+    if let Some(ref fj) = files_json {
+        if let Ok(mut items) = serde_json::from_str::<Vec<serde_json::Value>>(fj) {
+            for item in items.iter_mut() {
+                if let Some(p_str) = item.get("path").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                    if !p_str.is_empty() {
+                        attached_paths.push(p_str.clone());
+                        if let Ok(meta) = std::fs::metadata(&p_str) {
+                            if let Some(obj) = item.as_object_mut() {
+                                obj.insert("size".to_string(), serde_json::json!(meta.len()));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(s) = serde_json::to_string(&items) {
+                enriched_files_json = Some(s);
+            }
+        }
+    }
+
     let chat_msg = ChatMessage {
         id: msg_id.clone(),
         peer_device_id: group_id.clone(),
@@ -2774,7 +2826,7 @@ pub fn send_group_chat_message(
         content: content.clone(),
         msg_type: effective_type.clone(),
         transfer_session_id: None,
-        files_json: files_json.clone(),
+        files_json: enriched_files_json.clone(),
         is_read: true,
         created_at: now,
         sender_device_id: Some(my_id.clone()),
@@ -2795,7 +2847,7 @@ pub fn send_group_chat_message(
         "from_avatar_data": my_avatar_b64,
         "content": content,
         "msg_type": effective_type,
-        "files_json": files_json,
+        "files_json": enriched_files_json,
         "created_at": now
     })
     .to_string();
@@ -2804,6 +2856,22 @@ pub fn send_group_chat_message(
     for m in &group.members {
         if m.device_id != my_id {
             send_raw_packet_to_device(&state_arc, &m.device_id, &format!("chat:{msg_id}"), &payload_obj);
+            if !attached_paths.is_empty() {
+                let app_c = app.clone();
+                let st_c = state_arc.clone();
+                let member_dev = m.device_id.clone();
+                let paths_c = attached_paths.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = crate::network::transport::initiate_peer_transfer_with_options(
+                        app_c,
+                        st_c,
+                        member_dev,
+                        paths_c,
+                        true,
+                    )
+                    .await;
+                });
+            }
         }
     }
 
@@ -3583,15 +3651,14 @@ pub async fn send_meeting_signal(
     };
 
     // 2. Also send directly via LAN TCP if contact has known local IP/port
-    let mut has_lan_target = false;
+    let mut lan_sent = false;
     if let Ok(Some(contact)) = state.db.get_contact(&target_device_id) {
         if let (Some(ip), Some(port)) = (contact.last_known_ip, contact.last_known_port) {
-            has_lan_target = true;
             let target_addr = format!("{}:{}", ip, port);
             let my_dev_id = state.identity.device_id.clone();
             let sid = session_id.clone();
             let p_clone = payload.clone();
-            tauri::async_runtime::spawn(async move {
+            let send_lan = async move {
                 if let Ok(Ok(mut stream)) = tokio::time::timeout(
                     std::time::Duration::from_millis(1500),
                     tokio::net::TcpStream::connect(&target_addr),
@@ -3607,18 +3674,30 @@ pub async fn send_meeting_signal(
                     if let Ok(data) = serde_json::to_vec(&packet_val) {
                         let len_prefix = (data.len() as u32).to_be_bytes();
                         use tokio::io::AsyncWriteExt;
-                        let _ = stream.write_all(&len_prefix).await;
-                        let _ = stream.write_all(&data).await;
+                        if stream.write_all(&len_prefix).await.is_ok()
+                            && stream.write_all(&data).await.is_ok()
+                        {
+                            return true;
+                        }
                     }
                 }
-            });
+                false
+            };
+            if sent_via_relay {
+                tauri::async_runtime::spawn(async move {
+                    let _ = send_lan.await;
+                });
+            } else {
+                // When WAN relay is down, await LAN TCP so caller gets an honest error if LAN also fails
+                lan_sent = send_lan.await;
+            }
         }
     }
 
-    if sent_via_relay || has_lan_target {
+    if sent_via_relay || lan_sent {
         Ok(())
     } else {
-        Err("Signaling server is not connected yet. Retrying...".to_string())
+        Err("Signaling server is not connected and LAN peer is unreachable. Retrying...".to_string())
     }
 }
 

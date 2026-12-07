@@ -8,7 +8,6 @@ import { playAppSound } from './presence';
 // ICE Servers for WebRTC peer connection (STUN + OpenRelay TURN/TURNS fallback for WAN/CGNAT/Tailscale)
 const ICE_SERVERS: RTCConfiguration = {
   iceServers: [
-    { urls: 'stun:stun.raydrop.web.id:3478' },
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     {
@@ -27,7 +26,7 @@ const ICE_SERVERS: RTCConfiguration = {
       credential: 'openrelayproject',
     },
   ],
-  iceCandidatePoolSize: 6,
+  iceCandidatePoolSize: 4,
 };
 
 export interface RemoteSessionInfo {
@@ -84,8 +83,10 @@ let pendingIceCandidates: RTCIceCandidateInit[] = [];
 let isListenerInitialized = false;
 let authTimeoutTimer: any = null;
 let authRetryTimer2: any = null;
+let offerWaitTimer: any = null;
 let iceWatchdogTimer: any = null;
 const recentSignalKeys = new Set<string>();
+const seenIceCandidates = new Set<string>();
 
 function isDuplicateSignal(sessionId: string, type: string): boolean {
   if (type === 'remote_webrtc_candidate') return false;
@@ -108,6 +109,10 @@ function clearAuthTimer() {
   if (authRetryTimer2) {
     clearTimeout(authRetryTimer2);
     authRetryTimer2 = null;
+  }
+  if (offerWaitTimer) {
+    clearTimeout(offerWaitTimer);
+    offerWaitTimer = null;
   }
 }
 
@@ -174,6 +179,7 @@ export function initRemoteDesktopListener() {
 
     // 2. Client receives authentication rejection
     if (payload.type === 'remote_auth_rejected') {
+      if (currentSession && currentSession.sessionId !== rawSessionId) return;
       clearAuthTimer();
       cleanupPeerConnection();
       activeRemoteSession.set(null);
@@ -184,25 +190,61 @@ export function initRemoteDesktopListener() {
 
     // 3. Client receives authentication acceptance -> awaiting WebRTC offer
     if (payload.type === 'remote_auth_accepted') {
+      if (!currentSession || currentSession.sessionId !== rawSessionId) return;
       clearAuthTimer();
-      remoteConnectionStatus.set('connecting');
+      // Guard against dual-path out-of-order delivery: if offer/track already arrived and set 'connected', don't revert to 'connecting'
+      if (get(remoteConnectionStatus) !== 'connected' && !activePeerConnection?.remoteDescription) {
+        remoteConnectionStatus.set('connecting');
+        offerWaitTimer = setTimeout(() => {
+          const sess = get(activeRemoteSession);
+          if (
+            sess?.sessionId === rawSessionId &&
+            get(remoteConnectionStatus) === 'connecting' &&
+            !activePeerConnection?.remoteDescription
+          ) {
+            cleanupPeerConnection();
+            activeRemoteSession.set(null);
+            remoteConnectionStatus.set('error');
+            remoteErrorMessage.set('Host accepted authentication, but the P2P video offer was not received in time. Please retry.');
+          }
+        }, 35000);
+      }
       return;
     }
 
     // 4. Client receives WebRTC offer from host
     if (payload.type === 'remote_webrtc_offer') {
-      await handleIncomingOffer(from_device_id, rawSessionId, payload.sdp);
+      if (currentSession && currentSession.sessionId !== rawSessionId) return;
+      clearAuthTimer();
+      try {
+        await handleIncomingOffer(from_device_id, rawSessionId, payload.sdp);
+      } catch (err: any) {
+        console.error('Failed to handle remote WebRTC offer:', err);
+        cleanupPeerConnection();
+        activeRemoteSession.set(null);
+        remoteConnectionStatus.set('error');
+        remoteErrorMessage.set(`Failed to negotiate P2P video offer: ${err?.message || String(err)}`);
+      }
       return;
     }
 
     // 5. Host receives WebRTC answer from client
     if (payload.type === 'remote_webrtc_answer') {
-      await handleIncomingAnswer(payload.sdp);
+      if (currentSession && currentSession.sessionId !== rawSessionId) return;
+      try {
+        await handleIncomingAnswer(payload.sdp);
+      } catch (err: any) {
+        console.error('Failed to handle remote WebRTC answer:', err);
+      }
       return;
     }
 
     // 6. ICE candidate exchange
     if (payload.type === 'remote_webrtc_candidate') {
+      if (currentSession && currentSession.sessionId !== rawSessionId) return;
+      const candKey = `${rawSessionId}:${payload.candidate?.candidate || ''}:${payload.candidate?.sdpMid || ''}:${payload.candidate?.sdpMLineIndex ?? ''}`;
+      if (seenIceCandidates.has(candKey)) return;
+      seenIceCandidates.add(candKey);
       await handleIncomingIceCandidate(payload.candidate);
       return;
     }
@@ -1342,8 +1384,7 @@ async function handleIncomingOffer(
   iceWatchdogTimer = setTimeout(() => {
     if (
       activePeerConnection === pc &&
-      pc.connectionState !== 'connected' &&
-      activeDataChannel?.readyState !== 'open'
+      (pc.connectionState !== 'connected' || activeDataChannel?.readyState !== 'open')
     ) {
       const state = `ICE=${pc.iceConnectionState}, PC=${pc.connectionState}, DC=${activeDataChannel?.readyState || 'none'}`;
       cleanupPeerConnection();
@@ -1519,6 +1560,12 @@ function setupClientDataChannel(dc: RTCDataChannel) {
     }
     remoteDebugInfo.set('Connected');
     remoteConnectionStatus.set('connected');
+    // Send an immediate ping so latency & overlay clear without waiting 2s
+    try {
+      if (dc.readyState === 'open') {
+        dc.send(JSON.stringify({ t: 'ping', time: Date.now() }));
+      }
+    } catch (_) {}
     // Start periodic ping to measure latency
     if (pingInterval) clearInterval(pingInterval);
     let prevStatsBytes = 0;
@@ -1813,6 +1860,7 @@ function cleanupPeerConnection() {
   remoteCursorShape.set('default');
   remoteDebugInfo.set('');
   pendingIceCandidates = [];
+  seenIceCandidates.clear();
 }
 
 export function disconnectRemoteSession() {

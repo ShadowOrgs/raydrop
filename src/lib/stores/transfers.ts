@@ -59,15 +59,15 @@ export function removeTransferRecord(id: string) {
 
 export function clearCompletedTransfers() {
   transfers.update((list) =>
-    list.filter((t) => t.status === 'in_progress' || t.status === 'paused')
+    list.filter((t) => t.status === 'in_progress' || t.status === 'paused' || t.status === 'queued')
   );
 }
 
 export const activeTransfers = derived(transfers, ($transfers) =>
-  $transfers.filter((t) => t.status === 'in_progress' || t.status === 'paused')
+  $transfers.filter((t) => t.status === 'in_progress' || t.status === 'paused' || t.status === 'queued')
 );
 
 export const historicalTransfers = derived(transfers, ($transfers) =>
-  $transfers.filter((t) => t.status !== 'in_progress' && t.status !== 'paused')
+  $transfers.filter((t) => t.status !== 'in_progress' && t.status !== 'paused' && t.status !== 'queued')
 );
 

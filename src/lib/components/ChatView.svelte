@@ -1332,11 +1332,14 @@
 
       if (filesToAttach.length > 0) {
         msgType = "file_transfer";
-        // 1. Initiate accelerated P2P transfer session in Raydrop backend
-        transferSessionId = await raydropApi.initiateTransfer(
-          $activeChatPeerId,
-          filesToAttach,
-        );
+        if (!isGroupChat) {
+          // 1. Initiate accelerated P2P transfer session (auto-accepted on chat)
+          transferSessionId = await raydropApi.initiateTransfer(
+            $activeChatPeerId,
+            filesToAttach,
+            true,
+          );
+        }
 
         const filesMeta: ChatFileItem[] = filesToAttach.map((fp) => ({
           name: getBaseName(fp),
@@ -1358,6 +1361,7 @@
           $activeChatPeerId,
           contentToSend,
           msgType,
+          filesJson,
         );
         handleOutgoingChatMessage(sentMsg);
       } else {

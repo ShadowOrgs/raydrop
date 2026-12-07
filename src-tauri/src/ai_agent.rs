@@ -1267,6 +1267,7 @@ pub async fn raybot_remote_send_message(
     let payload_hex = hex::encode(payload.to_string().as_bytes());
     let relay_msg = json!({
         "type": "RELAY_CONTROL",
+        "from_device_id": state.identity.device_id,
         "target_device_id": target_device_id,
         "session_id": format!("raybot:{}", req_id),
         "payload_json": payload_hex,
@@ -1288,13 +1289,13 @@ pub async fn raybot_remote_send_message(
         return Err("WAN Signaling is offline; cannot reach target device.".to_string());
     }
 
-    let res = tokio::time::timeout(std::time::Duration::from_secs(120), rx)
+    let res = tokio::time::timeout(std::time::Duration::from_secs(240), rx)
         .await
         .map_err(|_| {
             if let Ok(mut pending) = state.pending_raybot_remote.lock() {
                 pending.remove(&req_id);
             }
-            "Remote RayBot timed out after 120s.".to_string()
+            "Remote RayBot timed out after 240s.".to_string()
         })?
         .map_err(|_| "Remote RayBot channel closed.".to_string())??;
 
@@ -1328,6 +1329,118 @@ pub async fn raybot_remote_send_message(
 }
 
 #[tauri::command]
+pub async fn raybot_remote_get_projects_overview(
+    state: tauri::State<'_, Arc<AppState>>,
+    target_device_id: String,
+) -> Result<crate::project_workspace::ProjectsOverview, String> {
+    let req_id = format!("rbp_{}", uuid::Uuid::new_v4().simple());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut pending = state.pending_fs_requests.lock().map_err(|e| e.to_string())?;
+        pending.insert(req_id.clone(), tx);
+    }
+
+    let payload = json!({
+        "kind": "RAYBOT_REMOTE_PROJECTS_REQ",
+        "req_id": req_id,
+    });
+    let payload_hex = hex::encode(payload.to_string().as_bytes());
+    let relay_msg = json!({
+        "type": "RELAY_CONTROL",
+        "from_device_id": state.identity.device_id,
+        "target_device_id": target_device_id,
+        "session_id": format!("raybot:{}", req_id),
+        "payload_json": payload_hex,
+    });
+
+    let sent = state
+        .signaling_tx
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|tx| tx.send(relay_msg.to_string()).is_ok()))
+        .unwrap_or(false);
+    if !sent {
+        if let Ok(mut pending) = state.pending_fs_requests.lock() {
+            pending.remove(&req_id);
+        }
+        return Err("WAN Signaling is offline; cannot fetch remote projects.".to_string());
+    }
+
+    let val = tokio::time::timeout(std::time::Duration::from_secs(15), rx)
+        .await
+        .map_err(|_| {
+            if let Ok(mut pending) = state.pending_fs_requests.lock() {
+                pending.remove(&req_id);
+            }
+            "Timed out fetching projects from remote PC.".to_string()
+        })?
+        .map_err(|_| "Remote project channel closed.".to_string())?;
+
+    if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
+        return Err(err.to_string());
+    }
+    serde_json::from_value(val.get("overview").cloned().unwrap_or(val))
+        .map_err(|e| format!("Invalid remote projects response: {}", e))
+}
+
+#[tauri::command]
+pub async fn raybot_remote_select_project(
+    state: tauri::State<'_, Arc<AppState>>,
+    target_device_id: String,
+    name: String,
+) -> Result<crate::project_workspace::ProjectsOverview, String> {
+    let req_id = format!("rbp_{}", uuid::Uuid::new_v4().simple());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut pending = state.pending_fs_requests.lock().map_err(|e| e.to_string())?;
+        pending.insert(req_id.clone(), tx);
+    }
+
+    let payload = json!({
+        "kind": "RAYBOT_REMOTE_SELECT_PROJECT_REQ",
+        "req_id": req_id,
+        "name": name,
+    });
+    let payload_hex = hex::encode(payload.to_string().as_bytes());
+    let relay_msg = json!({
+        "type": "RELAY_CONTROL",
+        "from_device_id": state.identity.device_id,
+        "target_device_id": target_device_id,
+        "session_id": format!("raybot:{}", req_id),
+        "payload_json": payload_hex,
+    });
+
+    let sent = state
+        .signaling_tx
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|tx| tx.send(relay_msg.to_string()).is_ok()))
+        .unwrap_or(false);
+    if !sent {
+        if let Ok(mut pending) = state.pending_fs_requests.lock() {
+            pending.remove(&req_id);
+        }
+        return Err("WAN Signaling is offline; cannot select remote project.".to_string());
+    }
+
+    let val = tokio::time::timeout(std::time::Duration::from_secs(15), rx)
+        .await
+        .map_err(|_| {
+            if let Ok(mut pending) = state.pending_fs_requests.lock() {
+                pending.remove(&req_id);
+            }
+            "Timed out selecting project on remote PC.".to_string()
+        })?
+        .map_err(|_| "Remote project channel closed.".to_string())?;
+
+    if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
+        return Err(err.to_string());
+    }
+    serde_json::from_value(val.get("overview").cloned().unwrap_or(val))
+        .map_err(|e| format!("Invalid remote projects response: {}", e))
+}
+
+#[tauri::command]
 pub fn broadcast_rayamp_activity(
     state: tauri::State<'_, Arc<AppState>>,
     target_device_ids: Vec<String>,
@@ -1352,6 +1465,7 @@ pub fn broadcast_rayamp_activity(
                 }
                 let msg = json!({
                     "type": "RELAY_CONTROL",
+                    "from_device_id": state.identity.device_id,
                     "target_device_id": target_id,
                     "session_id": "rayamp:activity",
                     "payload_json": payload_hex,

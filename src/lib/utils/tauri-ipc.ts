@@ -608,8 +608,8 @@ export const raydropApi = {
     trustLevel: Contact['trust_level'],
     userEmail?: string | null
   ) => invoke<void>('update_contact_trust', { deviceId, trustLevel, userEmail }),
-  initiateTransfer: (targetDeviceId: string, filePaths: string[]) =>
-    invoke<string>('initiate_transfer', { targetDeviceId, filePaths }),
+  initiateTransfer: (targetDeviceId: string, filePaths: string[], chatAttachment?: boolean) =>
+    invoke<string>('initiate_transfer', { targetDeviceId, filePaths, chatAttachment }),
   resumeTransfer: (sessionId: string) =>
     invoke<string>('resume_transfer', { sessionId }),
   pauseTransfer: (sessionId: string) =>

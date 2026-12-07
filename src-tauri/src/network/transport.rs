@@ -222,6 +222,8 @@ struct HelloFrame {
     ed25519_pubkey: String,
     x25519_ephemeral_pubkey: String,
     signature: String,
+    #[serde(default)]
+    is_chat_attachment: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1221,10 +1223,10 @@ where
             accepted: true,
             target_directory: Some(saved_dir.clone()),
         }
-    } else if trust_level == "trusted_auto_accept" {
+    } else if trust_level == "trusted_auto_accept" || hello.is_chat_attachment {
         info!(
-            "Auto-accepting incoming transfer session {} from trusted peer {} ({})",
-            hello.session_id, hello.sender_alias, hello.sender_device_id
+            "Auto-accepting incoming transfer session {} from {} ({}) [chat_attachment={}]",
+            hello.session_id, hello.sender_alias, hello.sender_device_id, hello.is_chat_attachment
         );
         let size_str = format_bytes_human(manifest.total_size_bytes);
         notify_os(
@@ -2039,7 +2041,17 @@ pub async fn initiate_peer_transfer(
     target_device_id: String,
     file_paths: Vec<String>,
 ) -> Result<String, String> {
-    start_or_resume_transfer(app, state, None, target_device_id, file_paths).await
+    start_or_resume_transfer(app, state, None, target_device_id, file_paths, false).await
+}
+
+pub async fn initiate_peer_transfer_with_options(
+    app: AppHandle,
+    state: Arc<AppState>,
+    target_device_id: String,
+    file_paths: Vec<String>,
+    is_chat_attachment: bool,
+) -> Result<String, String> {
+    start_or_resume_transfer(app, state, None, target_device_id, file_paths, is_chat_attachment).await
 }
 
 pub async fn resume_peer_transfer(
@@ -2066,12 +2078,14 @@ pub async fn resume_peer_transfer(
         .ok_or_else(|| "This transfer does not have local source paths to resume".to_string())?;
     let file_paths: Vec<String> =
         serde_json::from_str(&source_json).map_err(|e| e.to_string())?;
+    let is_chat = state.db.has_chat_message_for_transfer(&session_id);
     start_or_resume_transfer(
         app,
         state,
         Some(session_id),
         existing.peer_device_id,
         file_paths,
+        is_chat,
     )
     .await
 }
@@ -2082,6 +2096,7 @@ async fn start_or_resume_transfer(
     existing_session_id: Option<String>,
     target_device_id: String,
     file_paths: Vec<String>,
+    is_chat_attachment: bool,
 ) -> Result<String, String> {
     let contact = match state.db.get_contact(&target_device_id)? {
         Some(c) => c,
@@ -2197,6 +2212,7 @@ async fn start_or_resume_transfer(
                 total_bytes,
                 source_paths_json.clone(),
                 cancel_flag.clone(),
+                is_chat_attachment,
             )
             .await
             {
@@ -2235,14 +2251,15 @@ async fn start_or_resume_transfer(
                         }
                     }
 
-                    if is_permanent_error || attempt >= max_attempts {
+                    let lower_err = e.to_lowercase();
+                    let is_peer_offline = !is_permanent_error
+                        && (lower_err.contains("offline")
+                            || lower_err.contains("timed out")
+                            || lower_err.contains("connection refused"));
+
+                    if is_permanent_error || attempt >= max_attempts || (is_peer_offline && attempt >= 2) {
                         if let Ok(Some(mut rec)) = state_c.db.get_transfer(&sid_c) {
                             let peer_id = rec.peer_device_id.clone();
-                            let lower_err = e.to_lowercase();
-                            let is_peer_offline = !is_permanent_error
-                                && (lower_err.contains("offline")
-                                    || lower_err.contains("timed out")
-                                    || lower_err.contains("connection refused"));
                             if is_peer_offline {
                                 rec.status = "queued".to_string();
                                 rec.error_reason = Some("Waiting for peer to come online...".to_string());
@@ -2252,13 +2269,15 @@ async fn start_or_resume_transfer(
                             }
                             let _ = state_c.db.upsert_transfer(&rec);
                             let _ = app_c.emit("transfer_state_changed", &rec);
-                            crate::commands::send_transfer_control(
-                                &state_c,
-                                &sid_c,
-                                &peer_id,
-                                "TRANSFER_FAILED",
-                                Some(&e),
-                            );
+                            if !is_peer_offline {
+                                crate::commands::send_transfer_control(
+                                    &state_c,
+                                    &sid_c,
+                                    &peer_id,
+                                    "TRANSFER_FAILED",
+                                    Some(&e),
+                                );
+                            }
                         }
                         break;
                     }
@@ -2297,6 +2316,7 @@ async fn run_outgoing_session(
     total_bytes: u64,
     source_paths_json: Option<String>,
     cancel_flag: Arc<AtomicBool>,
+    is_chat_attachment: bool,
 ) -> Result<(), String> {
     // Refresh latest known contact info from DB in case mDNS or Signaling updated IP/Port
     let fresh_contact = state
@@ -2330,6 +2350,7 @@ async fn run_outgoing_session(
                 reader,
                 writer,
                 "lan_direct".to_string(),
+                is_chat_attachment,
             )
             .await;
         }
@@ -2418,6 +2439,7 @@ async fn run_outgoing_session(
                     reader,
                     writer,
                     "lan_direct".to_string(),
+                    is_chat_attachment,
                 )
                 .await;
             }
@@ -2446,6 +2468,7 @@ async fn run_outgoing_session(
                     recv_stream,
                     send_stream,
                     "wan_p2p".to_string(),
+                    is_chat_attachment,
                 )
                 .await;
             } else {
@@ -2485,6 +2508,7 @@ async fn run_outgoing_session(
                                     recv_stream,
                                     send_stream,
                                     "wan_p2p".to_string(),
+                                    is_chat_attachment,
                                 )
                                 .await;
                             }
@@ -2533,6 +2557,7 @@ async fn run_outgoing_session(
         relay_reader,
         relay_writer,
         "wan_p2p".to_string(),
+        is_chat_attachment,
     )
     .await
 }
@@ -2551,6 +2576,7 @@ async fn stream_outgoing_files<R, W>(
     mut reader: R,
     mut writer: W,
     network_route: String,
+    is_chat_attachment: bool,
 ) -> Result<(), String>
 where
     R: AsyncRead + Unpin,
@@ -2573,11 +2599,17 @@ where
         ed25519_pubkey: state.identity.public_hex(),
         x25519_ephemeral_pubkey: my_eph_hex,
         signature: sig,
+        is_chat_attachment,
     };
     write_json_packet(&mut writer, &hello).await?;
 
-    // Step 2: Receive & Verify HELLO_ACK
-    let hello_ack: HelloAckFrame = read_json_packet(&mut reader).await?;
+    // Step 2: Receive & Verify HELLO_ACK (with timeout so offline relay fallback doesn't hang forever)
+    let hello_ack: HelloAckFrame = tokio::time::timeout(
+        Duration::from_secs(15),
+        read_json_packet(&mut reader),
+    )
+    .await
+    .map_err(|_| "HELLO_ACK timed out (peer likely offline)".to_string())??;
     if hello_ack.frame_type != "HELLO_ACK" {
         return Err("Expected HELLO_ACK from receiver".to_string());
     }
