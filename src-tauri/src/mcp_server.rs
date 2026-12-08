@@ -253,6 +253,229 @@ pub fn get_mcp_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "finance_record_transaction",
+            "description": "Record a local personal/family finance transaction (expense, income, or wallet transfer) and automatically update wallet balances in RayDrop's local SQLite ledger.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tx_type": { "type": "string", "enum": ["expense", "income", "transfer"], "description": "Transaction type" },
+                    "amount": { "type": "integer", "description": "Positive integer amount in smallest currency unit (e.g. IDR 25000)" },
+                    "wallet_name": { "type": "string", "description": "Source/target wallet name (e.g. Cash, BCA, Mandiri, Gopay, OVO)" },
+                    "to_wallet_name": { "type": "string", "description": "Destination wallet name (required when tx_type is 'transfer')" },
+                    "category": { "type": "string", "description": "Category name (e.g. Makan & Minum, Transportasi, Belanja, Tagihan, Gaji, Bonus, Lainnya)" },
+                    "note": { "type": "string", "description": "Short description/note for this transaction" },
+                    "tx_date": { "type": "string", "description": "Optional YYYY-MM-DD date (defaults to today)" }
+                },
+                "required": ["tx_type", "amount", "wallet_name"]
+            }
+        }),
+        json!({
+            "name": "finance_get_summary",
+            "description": "Get local finance summary (total income, expense, net, category breakdown, and all wallet balances) for today, month, or all time.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "period": { "type": "string", "enum": ["today", "month", "all"], "description": "Summary period (default: month)" }
+                }
+            }
+        }),
+        json!({
+            "name": "finance_list_transactions",
+            "description": "List recent local finance transactions with optional filters.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tx_type": { "type": "string", "description": "Optional filter: expense | income | transfer" },
+                    "wallet_name": { "type": "string", "description": "Optional filter by wallet name" },
+                    "category": { "type": "string", "description": "Optional filter by category" },
+                    "limit": { "type": "integer", "description": "Max rows to return (default 20)" }
+                }
+            }
+        }),
+        json!({
+            "name": "finance_set_wallet",
+            "description": "Create or set the exact balance of a local finance wallet (e.g. Cash, BCA, Gopay).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wallet_name": { "type": "string", "description": "Wallet name" },
+                    "balance": { "type": "integer", "description": "New wallet balance" },
+                    "currency": { "type": "string", "description": "Currency code (default IDR)" }
+                },
+                "required": ["wallet_name", "balance"]
+            }
+        }),
+        json!({
+            "name": "waifu_story_get_state",
+            "description": "Get the current interactive Waifu/Girlfriend Story state, including current Arc & Episode syllabus, scene hook, relationship stage, affection XP, mood, and persistent memories.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "character_key": { "type": "string", "description": "Optional character key (default: 'default')" }
+                }
+            }
+        }),
+        json!({
+            "name": "waifu_story_update_state",
+            "description": "Save Waifu/Girlfriend story progress: add affection XP, save personal memories about the user, update mood/persona/name, or unlock the next episode in the story syllabus.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "character_key": { "type": "string", "description": "Optional character key (default: 'default')" },
+                    "character_name": { "type": "string", "description": "Optional custom character name" },
+                    "persona_archetype": { "type": "string", "description": "Optional archetype: caring | playful | tsundere | kuudere" },
+                    "affection_earned": { "type": "integer", "description": "Affection XP gained in this interaction (e.g. 5-25)" },
+                    "advance_episode": { "type": "boolean", "description": "Set true when the current episode scene reaches a natural milestone to unlock the next episode" },
+                    "mood": { "type": "string", "description": "Current mood (e.g. happy, shy, excited, worried, affectionate)" },
+                    "add_memories": { "type": "array", "items": { "type": "string" }, "description": "New personal facts, preferences, or promises to remember" },
+                    "notes": { "type": "string", "description": "Optional story continuity notes" }
+                }
+            }
+        }),
+        json!({
+            "name": "devops_ssh_list",
+            "description": "List all configured DevOps SSH servers and groups (passwords masked).",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "devops_ssh_save",
+            "description": "Create or update a DevOps SSH server configuration.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Optional existing server ID to update" },
+                    "name": { "type": "string" },
+                    "host": { "type": "string" },
+                    "port": { "type": "integer", "description": "Default 22" },
+                    "username": { "type": "string" },
+                    "auth_type": { "type": "string", "description": "password | key (default: password)" },
+                    "password": { "type": "string" },
+                    "private_key_path": { "type": "string" },
+                    "notes": { "type": "string" }
+                },
+                "required": ["name", "host", "username"]
+            }
+        }),
+        json!({
+            "name": "devops_ssh_health",
+            "description": "Check live SSH server health (kernel, uptime, CPU load, memory, disk).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "server_id": { "type": "string", "description": "SSH server ID from devops_ssh_list" }
+                },
+                "required": ["server_id"]
+            }
+        }),
+        json!({
+            "name": "devops_db_list",
+            "description": "List all DevOps database connections (passwords masked), backup schedules, and recent backup history (showing when each DB was last backed up, file path, size, and status).",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "devops_db_save",
+            "description": "Create or update a DevOps database connection configuration.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Optional existing connection ID to update" },
+                    "name": { "type": "string" },
+                    "db_type": { "type": "string", "description": "mysql | postgres | sqlite" },
+                    "host": { "type": "string" },
+                    "port": { "type": "integer" },
+                    "username": { "type": "string" },
+                    "password": { "type": "string" },
+                    "database_name": { "type": "string" },
+                    "ssh_server_id": { "type": "string", "description": "Optional SSH tunnel server ID" },
+                    "backup_dir": { "type": "string" }
+                },
+                "required": ["name", "db_type"]
+            }
+        }),
+        json!({
+            "name": "devops_db_health",
+            "description": "Check live database connection health, version, uptime, table count, and size.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connection_id": { "type": "string", "description": "Database connection ID from devops_db_list" }
+                },
+                "required": ["connection_id"]
+            }
+        }),
+        json!({
+            "name": "devops_db_backup_now",
+            "description": "Trigger an immediate backup for a saved DevOps database connection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connection_id": { "type": "string", "description": "Database connection ID from devops_db_list" }
+                },
+                "required": ["connection_id"]
+            }
+        }),
+        json!({
+            "name": "devops_db_save_schedule",
+            "description": "Create or update an automatic backup schedule for a DevOps database connection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Optional existing schedule ID to update" },
+                    "connection_id": { "type": "string" },
+                    "interval_minutes": { "type": "integer", "description": "Interval in minutes (e.g. 60, 1440)" },
+                    "cron_expr": { "type": "string", "description": "Optional 5-field cron expression" },
+                    "keep_last": { "type": "integer", "description": "Number of recent backups to retain (default 7)" },
+                    "enabled": { "type": "boolean", "description": "Default true" }
+                },
+                "required": ["connection_id", "interval_minutes"]
+            }
+        }),
+        json!({
+            "name": "devops_db_query_readonly",
+            "description": "Execute a STRICTLY READ-ONLY SQL query (SELECT, SHOW, DESCRIBE, EXPLAIN, PRAGMA) against a saved DevOps database. DROP, DELETE, UPDATE, INSERT, ALTER, TRUNCATE, and write operations are strictly blocked.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connection_id": { "type": "string", "description": "Database connection ID from devops_db_list" },
+                    "sql": { "type": "string", "description": "Read-only SQL query (SELECT/SHOW/DESCRIBE/EXPLAIN/PRAGMA)" }
+                },
+                "required": ["connection_id", "sql"]
+            }
+        }),
+        json!({
+            "name": "devops_uptime_list",
+            "description": "List all configured DevOps uptime monitors with current status, latency, and last check time.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "devops_uptime_save",
+            "description": "Create or update a DevOps uptime monitor.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Optional existing monitor ID to update" },
+                    "name": { "type": "string" },
+                    "monitor_type": { "type": "string", "description": "http | tcp | ping | ssh | db (default http)" },
+                    "target": { "type": "string", "description": "URL, host:port, or monitor target" },
+                    "interval_minutes": { "type": "integer", "description": "Check interval in minutes (default 5)" },
+                    "expected_status": { "type": "integer", "description": "Expected HTTP status code (default 200)" },
+                    "enabled": { "type": "boolean", "description": "Default true" }
+                },
+                "required": ["name", "target"]
+            }
+        }),
+        json!({
+            "name": "devops_uptime_check_now",
+            "description": "Run an immediate uptime check on a specific monitor.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "monitor_id": { "type": "string", "description": "Monitor ID from devops_uptime_list" }
+                },
+                "required": ["monitor_id"]
+            }
+        }),
+        json!({
             "name": "project_get_root",
             "description": "Get the configured projects root directory (defaults to user home), active project, and registered projects count.",
             "inputSchema": { "type": "object", "properties": {} }
@@ -899,6 +1122,628 @@ pub async fn execute_mcp_tool(
                 "current_module": next_module
             }))
             .map_err(|e| e.to_string())
+        }
+        "finance_record_transaction" => {
+            let tx_type = args["tx_type"].as_str().unwrap_or("expense").trim().to_lowercase();
+            let amount = args["amount"].as_i64().unwrap_or(0);
+            let wallet = args["wallet_name"].as_str().unwrap_or("Cash").trim().to_string();
+            let to_wallet = args["to_wallet_name"].as_str().unwrap_or("").trim().to_string();
+            let category = args["category"]
+                .as_str()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Lainnya")
+                .to_string();
+            let note = args["note"].as_str().unwrap_or("").trim().to_string();
+            if amount <= 0 {
+                return Err("`amount` must be > 0".to_string());
+            }
+            if !matches!(tx_type.as_str(), "expense" | "income" | "transfer") {
+                return Err("`tx_type` must be expense, income, or transfer".to_string());
+            }
+            if tx_type == "transfer" && to_wallet.is_empty() {
+                return Err("`to_wallet_name` is required for transfer".to_string());
+            }
+            let now = crate::db::storage::now_unix_secs();
+            let tx_date = args["tx_date"]
+                .as_str()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| unix_secs_to_ymd(now));
+            let id = format!("ftx_{}", uuid::Uuid::new_v4().simple());
+
+            let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO finance_wallets (name, balance, currency, updated_at) VALUES (?1, 0, 'IDR', ?2)",
+                rusqlite::params![wallet, now as i64],
+            );
+            match tx_type.as_str() {
+                "expense" => {
+                    conn.execute(
+                        "UPDATE finance_wallets SET balance = balance - ?1, updated_at = ?2 WHERE name = ?3",
+                        rusqlite::params![amount, now as i64, wallet],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                "income" => {
+                    conn.execute(
+                        "UPDATE finance_wallets SET balance = balance + ?1, updated_at = ?2 WHERE name = ?3",
+                        rusqlite::params![amount, now as i64, wallet],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                "transfer" => {
+                    let _ = conn.execute(
+                        "INSERT OR IGNORE INTO finance_wallets (name, balance, currency, updated_at) VALUES (?1, 0, 'IDR', ?2)",
+                        rusqlite::params![to_wallet, now as i64],
+                    );
+                    conn.execute(
+                        "UPDATE finance_wallets SET balance = balance - ?1, updated_at = ?2 WHERE name = ?3",
+                        rusqlite::params![amount, now as i64, wallet],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    conn.execute(
+                        "UPDATE finance_wallets SET balance = balance + ?1, updated_at = ?2 WHERE name = ?3",
+                        rusqlite::params![amount, now as i64, to_wallet],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                _ => {}
+            }
+
+            conn.execute(
+                "INSERT INTO finance_transactions (id, tx_type, amount, wallet_name, to_wallet_name, category, note, tx_date, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                rusqlite::params![id, tx_type, amount, wallet, to_wallet, category, note, tx_date, now as i64],
+            )
+            .map_err(|e| e.to_string())?;
+
+            let new_balance: i64 = conn
+                .query_row(
+                    "SELECT balance FROM finance_wallets WHERE name = ?1",
+                    rusqlite::params![wallet],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+
+            serde_json::to_string_pretty(&json!({
+                "status": "recorded",
+                "id": id,
+                "tx_type": tx_type,
+                "amount": amount,
+                "wallet_name": wallet,
+                "to_wallet_name": to_wallet,
+                "wallet_balance_after": new_balance,
+                "category": category,
+                "note": note,
+                "tx_date": tx_date
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "finance_get_summary" => {
+            let period = args["period"].as_str().unwrap_or("month").trim().to_lowercase();
+            let today = unix_secs_to_ymd(crate::db::storage::now_unix_secs());
+            let month_prefix = today.get(..7).unwrap_or(&today).to_string();
+            let date_filter = match period.as_str() {
+                "today" => Some(today.clone()),
+                "month" => Some(format!("{month_prefix}%")),
+                _ => None,
+            };
+
+            let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+            let (income, expense) = if let Some(ref pat) = date_filter {
+                let inc: i64 = conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(amount), 0) FROM finance_transactions WHERE tx_type = 'income' AND tx_date LIKE ?1",
+                        rusqlite::params![pat],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                let exp: i64 = conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(amount), 0) FROM finance_transactions WHERE tx_type = 'expense' AND tx_date LIKE ?1",
+                        rusqlite::params![pat],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                (inc, exp)
+            } else {
+                let inc: i64 = conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(amount), 0) FROM finance_transactions WHERE tx_type = 'income'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                let exp: i64 = conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(amount), 0) FROM finance_transactions WHERE tx_type = 'expense'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                (inc, exp)
+            };
+
+            let mut wallets = Vec::new();
+            let mut total_balance = 0i64;
+            if let Ok(mut stmt) = conn.prepare("SELECT name, balance, currency FROM finance_wallets ORDER BY name ASC") {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+                }) {
+                    for w in rows.flatten() {
+                        total_balance += w.1;
+                        wallets.push(json!({ "name": w.0, "balance": w.1, "currency": w.2 }));
+                    }
+                }
+            }
+
+            let mut categories = Vec::new();
+            let cat_sql = if date_filter.is_some() {
+                "SELECT category, SUM(amount) as total FROM finance_transactions WHERE tx_type = 'expense' AND tx_date LIKE ?1 GROUP BY category ORDER BY total DESC LIMIT 12"
+            } else {
+                "SELECT category, SUM(amount) as total FROM finance_transactions WHERE tx_type = 'expense' GROUP BY category ORDER BY total DESC LIMIT 12"
+            };
+            if let Ok(mut stmt) = conn.prepare(cat_sql) {
+                let map_cat = |r: &rusqlite::Row| -> rusqlite::Result<(String, i64)> {
+                    Ok((r.get(0)?, r.get(1)?))
+                };
+                if let Some(ref pat) = date_filter {
+                    if let Ok(rows) = stmt.query_map(rusqlite::params![pat], map_cat) {
+                        categories = rows
+                            .flatten()
+                            .map(|(c, t)| json!({ "category": c, "total": t }))
+                            .collect();
+                    }
+                } else if let Ok(rows) = stmt.query_map([], map_cat) {
+                    categories = rows
+                        .flatten()
+                        .map(|(c, t)| json!({ "category": c, "total": t }))
+                        .collect();
+                }
+            }
+
+            serde_json::to_string_pretty(&json!({
+                "period": period,
+                "total_income": income,
+                "total_expense": expense,
+                "net": income - expense,
+                "total_wallet_balance": total_balance,
+                "wallets": wallets,
+                "expense_by_category": categories
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "finance_list_transactions" => {
+            let tx_type = args["tx_type"].as_str().unwrap_or("").trim().to_lowercase();
+            let wallet = args["wallet_name"].as_str().unwrap_or("").trim().to_lowercase();
+            let category = args["category"].as_str().unwrap_or("").trim().to_lowercase();
+            let limit = args["limit"].as_u64().unwrap_or(20).min(100) as usize;
+
+            let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+            let mut list = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, tx_type, amount, wallet_name, to_wallet_name, category, note, tx_date, created_at
+                 FROM finance_transactions ORDER BY created_at DESC LIMIT 200",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        if !tx_type.is_empty() && row.1.to_lowercase() != tx_type {
+                            continue;
+                        }
+                        if !wallet.is_empty()
+                            && row.3.to_lowercase() != wallet
+                            && row.4.to_lowercase() != wallet
+                        {
+                            continue;
+                        }
+                        if !category.is_empty() && !row.5.to_lowercase().contains(&category) {
+                            continue;
+                        }
+                        list.push(json!({
+                            "id": row.0,
+                            "tx_type": row.1,
+                            "amount": row.2,
+                            "wallet_name": row.3,
+                            "to_wallet_name": row.4,
+                            "category": row.5,
+                            "note": row.6,
+                            "tx_date": row.7,
+                            "created_at": row.8
+                        }));
+                        if list.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+            }
+            serde_json::to_string_pretty(&list).map_err(|e| e.to_string())
+        }
+        "finance_set_wallet" => {
+            let wallet = args["wallet_name"].as_str().unwrap_or("Cash").trim().to_string();
+            let balance = args["balance"].as_i64().unwrap_or(0);
+            let currency = args["currency"].as_str().unwrap_or("IDR").trim().to_string();
+            let now = crate::db::storage::now_unix_secs() as i64;
+            let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO finance_wallets (name, balance, currency, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(name) DO UPDATE SET balance = excluded.balance, currency = excluded.currency, updated_at = excluded.updated_at",
+                rusqlite::params![wallet, balance, currency, now],
+            )
+            .map_err(|e| e.to_string())?;
+            serde_json::to_string_pretty(&json!({
+                "status": "updated",
+                "wallet_name": wallet,
+                "balance": balance,
+                "currency": currency
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "waifu_story_get_state" => {
+            let key = args["character_key"]
+                .as_str()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "default".to_string());
+            let now = crate::db::storage::now_unix_secs() as i64;
+            let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO waifu_story_progress
+                 (character_key, character_name, persona_archetype, current_arc, current_episode, affection_xp, mood, relationship_stage, memories_json, completed_episodes_json, notes, updated_at)
+                 VALUES (?1, 'Aina', 'caring', 1, 1, 0, 'happy', 'Strangers', '[]', '[]', '', ?2)",
+                rusqlite::params![key, now],
+            );
+            let row: (String, String, i64, i64, i64, String, String, String, String, String) = conn
+                .query_row(
+                    "SELECT character_name, persona_archetype, current_arc, current_episode, affection_xp, mood, relationship_stage, memories_json, completed_episodes_json, notes
+                     FROM waifu_story_progress WHERE character_key = ?1",
+                    rusqlite::params![key],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                            r.get(8)?,
+                            r.get(9)?,
+                        ))
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+
+            let memories: Vec<String> = serde_json::from_str(&row.7).unwrap_or_default();
+            let completed: Vec<String> = serde_json::from_str(&row.8).unwrap_or_default();
+            let episode_info = get_waifu_story_episode(row.2 as u32, row.3 as u32);
+            serde_json::to_string_pretty(&json!({
+                "character_key": key,
+                "character_name": row.0,
+                "persona_archetype": row.1,
+                "current_arc": row.2,
+                "current_episode": row.3,
+                "affection_xp": row.4,
+                "mood": row.5,
+                "relationship_stage": row.6,
+                "memories": memories,
+                "completed_episodes": completed,
+                "notes": row.9,
+                "current_scene": episode_info
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "waifu_story_update_state" => {
+            let key = args["character_key"]
+                .as_str()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "default".to_string());
+            let now = crate::db::storage::now_unix_secs() as i64;
+            let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO waifu_story_progress
+                 (character_key, character_name, persona_archetype, current_arc, current_episode, affection_xp, mood, relationship_stage, memories_json, completed_episodes_json, notes, updated_at)
+                 VALUES (?1, 'Aina', 'caring', 1, 1, 0, 'happy', 'Strangers', '[]', '[]', '', ?2)",
+                rusqlite::params![key, now],
+            );
+            let row: (String, String, i64, i64, i64, String, String, String, String) = conn
+                .query_row(
+                    "SELECT character_name, persona_archetype, current_arc, current_episode, affection_xp, mood, memories_json, completed_episodes_json, notes
+                     FROM waifu_story_progress WHERE character_key = ?1",
+                    rusqlite::params![key],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                            r.get(8)?,
+                        ))
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+
+            let char_name = args["character_name"]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(row.0);
+            let archetype = args["persona_archetype"]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(row.1);
+            let mut arc = (row.2 as u32).clamp(1, 6);
+            let mut ep = (row.3 as u32).clamp(1, 5);
+            let xp = row.4 + args["affection_earned"].as_i64().unwrap_or(10).clamp(0, 100);
+            let mood = args["mood"]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(row.5);
+            let mut memories: Vec<String> = serde_json::from_str(&row.6).unwrap_or_default();
+            if let Some(arr) = args["add_memories"].as_array() {
+                for item in arr {
+                    if let Some(m) = item.as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                        if !memories.iter().any(|e| e.eq_ignore_ascii_case(m)) {
+                            memories.push(m.to_string());
+                        }
+                    }
+                }
+            }
+            if memories.len() > 80 {
+                let drain = memories.len() - 80;
+                memories.drain(0..drain);
+            }
+            let mut completed: Vec<String> = serde_json::from_str(&row.7).unwrap_or_default();
+            let notes = args["notes"]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(row.8);
+
+            if args["advance_episode"].as_bool().unwrap_or(false) {
+                let code = format!("{arc}.{ep}");
+                if !completed.contains(&code) {
+                    completed.push(code);
+                }
+                if ep < 5 {
+                    ep += 1;
+                } else if arc < 6 {
+                    arc += 1;
+                    ep = 1;
+                }
+            }
+
+            let stage = stage_from_affection(xp);
+            let mem_json = serde_json::to_string(&memories).unwrap_or_else(|_| "[]".to_string());
+            let comp_json = serde_json::to_string(&completed).unwrap_or_else(|_| "[]".to_string());
+            conn.execute(
+                "UPDATE waifu_story_progress
+                 SET character_name = ?1, persona_archetype = ?2, current_arc = ?3, current_episode = ?4,
+                     affection_xp = ?5, mood = ?6, relationship_stage = ?7, memories_json = ?8,
+                     completed_episodes_json = ?9, notes = ?10, updated_at = ?11
+                 WHERE character_key = ?12",
+                rusqlite::params![char_name, archetype, arc as i64, ep as i64, xp, mood, stage, mem_json, comp_json, notes, now, key],
+            )
+            .map_err(|e| e.to_string())?;
+
+            let scene = get_waifu_story_episode(arc, ep);
+            serde_json::to_string_pretty(&json!({
+                "status": "updated",
+                "character_key": key,
+                "character_name": char_name,
+                "persona_archetype": archetype,
+                "current_arc": arc,
+                "current_episode": ep,
+                "affection_xp": xp,
+                "mood": mood,
+                "relationship_stage": stage,
+                "memories_count": memories.len(),
+                "completed_episodes": completed,
+                "current_scene": scene
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "devops_ssh_list" => {
+            let mut ws = crate::ssh_manager::list_workspace_db(&state.db)?;
+            for s in &mut ws.servers {
+                if !s.password.is_empty() {
+                    s.password = "***".to_string();
+                }
+            }
+            serde_json::to_string_pretty(&ws).map_err(|e| e.to_string())
+        }
+        "devops_ssh_save" => {
+            let input = crate::ssh_manager::SaveSshServerInput {
+                id: args["id"].as_str().map(|s| s.to_string()),
+                group_id: args["group_id"].as_str().map(|s| s.to_string()),
+                name: args["name"].as_str().unwrap_or("").to_string(),
+                host: args["host"].as_str().unwrap_or("").to_string(),
+                port: args["port"].as_u64().map(|p| p as u16),
+                username: args["username"].as_str().unwrap_or("").to_string(),
+                auth_type: args["auth_type"].as_str().map(|s| s.to_string()),
+                password: args["password"].as_str().map(|s| s.to_string()),
+                private_key_path: args["private_key_path"].as_str().map(|s| s.to_string()),
+                notes: args["notes"].as_str().map(|s| s.to_string()),
+            };
+            let mut saved = crate::ssh_manager::save_server_db(&state.db, input)?;
+            if !saved.password.is_empty() {
+                saved.password = "***".to_string();
+            }
+            serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())
+        }
+        "devops_ssh_health" => {
+            let sid = args["server_id"].as_str().unwrap_or("").trim();
+            if sid.is_empty() {
+                return Err("`server_id` is required".to_string());
+            }
+            let health = crate::ssh_manager::check_server_health_db(&state.db, sid).await?;
+            serde_json::to_string_pretty(&health).map_err(|e| e.to_string())
+        }
+        "devops_db_list" => {
+            let mut conns = crate::db_manager::list_connections(&state.db)?;
+            let schedules = crate::db_manager::list_schedules(&state.db)?;
+            let history = crate::db_manager::list_history(&state.db)?;
+            for c in &mut conns {
+                if !c.password.is_empty() {
+                    c.password = "***".to_string();
+                }
+            }
+            let last_backups: Vec<Value> = conns
+                .iter()
+                .map(|c| {
+                    let latest = history.iter().find(|h| h.connection_id == c.id);
+                    json!({
+                        "connection_id": c.id,
+                        "connection_name": c.name,
+                        "last_backup_at": latest.map(|h| h.created_at),
+                        "last_backup_status": latest.map(|h| h.status.as_str()),
+                        "last_backup_size_bytes": latest.map(|h| h.size_bytes),
+                        "last_backup_file": latest.map(|h| h.file_path.as_str()),
+                    })
+                })
+                .collect();
+            serde_json::to_string_pretty(&json!({
+                "connections": conns,
+                "schedules": schedules,
+                "last_backup_per_connection": last_backups,
+                "recent_history": history.into_iter().take(20).collect::<Vec<_>>()
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "devops_db_save" => {
+            let input = crate::db_manager::SaveDbConnInput {
+                id: args["id"].as_str().map(|s| s.to_string()),
+                group_id: args["group_id"].as_str().map(|s| s.to_string()),
+                name: args["name"].as_str().unwrap_or("").to_string(),
+                db_type: args["db_type"].as_str().unwrap_or("mysql").to_string(),
+                host: args["host"].as_str().map(|s| s.to_string()),
+                port: args["port"].as_u64().map(|p| p as u16),
+                username: args["username"].as_str().map(|s| s.to_string()),
+                password: args["password"].as_str().map(|s| s.to_string()),
+                database_name: args["database_name"].as_str().map(|s| s.to_string()),
+                ssh_server_id: args["ssh_server_id"].as_str().map(|s| s.to_string()),
+                admin_tool: None,
+                backup_dir: args["backup_dir"].as_str().map(|s| s.to_string()),
+            };
+            let mut saved = crate::db_manager::save_connection_db(&state.db, input)?;
+            if !saved.password.is_empty() {
+                saved.password = "***".to_string();
+            }
+            serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())
+        }
+        "devops_db_health" => {
+            let cid = args["connection_id"].as_str().unwrap_or("").trim();
+            if cid.is_empty() {
+                return Err("`connection_id` is required".to_string());
+            }
+            let health = crate::db_manager::check_connection_health_internal(
+                &state.db,
+                &state.db_manager,
+                cid,
+            )
+            .await?;
+            serde_json::to_string_pretty(&health).map_err(|e| e.to_string())
+        }
+        "devops_db_backup_now" => {
+            let cid = args["connection_id"].as_str().unwrap_or("").trim();
+            if cid.is_empty() {
+                return Err("`connection_id` is required".to_string());
+            }
+            let tools = crate::db_manager::detect_tools_status(&state.db_manager);
+            let rec = crate::db_manager::run_backup_for_connection(&state.db, &tools, cid).await?;
+            serde_json::to_string_pretty(&rec).map_err(|e| e.to_string())
+        }
+        "devops_db_save_schedule" => {
+            let cid = args["connection_id"].as_str().unwrap_or("").trim().to_string();
+            if cid.is_empty() {
+                return Err("`connection_id` is required".to_string());
+            }
+            let interval = args["interval_minutes"].as_i64().unwrap_or(1440);
+            let keep_last = args["keep_last"].as_i64().unwrap_or(7);
+            let enabled = args["enabled"].as_bool().unwrap_or(true);
+            let saved = crate::db_manager::save_schedule_db(
+                &state.db,
+                args["id"].as_str().map(|s| s.to_string()),
+                cid,
+                interval,
+                args["cron_expr"].as_str().map(|s| s.to_string()),
+                keep_last,
+                enabled,
+            )?;
+            serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())
+        }
+        "devops_db_query_readonly" => {
+            let cid = args["connection_id"].as_str().unwrap_or("").trim();
+            let sql = args["sql"].as_str().unwrap_or("");
+            if cid.is_empty() || sql.trim().is_empty() {
+                return Err("`connection_id` and `sql` are required".to_string());
+            }
+            crate::db_manager::run_readonly_query_for_connection(
+                &state.db,
+                &state.db_manager,
+                cid,
+                sql,
+            )
+            .await
+        }
+        "devops_uptime_list" => {
+            let monitors = crate::uptime_monitor::load_monitors(&state.db)?;
+            serde_json::to_string_pretty(&monitors).map_err(|e| e.to_string())
+        }
+        "devops_uptime_save" => {
+            let input = crate::uptime_monitor::SaveUptimeMonitorInput {
+                id: args["id"].as_str().map(|s| s.to_string()),
+                group_id: args["group_id"].as_str().map(|s| s.to_string()),
+                name: args["name"].as_str().unwrap_or("").to_string(),
+                monitor_type: args["monitor_type"].as_str().map(|s| s.to_string()),
+                target: args["target"].as_str().unwrap_or("").to_string(),
+                interval_minutes: args["interval_minutes"].as_i64(),
+                timeout_secs: args["timeout_secs"].as_i64(),
+                expected_status: args["expected_status"].as_i64(),
+                enabled: args["enabled"].as_bool(),
+            };
+            let saved = crate::uptime_monitor::save_monitor_db(&state.db, input)?;
+            serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())
+        }
+        "devops_uptime_check_now" => {
+            let mid = args["monitor_id"].as_str().unwrap_or("").trim();
+            if mid.is_empty() {
+                return Err("`monitor_id` is required".to_string());
+            }
+            let mon = crate::uptime_monitor::load_monitors(&state.db)?
+                .into_iter()
+                .find(|m| m.id == mid)
+                .ok_or_else(|| format!("Monitor '{mid}' not found"))?;
+            let rec = crate::uptime_monitor::run_single_uptime_check(
+                app,
+                &state.db,
+                &state.db_manager,
+                &mon,
+            )
+            .await;
+            serde_json::to_string_pretty(&rec).map_err(|e| e.to_string())
         }
         "project_get_root" => {
             let overview = crate::project_workspace::get_projects_overview(&state.db)?;
@@ -1882,6 +2727,156 @@ fn get_syllabus_lesson(unit: u32, lesson: u32) -> Value {
             "story_hook": "Open-ended, natural friend-to-friend conversation on any topic you choose.",
             "grammar_focus": "Natural idioms, tone & fluency",
             "goal": "Hold an effortless, natural conversation like a native friend."
+        }),
+    }
+}
+
+fn unix_secs_to_ymd(secs: u64) -> String {
+    let days = (secs as i64) / 86400;
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{:04}-{:02}-{:02}", year, m, d)
+}
+
+fn stage_from_affection(xp: i64) -> &'static str {
+    if xp >= 300 {
+        "Soulmates"
+    } else if xp >= 180 {
+        "Special"
+    } else if xp >= 90 {
+        "Close"
+    } else if xp >= 30 {
+        "Friends"
+    } else {
+        "Strangers"
+    }
+}
+
+fn get_waifu_story_episode(arc: u32, ep: u32) -> Value {
+    match (arc, ep) {
+        (1, 1) => json!({
+            "arc": "Arc 1: First Encounter & Coffee Rain",
+            "id": "1.1",
+            "title": "Berteduh di Kafe Sudut Jalan",
+            "scene_hook": "Hujan deras sore hari. Kamu dan dia sama-sama berteduh di kafe kecil yang hangat sambil menunggu reda.",
+            "goal": "Saling berkenalan, tukar nama, dan bahas hal ringan yang bikin nyaman."
+        }),
+        (1, 2) => json!({
+            "arc": "Arc 1: First Encounter & Coffee Rain",
+            "id": "1.2",
+            "title": "Obrolan Kopi & Selera Musik",
+            "scene_hook": "Hujan belum berhenti. Dia duduk di meja seberang dan bertanya minuman serta musik favoritmu.",
+            "goal": "Temukan kesamaan hobi/selera dan simpan minimal 1 memori tentang dirimu."
+        }),
+        (1, 3) => json!({
+            "arc": "Arc 1: First Encounter & Coffee Rain",
+            "id": "1.3",
+            "title": "Berbagi Payung di Trotoar",
+            "scene_hook": "Gerimis masih tersisa saat kafe mau tutup. Kalian berbagi satu payung menuju stasiun/parkiran.",
+            "goal": "Tukar kontak / janji chat lagi malam ini."
+        }),
+        (1, 4) => json!({
+            "arc": "Arc 1: First Encounter & Coffee Rain",
+            "id": "1.4",
+            "title": "Chat Pertama Malam Hari",
+            "scene_hook": "Sesampainya di rumah, dia mengirim pesan duluan memastikan kamu sudah sampai dengan selamat.",
+            "goal": "Ngobrol santai sebelum tidur dan bangun kebiasaan chat harian."
+        }),
+        (1, _) => json!({
+            "arc": "Arc 1: First Encounter & Coffee Rain",
+            "id": "1.5",
+            "title": "Janji Ketemu Akhir Pekan",
+            "scene_hook": "Dia mengajak ketemuan lagi di akhir pekan karena obrolan kemarin terasa seru.",
+            "goal": "Sepakati rencana hangout berikutnya untuk membuka Arc 2."
+        }),
+        (2, 1) => json!({
+            "arc": "Arc 2: Everyday Warmth & Late-Night Calls",
+            "id": "2.1",
+            "title": "Good Morning & Semangat Pagi",
+            "scene_hook": "Pagi hari yang sibuk. Dia mengirim semangat pagi dan menanyakan agenda/kerjaanmu hari ini.",
+            "goal": "Ceritakan aktivitas/targetmu hari ini agar dia bisa menyemangatimu."
+        }),
+        (2, 2) => json!({
+            "arc": "Arc 2: Everyday Warmth & Late-Night Calls",
+            "id": "2.2",
+            "title": "Rekomendasi Makan Siang & Perhatian Kecil",
+            "scene_hook": "Jam makan siang lewat, dia mengingatkanmu jangan telat makan dan tanya menu favoritmu.",
+            "goal": "Bagikan makanan favoritmu dan simpan ke memori."
+        }),
+        (2, 3) => json!({
+            "arc": "Arc 2: Everyday Warmth & Late-Night Calls",
+            "id": "2.3",
+            "title": "Curhat Tengah Malam",
+            "scene_hook": "Sudah larut malam tapi kalian masih sama-sama terjaga, ngobrol jujur soal capek dan mimpi.",
+            "goal": "Berbagi cerita personal atau hal yang sedang kamu pikirkan."
+        }),
+        (2, 4) => json!({
+            "arc": "Arc 2: Everyday Warmth & Late-Night Calls",
+            "id": "2.4",
+            "title": "Teman Lembur / Coding Bareng",
+            "scene_hook": "Dia menemanimu fokus kerja atau belajar lewat chat dengan selingan bercanda manis.",
+            "goal": "Selesaikan satu target kecil hari ini sambil ditemani dia."
+        }),
+        (2, _) => json!({
+            "arc": "Arc 2: Everyday Warmth & Late-Night Calls",
+            "id": "2.5",
+            "title": "Jalan Santai Akhir Pekan",
+            "scene_hook": "Akhir pekan tiba—kalian jalan santai ke taman kota atau toko buku favorit.",
+            "goal": "Nikmati momen santai bersama dan buka Arc 3."
+        }),
+        (3, 1..=5) => json!({
+            "arc": "Arc 3: Festival & Little Jealousies",
+            "id": format!("3.{ep}"),
+            "title": match ep {
+                1 => "Rencana Pergi ke Festival Malam",
+                2 => "Salah Paham Kecil & Minta Perhatian",
+                3 => "Baikan di Bawah Lampion",
+                4 => "Foto Bareng & Hadiah Kecil",
+                _ => "Pulang Bersama Sambil Pegangan Tangan",
+            },
+            "scene_hook": "Suasana festival malam penuh lampu hangat, tawa, dan sedikit momen cemburu manis yang bikin makin dekat.",
+            "goal": "Bangun kedekatan emosional dan yakinkan dia tentang perasaanmu."
+        }),
+        (4, 1..=5) => json!({
+            "arc": "Arc 4: Rainy Day Confession & Turning Point",
+            "id": format!("4.{ep}"),
+            "title": match ep {
+                1 => "Hari Berat & Pelukan Hangat",
+                2 => "Hujan Deras Berdua di Balkon",
+                3 => "Pengakuan Perasaan yang Jujur",
+                4 => "Kencan Pertama Resmi",
+                _ => "Nama Panggilan Spesial",
+            },
+            "scene_hook": "Titik balik hubungan: dari teman dekat menjadi pasangan spesial lewat momen jujur berdua.",
+            "goal": "Saling menguatkan dan tetapkan panggilan/kenangan spesial kalian."
+        }),
+        (5, 1..=5) => json!({
+            "arc": "Arc 5: Shared Dreams & Little Adventures",
+            "id": format!("5.{ep}"),
+            "title": match ep {
+                1 => "Mini Road Trip Bersama",
+                2 => "Merawat Saat Kurang Enak Badan",
+                3 => "Masak Makan Malam Berdua",
+                4 => "Obrolan Masa Depan & Impian",
+                _ => "Kejutan Ulang Tahun / Momen Spesial",
+            },
+            "scene_hook": "Petualangan kecil sebagai pasangan yang saling menjaga dan merencanakan masa depan.",
+            "goal": "Ceritakan impianmu ke depan dan simpan kenangan penting bersama."
+        }),
+        _ => json!({
+            "arc": "Arc 6: Forever Chapter & Slice-of-Life",
+            "id": format!("6.{ep}"),
+            "title": "Keseharian Hangat & Cerita Berlanjut",
+            "scene_hook": "Kehidupan sehari-hari yang penuh kehangatan, perhatian tulus, dan cerita spontan mengikuti obrolanmu.",
+            "goal": "Ngobrol natural sebagai pasangan dengan semua memori yang sudah tersimpan."
         }),
     }
 }

@@ -152,7 +152,11 @@ pub fn get_server_by_id(db: &Database, id: &str) -> Result<SshServer, String> {
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_list_workspace(state: State<'_, Arc<AppState>>) -> Result<SshWorkspace, String> {
-    let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+    list_workspace_db(&state.db)
+}
+
+pub fn list_workspace_db(db: &Database) -> Result<SshWorkspace, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut g_stmt = conn
         .prepare("SELECT id, name, color, sort_order, created_at FROM ssh_groups ORDER BY sort_order ASC, name ASC")
         .map_err(|e| e.to_string())?;
@@ -273,6 +277,10 @@ pub fn ssh_save_server(
     state: State<'_, Arc<AppState>>,
     input: SaveSshServerInput,
 ) -> Result<SshServer, String> {
+    save_server_db(&state.db, input)
+}
+
+pub fn save_server_db(db: &Database, input: SaveSshServerInput) -> Result<SshServer, String> {
     if input.name.trim().is_empty() || input.host.trim().is_empty() || input.username.trim().is_empty() {
         return Err("Name, host, and username are required".to_string());
     }
@@ -288,7 +296,7 @@ pub fn ssh_save_server(
     let key_path = input.private_key_path.unwrap_or_default();
     let notes = input.notes.unwrap_or_default();
 
-    let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO ssh_servers (id, group_id, name, host, port, username, auth_type, password, private_key_path, notes, last_connected_at, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11)
@@ -319,7 +327,7 @@ pub fn ssh_save_server(
     .map_err(|e| e.to_string())?;
 
     drop(conn);
-    get_server_by_id(&state.db, &sid)
+    get_server_by_id(db, &sid)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -521,7 +529,14 @@ pub async fn ssh_check_server_health(
     state: State<'_, Arc<AppState>>,
     server_id: String,
 ) -> Result<SshServerHealth, String> {
-    let server = get_server_by_id(&state.db, &server_id)?;
+    check_server_health_db(&state.db, &server_id).await
+}
+
+pub async fn check_server_health_db(
+    db: &Database,
+    server_id: &str,
+) -> Result<SshServerHealth, String> {
+    let server = get_server_by_id(db, server_id)?;
     let session = open_authenticated_session(&server).await?;
     let mut channel = session
         .channel_open_session()
@@ -589,7 +604,7 @@ pub async fn ssh_check_server_health(
     }
 
     Ok(SshServerHealth {
-        server_id,
+        server_id: server_id.to_string(),
         kernel,
         uptime,
         cpu_cores,

@@ -1519,6 +1519,189 @@ pub fn dbm_delete_schedule(state: State<'_, Arc<AppState>>, id: String) -> Resul
     Ok(())
 }
 
+pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
+    let trimmed = sql.trim().trim_end_matches(';').trim();
+    if trimmed.is_empty() {
+        return Err("SQL query is empty".to_string());
+    }
+    if trimmed.contains("--") || trimmed.contains("/*") || trimmed.contains("*/") {
+        return Err("SQL comments (-- or /* */) are blocked in read-only mode".to_string());
+    }
+
+    // Check for semicolons outside single-quoted string literals (prevents multi-statement injection)
+    let mut in_sq = false;
+    let mut prev_bs = false;
+    let mut stripped = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        if in_sq {
+            if ch == '\\' && !prev_bs {
+                prev_bs = true;
+                continue;
+            }
+            if ch == '\'' && !prev_bs {
+                in_sq = false;
+            }
+            prev_bs = false;
+            stripped.push(' ');
+        } else {
+            if ch == '\'' {
+                in_sq = true;
+                stripped.push(' ');
+            } else if ch == ';' {
+                return Err("Multiple SQL statements are blocked in read-only mode".to_string());
+            } else {
+                stripped.push(ch);
+            }
+        }
+    }
+
+    let tokens: Vec<String> = stripped
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase())
+        .collect();
+
+    let first = tokens.first().map(|s| s.as_str()).unwrap_or("");
+    if !matches!(first, "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "WITH" | "PRAGMA") {
+        return Err(format!(
+            "READ_ONLY_BLOCKED: Statement '{first}' is not allowed. Only SELECT/SHOW/DESCRIBE/EXPLAIN/PRAGMA queries are permitted."
+        ));
+    }
+    if first == "PRAGMA" && trimmed.contains('=') {
+        return Err("READ_ONLY_BLOCKED: Mutating PRAGMA assignments are not allowed.".to_string());
+    }
+
+    const FORBIDDEN: &[&str] = &[
+        "DROP", "DELETE", "TRUNCATE", "ALTER", "INSERT", "UPDATE", "CREATE", "REPLACE",
+        "GRANT", "REVOKE", "ATTACH", "DETACH", "VACUUM", "RENAME", "CALL", "EXEC",
+        "EXECUTE", "INTO", "OUTFILE", "DUMPFILE", "LOAD", "COPY", "SET", "LOCK",
+        "UNLOCK", "MERGE", "UPSERT",
+    ];
+    for tok in &tokens {
+        if FORBIDDEN.contains(&tok.as_str()) {
+            return Err(format!(
+                "READ_ONLY_BLOCKED: Keyword '{tok}' is strictly forbidden. Only read-only queries are allowed."
+            ));
+        }
+    }
+
+    Ok(trimmed.to_string())
+}
+
+pub async fn run_readonly_query_for_connection(
+    db: &Database,
+    db_manager: &DbManagerState,
+    connection_id: &str,
+    sql: &str,
+) -> Result<String, String> {
+    let clean_sql = validate_readonly_sql(sql)?;
+    let conn = get_connection_by_id(db, connection_id)?;
+    let tools = detect_tools_status(db_manager);
+    let (eff_host, eff_port, tunnel_handle) = maybe_open_ssh_tunnel(db, &conn).await?;
+
+    let result: Result<String, String> = match conn.db_type.as_str() {
+        "mysql" | "mariadb" => {
+            let bin = tools
+                .mysql_client
+                .as_deref()
+                .ok_or("mysql client not found.")?;
+            let mut cmd = hidden_cmd(bin);
+            cmd.args(["-h", &eff_host, "-P", &eff_port.to_string(), "-u", &conn.username, "-B"]);
+            if !conn.database_name.is_empty() {
+                cmd.arg(&conn.database_name);
+            }
+            cmd.args(["-e", &clean_sql]);
+            if !conn.password.is_empty() {
+                cmd.env("MYSQL_PWD", &conn.password);
+            }
+            let out = cmd.output().map_err(|e| format!("mysql query failed: {e}"))?;
+            if !out.status.success() {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            } else {
+                Ok(String::from_utf8_lossy(&out.stdout).to_string())
+            }
+        }
+        "postgres" | "postgresql" => {
+            let bin = tools
+                .psql_client
+                .as_deref()
+                .ok_or("psql client not found.")?;
+            let mut cmd = hidden_cmd(bin);
+            cmd.args(["-h", &eff_host, "-p", &eff_port.to_string(), "-U", &conn.username]);
+            if !conn.database_name.is_empty() {
+                cmd.args(["-d", &conn.database_name]);
+            }
+            cmd.args(["-c", &clean_sql]);
+            if !conn.password.is_empty() {
+                cmd.env("PGPASSWORD", &conn.password);
+            }
+            let out = cmd.output().map_err(|e| format!("psql query failed: {e}"))?;
+            if !out.status.success() {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            } else {
+                Ok(String::from_utf8_lossy(&out.stdout).to_string())
+            }
+        }
+        "sqlite" => {
+            let db_path = conn.database_name.clone();
+            tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let sconn = rusqlite::Connection::open_with_flags(
+                    &db_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .map_err(|e| format!("Failed to open SQLite file read-only: {e}"))?;
+                let mut stmt = sconn.prepare(&clean_sql).map_err(|e| e.to_string())?;
+                let col_names: Vec<String> = stmt
+                    .column_names()
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
+                let col_count = col_names.len();
+                let mut rows_json = Vec::new();
+                let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+                while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+                    let mut obj = serde_json::Map::new();
+                    for idx in 0..col_count {
+                        let v = match r.get_ref(idx) {
+                            Ok(rusqlite::types::ValueRef::Null) => serde_json::Value::Null,
+                            Ok(rusqlite::types::ValueRef::Integer(i)) => serde_json::json!(i),
+                            Ok(rusqlite::types::ValueRef::Real(f)) => serde_json::json!(f),
+                            Ok(rusqlite::types::ValueRef::Text(t)) => {
+                                serde_json::json!(String::from_utf8_lossy(t).to_string())
+                            }
+                            Ok(rusqlite::types::ValueRef::Blob(b)) => {
+                                serde_json::json!(format!("<blob {} bytes>", b.len()))
+                            }
+                            Err(_) => serde_json::Value::Null,
+                        };
+                        obj.insert(col_names[idx].clone(), v);
+                    }
+                    rows_json.push(serde_json::Value::Object(obj));
+                    if rows_json.len() >= 200 {
+                        break;
+                    }
+                }
+                serde_json::to_string_pretty(&rows_json).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| format!("SQLite query task error: {e}"))?
+        }
+        other => Err(format!("Unsupported db_type '{other}' for query")),
+    };
+
+    if let Some(h) = tunnel_handle {
+        h.abort();
+    }
+
+    result.map(|s| {
+        if s.len() > 16000 {
+            format!("{}...\n[Truncated at 16000 chars]", &s[..16000])
+        } else {
+            s
+        }
+    })
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn dbm_check_health(
     state: State<'_, Arc<AppState>>,

@@ -530,6 +530,40 @@ fn open_and_migrate_db(db_path: &std::path::Path) -> Result<Connection, String> 
             updated_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS finance_wallets (
+            name TEXT PRIMARY KEY,
+            balance INTEGER NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'IDR',
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS finance_transactions (
+            id TEXT PRIMARY KEY,
+            tx_type TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            wallet_name TEXT NOT NULL,
+            to_wallet_name TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'Lainnya',
+            note TEXT NOT NULL DEFAULT '',
+            tx_date TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS waifu_story_progress (
+            character_key TEXT PRIMARY KEY,
+            character_name TEXT NOT NULL DEFAULT 'Aina',
+            persona_archetype TEXT NOT NULL DEFAULT 'caring',
+            current_arc INTEGER NOT NULL DEFAULT 1,
+            current_episode INTEGER NOT NULL DEFAULT 1,
+            affection_xp INTEGER NOT NULL DEFAULT 0,
+            mood TEXT NOT NULL DEFAULT 'happy',
+            relationship_stage TEXT NOT NULL DEFAULT 'Strangers',
+            memories_json TEXT NOT NULL DEFAULT '[]',
+            completed_episodes_json TEXT NOT NULL DEFAULT '[]',
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS raybot_projects (
             name TEXT PRIMARY KEY,
             path TEXT NOT NULL,

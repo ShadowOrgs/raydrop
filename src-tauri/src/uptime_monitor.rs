@@ -247,6 +247,15 @@ pub fn uptime_save_monitor(
     state: State<'_, Arc<AppState>>,
     input: SaveUptimeMonitorInput,
 ) -> Result<UptimeMonitor, String> {
+    let saved = save_monitor_db(&state.db, input)?;
+    let st = state.inner().clone();
+    crate::runtime::spawn(async move {
+        sync_active_uptime_shares(&st).await;
+    });
+    Ok(saved)
+}
+
+pub fn save_monitor_db(db: &Database, input: SaveUptimeMonitorInput) -> Result<UptimeMonitor, String> {
     if input.name.trim().is_empty() || input.target.trim().is_empty() {
         return Err("Monitor name and target URL/host are required".to_string());
     }
@@ -262,7 +271,7 @@ pub fn uptime_save_monitor(
     let expected = input.expected_status.unwrap_or(200);
     let enabled = input.enabled.unwrap_or(true);
 
-    let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO uptime_monitors (id, group_id, name, monitor_type, target, interval_minutes, timeout_secs, expected_status, enabled, current_status, last_latency_ms, last_checked_at, last_error, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'unknown', 0, 0, '', ?10)
@@ -291,15 +300,10 @@ pub fn uptime_save_monitor(
     .map_err(|e| e.to_string())?;
 
     drop(conn);
-    let saved = load_monitors(&state.db)?
+    load_monitors(db)?
         .into_iter()
         .find(|m| m.id == mid)
-        .ok_or_else(|| "Monitor not found".to_string())?;
-    let st = state.inner().clone();
-    crate::runtime::spawn(async move {
-        sync_active_uptime_shares(&st).await;
-    });
-    Ok(saved)
+        .ok_or_else(|| "Monitor not found".to_string())
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
