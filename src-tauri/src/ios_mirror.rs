@@ -1,6 +1,8 @@
 use crate::runtime::{AppHandle, Emitter, State};
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use serde_json::json;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};

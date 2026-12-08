@@ -1,3 +1,4 @@
+#[allow(unused_imports)]
 use crate::runtime::{AppHandle, Emitter, State};
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};

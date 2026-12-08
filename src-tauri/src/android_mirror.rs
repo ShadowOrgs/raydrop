@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::Mutex as AsyncMutex;
+#[allow(unused_imports)]
 use tracing::info;
 
 static INSTALL_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
