@@ -80,30 +80,33 @@ const remoteStreams: Map<string, MediaStream> = new Map();
 // Queue for ICE candidates that arrive before setRemoteDescription
 const pendingCandidates: Map<string, RTCIceCandidateInit[]> = new Map();
 
-const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
+function getIceConfig(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
     { urls: 'stun:stun.raydrop.web.id:3478' },
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    {
-      urls: 'turn:openrelay.metered.ca:80',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turns:openrelay.metered.ca:443?transport=tcp',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-  ],
-  iceCandidatePoolSize: 10,
-};
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:stun.relay.metered.ca:80' },
+  ];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const turnUrl = localStorage.getItem('raydrop_custom_turn_url')?.trim();
+      const turnUser = localStorage.getItem('raydrop_custom_turn_user')?.trim();
+      const turnPass = localStorage.getItem('raydrop_custom_turn_pass')?.trim();
+      if (turnUrl) {
+        iceServers.push({
+          urls: turnUrl,
+          ...(turnUser ? { username: turnUser } : {}),
+          ...(turnPass ? { credential: turnPass } : {}),
+        });
+      }
+    }
+  } catch {}
+  return {
+    iceServers,
+    iceCandidatePoolSize: 10,
+  };
+}
 
 function getMyInfo() {
   const settings = get(appSettings);
@@ -807,7 +810,7 @@ function getOrCreatePeerConnection(peerDeviceId: string): RTCPeerConnection {
   let pc = peerConnections.get(peerDeviceId);
   if (pc) return pc;
 
-  pc = new RTCPeerConnection(ICE_SERVERS);
+  pc = new RTCPeerConnection(getIceConfig());
   peerConnections.set(peerDeviceId, pc);
 
   // Pre-negotiate audio and video transceivers so track replacement (screen share / camera) works seamlessly without renegotiation

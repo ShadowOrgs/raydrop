@@ -5,29 +5,34 @@ import { appSettings } from './state';
 import { contacts } from './contacts';
 import { playAppSound } from './presence';
 
-// ICE Servers for WebRTC peer connection (STUN + OpenRelay TURN/TURNS fallback for WAN/CGNAT/Tailscale)
-const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
+// ICE Servers for WebRTC peer connection (dead openrelay.metered.ca removed — resolved to 192.0.2.1/100::1)
+function getIceConfig(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
+    { urls: 'stun:stun.raydrop.web.id:3478' },
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    {
-      urls: 'turn:openrelay.metered.ca:80',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turns:openrelay.metered.ca:443?transport=tcp',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-  ],
-  iceCandidatePoolSize: 4,
-};
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:stun.relay.metered.ca:80' },
+  ];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const turnUrl = localStorage.getItem('raydrop_custom_turn_url')?.trim();
+      const turnUser = localStorage.getItem('raydrop_custom_turn_user')?.trim();
+      const turnPass = localStorage.getItem('raydrop_custom_turn_pass')?.trim();
+      if (turnUrl) {
+        iceServers.push({
+          urls: turnUrl,
+          ...(turnUser ? { username: turnUser } : {}),
+          ...(turnPass ? { credential: turnPass } : {}),
+        });
+      }
+    }
+  } catch {}
+  return {
+    iceServers,
+    iceCandidatePoolSize: 4,
+  };
+}
 
 export interface RemoteSessionInfo {
   isHost: boolean;
@@ -780,7 +785,7 @@ async function setupHostPeerConnection(
   raydropApi.setHostCursorHidden(get(remoteSessionMode) !== 'game').catch(() => { });
 
   pendingIceCandidates = [];
-  const pc = new RTCPeerConnection(ICE_SERVERS);
+  const pc = new RTCPeerConnection(getIceConfig());
   activePeerConnection = pc;
 
   // Create DataChannel for low latency mouse/key/clipboard input
@@ -1331,7 +1336,7 @@ async function handleIncomingOffer(
   cleanupPeerConnection();
   pendingIceCandidates = earlyCandidates;
 
-  const pc = new RTCPeerConnection(ICE_SERVERS);
+  const pc = new RTCPeerConnection(getIceConfig());
   activePeerConnection = pc;
 
   pc.ondatachannel = (event) => {
