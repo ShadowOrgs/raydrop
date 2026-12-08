@@ -933,6 +933,7 @@ pub fn run() {
             ai_agent::raybot_delete_session,
             ai_agent::raybot_get_messages,
             ai_agent::raybot_send_message,
+            ai_agent::raybot_transcribe_audio_base64,
             ai_agent::raybot_remote_send_message,
             ai_agent::raybot_remote_get_projects_overview,
             ai_agent::raybot_remote_select_project,

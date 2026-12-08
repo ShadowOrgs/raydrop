@@ -249,7 +249,13 @@
     }
   });
 
-  let visitedTabs: Record<string, boolean> = { transfers: true, home: true };
+  let visitedTabs: Record<string, boolean> = {
+    transfers: true,
+    home: true,
+    raybot:
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem("raydrop_hey_ray_enabled_v1") === "true",
+  };
   $: if ($activeMainTab && !visitedTabs[$activeMainTab]) {
     visitedTabs = { ...visitedTabs, [$activeMainTab]: true };
   }

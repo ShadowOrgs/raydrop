@@ -487,7 +487,7 @@
   let dbSchedules: DbSchedule[] = [];
   let dbHistory: DbBackupRecord[] = [];
   let dbTools: DbToolsStatus | null = null;
-  let installingTool = "";
+  let installingTools: Record<string, boolean> = {};
   let localServerBusy = "";
   let localMysqlPort = 3306;
   let localPostgresPort = 5432;
@@ -640,14 +640,14 @@
   }
 
   async function installDbTool(toolId: string) {
-    installingTool = toolId;
+    installingTools = { ...installingTools, [toolId]: true };
     try {
       dbTools = await invoke<DbToolsStatus>("dbm_install_tool", { toolId });
       notifyToast("Tool Installed", `${toolId} berhasil diinstall`, "emerald");
     } catch (e) {
       notifyToast("Install Failed", String(e), "rose", 6000);
     } finally {
-      installingTool = "";
+      installingTools = { ...installingTools, [toolId]: false };
     }
   }
 
@@ -1641,18 +1641,18 @@
             ] as tool}
               <button
                 type="button"
-                disabled={installingTool === tool.id}
+                disabled={!!installingTools[tool.id]}
                 on:click={() => installDbTool(tool.id)}
                 class="px-2.5 py-1 rounded-lg border flex items-center gap-1 cursor-pointer disabled:opacity-60 {tool.ok
                   ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                   : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/25'}"
               >
-                {#if installingTool === tool.id}
+                {#if installingTools[tool.id]}
                   <Loader2 class="w-3 h-3 animate-spin" />
                 {:else}
                   <Download class="w-3 h-3" />
                 {/if}
-                <span>{tool.label}: {installingTool === tool.id ? "Installing..." : tool.ok ? tool.okText : tool.btnText}</span>
+                <span>{tool.label}: {installingTools[tool.id] ? "Installing..." : tool.ok ? tool.okText : tool.btnText}</span>
               </button>
             {/each}
           </div>
@@ -1667,7 +1667,8 @@
                 type="number"
                 bind:value={localMysqlPort}
                 disabled={dbTools.mysql_server_running}
-                class="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-cyan-300 text-center"
+                on:wheel={(e) => e.currentTarget.blur()}
+                class="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-cyan-300 text-center [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               />
               <button
                 type="button"
@@ -1688,7 +1689,8 @@
                 type="number"
                 bind:value={localPostgresPort}
                 disabled={dbTools.postgres_server_running}
-                class="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-cyan-300 text-center"
+                on:wheel={(e) => e.currentTarget.blur()}
+                class="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-cyan-300 text-center [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               />
               <button
                 type="button"

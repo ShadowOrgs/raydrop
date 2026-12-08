@@ -6,6 +6,7 @@
   import { marked } from "marked";
   import { raydropApi, type AiMcpConfig } from "../utils/tauri-ipc";
   import { cloudMyDevices, appSettings } from "../stores/state";
+  import { isInMeeting } from "../stores/meeting";
   import VoiceRecorderBar from "./VoiceRecorderBar.svelte";
   import {
     createInitialVoiceLevels,
@@ -35,6 +36,9 @@
     RefreshCw,
     FolderGit2,
     ChevronDown,
+    Volume2,
+    VolumeX,
+    Radio,
   } from "lucide-svelte";
 
   interface RaybotAttachment {
@@ -186,6 +190,7 @@
   let personaName = "RayBot";
   let personaAvatar = "";
   let personaModel = "";
+  let personaGender: "female" | "male" | "neutral" = "neutral";
   let targetDeviceId = "";
   let lastLoadedDeviceId: string | null = null;
   $: if (targetDeviceId !== lastLoadedDeviceId) {
@@ -367,6 +372,8 @@
     personaName = (cfg.persona_name || "RayBot").trim() || "RayBot";
     personaAvatar = cfg.persona_avatar || "";
     personaModel = cfg.llm_model || "";
+    const g = (cfg.persona_gender || "neutral").toLowerCase();
+    personaGender = g === "female" || g === "male" ? g : "neutral";
   }
 
   let inputText = "";
@@ -398,6 +405,630 @@
   let voiceLevels: number[] = createInitialVoiceLevels();
   let voiceMeter: VoiceMeterHandle | null = null;
 
+  // "Hey <Persona>" hands-free wake-word assistant state + Setup Voice verification
+  const HEY_RAY_STORAGE_KEY = "raydrop_hey_ray_enabled_v1";
+  const HEY_RAY_TTS_KEY = "raydrop_hey_ray_tts_v1";
+  const WAKE_TRIGGER_KEY = "raydrop_wake_trigger_name_v1";
+  const WAKE_VERIFIED_FOR_KEY = "raydrop_wake_verified_for_v1";
+  const WAKE_SILENCE_MS_KEY = "raydrop_wake_silence_ms_v1";
+
+  let heyRayEnabled =
+    typeof localStorage !== "undefined" && localStorage.getItem(HEY_RAY_STORAGE_KEY) === "true";
+  let heyRayTtsEnabled =
+    typeof localStorage === "undefined" || localStorage.getItem(HEY_RAY_TTS_KEY) !== "false";
+  let customWakeTrigger =
+    (typeof localStorage !== "undefined" && localStorage.getItem(WAKE_TRIGGER_KEY)) || "";
+  let verifiedWakeFor =
+    (typeof localStorage !== "undefined" && localStorage.getItem(WAKE_VERIFIED_FOR_KEY)) || "";
+  let wakeSilenceMs = Number(
+    (typeof localStorage !== "undefined" && localStorage.getItem(WAKE_SILENCE_MS_KEY)) || "2500",
+  ) || 2500;
+
+  function endsWithIncompleteThought(txt: string): boolean {
+    const clean = txt.trim().toLowerCase();
+    if (!clean) return false;
+    return /(?:^|\s)(?:hmm+|eh+|em+|anu|terus|lalu|dan|atau|di|ke|dari|yang|untuk|kalau|kalo|tapi|soalnya|karena|with|and|or|to|for|in|on|at)$|\.\.\.$/.test(
+      clean,
+    );
+  }
+
+  $: defaultPersonaTrigger =
+    personaName.trim().toLowerCase() === "raybot" ? "Ray" : personaName.trim() || "Ray";
+  $: activeWakeTrigger = (customWakeTrigger.trim() || defaultPersonaTrigger).trim();
+  $: isWakeVerifiedForCurrent =
+    verifiedWakeFor.trim().toLowerCase() === activeWakeTrigger.toLowerCase();
+
+  let isVoiceSetupOpen = false;
+  let setupTriggerInput = "";
+  let setupListening = false;
+  let setupMatched = false;
+  let setupLastHeard = "";
+  let setupError = "";
+
+  let heyRayMode: "webspeech" | "whisper" = "webspeech";
+  let heyRayStatus: "off" | "standby" | "armed" | "processing" | "speaking" | "paused_meeting" = "off";
+  let heyRayLastHeard = "";
+  let heyRayInterim = "";
+  let wakeArmedUntil = 0;
+  let wakeArmTimer: any = null;
+  let wakeRec: any = null;
+  let wakeRestartTimer: any = null;
+  let wakeFlushTimer: any = null;
+  let wakeBufferedFinal = "";
+  let wakeVadStream: MediaStream | null = null;
+  let wakeAudioCtx: AudioContext | null = null;
+  let wakeVadTimer: any = null;
+  let wakeVadRecorder: MediaRecorder | null = null;
+  let wakeVadChunks: Blob[] = [];
+  let wakeSpeakingNow = false;
+  let wakeBusy = false;
+
+  function escapeRegex(s: string): string {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function buildWakeRegex(triggerRaw: string): RegExp {
+    const tokens = triggerRaw
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const expanded = new Set<string>();
+    for (const tok of tokens) {
+      expanded.add(tok.toLowerCase());
+      if (["ray", "raybot"].includes(tok.toLowerCase())) {
+        for (const a of ["ray", "rei", "rey", "rai", "re", "raybot", "raibot"]) {
+          expanded.add(a);
+        }
+      }
+    }
+    if (expanded.size === 0) {
+      expanded.add("ray");
+    }
+    const alts = Array.from(expanded)
+      .map((t) => escapeRegex(t).replace(/\s+/g, "\\s+"))
+      .join("|");
+    return new RegExp(
+      `(?:^|\\b)(?:hey|hei|hai|he|ok|oke|yo)\\s*,?\\s*(?:${alts})\\b[\\s,.:;!?-]*(.*)$`,
+      "i",
+    );
+  }
+
+  function playWakeChime() {
+    try {
+      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const now = ctx.currentTime;
+      const playTone = (freq: number, start: number, dur: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.12, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + dur);
+      };
+      playTone(659.25, now, 0.11);
+      playTone(880, now + 0.1, 0.16);
+      setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 450);
+    } catch {}
+  }
+
+  function stripMarkdownForSpeech(raw: string): string {
+    return raw
+      .replace(/```[\s\S]*?```/g, " kode ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[#>*_~|-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 400);
+  }
+
+  function pickVoiceForGender(gender: "female" | "male" | "neutral"): SpeechSynthesisVoice | null {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (voices.length === 0) return null;
+
+    const femaleHints = ["gadis", "damayanti", "siti", "putri", "zira", "aria", "jenny", "samantha", "victoria", "karen", "female", "woman", "google bahasa indonesia"];
+    const maleHints = ["ardi", "andika", "david", "mark", "guy", "ryan", "daniel", "alex", "male", "man"];
+
+    const idVoices = voices.filter((v) => v.lang.toLowerCase().startsWith("id"));
+    const pool = idVoices.length > 0 ? idVoices : voices;
+
+    if (gender === "female") {
+      return (
+        pool.find((v) => femaleHints.some((h) => v.name.toLowerCase().includes(h))) ||
+        voices.find((v) => femaleHints.some((h) => v.name.toLowerCase().includes(h))) ||
+        pool[0]
+      );
+    }
+    if (gender === "male") {
+      return (
+        pool.find((v) => maleHints.some((h) => v.name.toLowerCase().includes(h))) ||
+        voices.find((v) => maleHints.some((h) => v.name.toLowerCase().includes(h))) ||
+        pool[0]
+      );
+    }
+    return pool[0] || voices[0];
+  }
+
+  async function handleSetupGenderChange(e: Event) {
+    const val = (e.currentTarget as HTMLSelectElement).value as "female" | "male" | "neutral";
+    personaGender = val;
+    if (aiConfig) {
+      await saveQuickAiConfig({ ...aiConfig, persona_gender: val });
+    }
+  }
+
+  function speakWakeReply(rawText: string) {
+    if (!heyRayTtsEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      return;
+    }
+    const clean = stripMarkdownForSpeech(rawText);
+    if (!clean) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(clean);
+      utter.lang = "id-ID";
+      utter.rate = 1.05;
+      const chosenVoice = pickVoiceForGender(personaGender);
+      if (chosenVoice) {
+        utter.voice = chosenVoice;
+        utter.lang = chosenVoice.lang || "id-ID";
+      }
+      utter.pitch = personaGender === "female" ? 1.15 : personaGender === "male" ? 0.86 : 1.0;
+      heyRayStatus = "speaking";
+      const finishSpeaking = (armFollowUp: boolean) => {
+        if (!heyRayEnabled) return;
+        if (armFollowUp) {
+          wakeArmedUntil = Date.now() + 8_000;
+          heyRayStatus = "armed";
+          if (wakeArmTimer) clearTimeout(wakeArmTimer);
+          wakeArmTimer = setTimeout(() => {
+            if (heyRayEnabled && heyRayStatus === "armed") {
+              heyRayStatus = "standby";
+            }
+          }, 8_000);
+        } else {
+          heyRayStatus = Date.now() < wakeArmedUntil ? "armed" : "standby";
+        }
+      };
+      const ttsSafetyTimer = setTimeout(() => finishSpeaking(true), Math.min(28_000, Math.max(5_000, clean.length * 95)));
+      utter.onend = () => {
+        clearTimeout(ttsSafetyTimer);
+        finishSpeaking(true);
+      };
+      utter.onerror = () => {
+        clearTimeout(ttsSafetyTimer);
+        finishSpeaking(false);
+      };
+      window.speechSynthesis.speak(utter);
+    } catch {}
+  }
+
+  async function handleWakeTranscript(rawTranscript: string) {
+    const clean = rawTranscript.trim();
+    if (!clean || recording || sending || wakeBusy) return;
+    if (typeof window !== "undefined" && window.speechSynthesis?.speaking) return;
+
+    if (isVoiceSetupOpen && setupListening) {
+      setupLastHeard = clean;
+      const setupRegex = buildWakeRegex(setupTriggerInput || activeWakeTrigger);
+      if (setupRegex.test(clean)) {
+        setupMatched = true;
+        setupError = "";
+        playWakeChime();
+      }
+      return;
+    }
+
+    heyRayLastHeard = clean;
+    const wakeRegex = buildWakeRegex(activeWakeTrigger);
+    const match = clean.match(wakeRegex);
+    let commandToSend = "";
+
+    if (match) {
+      const afterWake = (match[1] || "").trim();
+      playWakeChime();
+      if (!afterWake) {
+        wakeArmedUntil = Date.now() + 10_000;
+        heyRayStatus = "armed";
+        if (wakeArmTimer) clearTimeout(wakeArmTimer);
+        wakeArmTimer = setTimeout(() => {
+          if (heyRayEnabled && heyRayStatus === "armed") {
+            heyRayStatus = "standby";
+          }
+        }, 10_000);
+        return;
+      }
+      wakeArmedUntil = 0;
+      commandToSend = afterWake;
+    } else if (Date.now() < wakeArmedUntil) {
+      wakeArmedUntil = 0;
+      commandToSend = clean;
+    } else {
+      return;
+    }
+
+    if (!commandToSend) return;
+    wakeBusy = true;
+    heyRayStatus = "processing";
+    try {
+      const reply = await sendMessage(commandToSend);
+      if (reply && heyRayEnabled) {
+        speakWakeReply(reply);
+      }
+    } finally {
+      wakeBusy = false;
+      if (heyRayEnabled && heyRayStatus !== "speaking") {
+        heyRayStatus = Date.now() < wakeArmedUntil ? "armed" : "standby";
+      }
+    }
+  }
+
+  function stopHeyRayEngine() {
+    if (wakeRestartTimer) {
+      clearTimeout(wakeRestartTimer);
+      wakeRestartTimer = null;
+    }
+    if (wakeFlushTimer) {
+      clearTimeout(wakeFlushTimer);
+      wakeFlushTimer = null;
+    }
+    wakeBufferedFinal = "";
+    heyRayInterim = "";
+    if (wakeArmTimer) {
+      clearTimeout(wakeArmTimer);
+      wakeArmTimer = null;
+    }
+    if (wakeRec) {
+      try {
+        wakeRec.onend = null;
+        wakeRec.onerror = null;
+        wakeRec.onresult = null;
+        wakeRec.stop();
+      } catch {}
+      wakeRec = null;
+    }
+    if (wakeVadTimer) {
+      clearInterval(wakeVadTimer);
+      wakeVadTimer = null;
+    }
+    if (wakeVadRecorder && wakeVadRecorder.state !== "inactive") {
+      try {
+        wakeVadRecorder.onstop = null;
+        wakeVadRecorder.stop();
+      } catch {}
+    }
+    wakeVadRecorder = null;
+    if (wakeAudioCtx) {
+      wakeAudioCtx.close().catch(() => {});
+      wakeAudioCtx = null;
+    }
+    if (wakeVadStream) {
+      wakeVadStream.getTracks().forEach((t) => t.stop());
+      wakeVadStream = null;
+    }
+    wakeSpeakingNow = false;
+    wakeArmedUntil = 0;
+    heyRayStatus = "off";
+  }
+
+  async function startWhisperVadWakeLoop(forSetup = false) {
+    stopHeyRayEngine();
+    if (!heyRayEnabled && !forSetup) return;
+    heyRayMode = "whisper";
+    if (!forSetup) heyRayStatus = "standby";
+    if (heyRayEnabled) {
+      stopHeyRayEngine();
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!heyRayEnabled && !forSetup) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      wakeVadStream = stream;
+      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+      const ctx = new Ctx();
+      wakeAudioCtx = ctx;
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      src.connect(analyser);
+      const data = new Uint8Array(analyser.fftSize);
+
+      let lastVoiceAt = 0;
+      let speechStartedAt = 0;
+
+      const startBurst = () => {
+        if (wakeVadRecorder || recording || sending || wakeBusy) return;
+        if (typeof window !== "undefined" && window.speechSynthesis?.speaking) return;
+        wakeVadChunks = [];
+        const rec = new MediaRecorder(stream);
+        wakeVadRecorder = rec;
+        rec.ondataavailable = (ev) => {
+          if (ev.data.size > 0) wakeVadChunks.push(ev.data);
+        };
+        rec.onstop = async () => {
+          wakeVadRecorder = null;
+          const dur = Date.now() - speechStartedAt;
+          const chunks = wakeVadChunks;
+          wakeVadChunks = [];
+          if ((!heyRayEnabled && !(isVoiceSetupOpen && setupListening)) || chunks.length === 0 || dur < 450) return;
+          const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+          const b64: string = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(String(reader.result || ""));
+            reader.readAsDataURL(blob);
+          });
+          if (!b64) return;
+          try {
+            const transcript = await invoke<string>("raybot_transcribe_audio_base64", {
+              audioBase64: b64,
+              ext: "webm",
+            });
+            if (transcript && transcript.trim()) {
+              await handleWakeTranscript(transcript);
+            }
+          } catch (e) {
+            console.warn("Hey Ray Whisper STT error:", e);
+          }
+        };
+        speechStartedAt = Date.now();
+        rec.start(200);
+      };
+
+      wakeVadTimer = setInterval(() => {
+        if (!heyRayEnabled && !(isVoiceSetupOpen && setupListening)) return;
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = (data[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / data.length);
+        const now = Date.now();
+        const effectiveSilenceMs =
+          wakeSilenceMs + (heyRayStatus === "armed" ? 500 : 0);
+        if (rms > 0.032) {
+          lastVoiceAt = now;
+          // Extend armed window while user is actively speaking so they are never cut off
+          if (heyRayStatus === "armed" && wakeArmedUntil < now + 5_000) {
+            wakeArmedUntil = now + 5_000;
+          }
+          if (!wakeSpeakingNow) {
+            wakeSpeakingNow = true;
+            startBurst();
+          } else if (wakeVadRecorder && now - speechStartedAt > 45_000) {
+            wakeSpeakingNow = false;
+            try {
+              wakeVadRecorder.stop();
+            } catch {}
+          }
+        } else if (wakeSpeakingNow && now - lastVoiceAt > effectiveSilenceMs) {
+          wakeSpeakingNow = false;
+          if (wakeVadRecorder && wakeVadRecorder.state !== "inactive") {
+            try {
+              wakeVadRecorder.stop();
+            } catch {}
+          }
+        }
+      }, 100);
+    } catch (e) {
+      heyRayEnabled = false;
+      if (typeof localStorage !== "undefined") localStorage.setItem(HEY_RAY_STORAGE_KEY, "false");
+      heyRayStatus = "off";
+      errorMsg = `Hey Ray microphone error: ${e}`;
+    }
+  }
+
+  $: if (heyRayEnabled) {
+    if ($isInMeeting) {
+      if (heyRayStatus !== "paused_meeting") {
+        stopHeyRayEngine();
+        heyRayStatus = "paused_meeting";
+      }
+    } else if (heyRayStatus === "paused_meeting" && !recording && !isVoiceSetupOpen) {
+      startHeyRayEngine();
+    }
+  }
+
+  function startHeyRayEngine(forSetup = false) {
+    stopHeyRayEngine();
+    if (!heyRayEnabled && !forSetup) return;
+    if (!forSetup && $isInMeeting) {
+      heyRayStatus = "paused_meeting";
+      return;
+    }
+
+    const SpeechRecognitionCtor =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognitionCtor) {
+      if (forSetup) {
+        void startWhisperVadWakeLoop(true);
+      } else {
+        heyRayEnabled = false;
+        if (typeof localStorage !== "undefined") localStorage.setItem(HEY_RAY_STORAGE_KEY, "false");
+        errorMsg =
+          "Web Speech API tidak tersedia di WebView ini. Standby dinonaktifkan agar kuota Whisper API tidak terpakai saat ngobrol/meeting.";
+      }
+      return;
+    }
+
+    heyRayMode = "webspeech";
+    if (!forSetup) heyRayStatus = "standby";
+    const rec = new SpeechRecognitionCtor();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = "id-ID";
+    wakeRec = rec;
+
+    rec.onresult = (ev: any) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const chunk = String(ev.results[i][0]?.transcript || "").trim();
+        if (!chunk) continue;
+        if (ev.results[i].isFinal) {
+          wakeBufferedFinal = wakeBufferedFinal ? `${wakeBufferedFinal} ${chunk}` : chunk;
+        } else {
+          interim = interim ? `${interim} ${chunk}` : chunk;
+        }
+      }
+      heyRayInterim = interim;
+      // Keep extending armed timer while user is speaking
+      if (heyRayStatus === "armed" && (interim || wakeBufferedFinal)) {
+        wakeArmedUntil = Math.max(wakeArmedUntil, Date.now() + 5_000);
+      }
+      if (wakeFlushTimer) clearTimeout(wakeFlushTimer);
+      if (wakeBufferedFinal) {
+        const extraGrace = endsWithIncompleteThought(wakeBufferedFinal) ? 1500 : 0;
+        const waitMs = (interim ? wakeSilenceMs : Math.max(1500, wakeSilenceMs - 500)) + extraGrace;
+        wakeFlushTimer = setTimeout(() => {
+          const toProcess = wakeBufferedFinal.trim();
+          wakeBufferedFinal = "";
+          heyRayInterim = "";
+          if (toProcess) {
+            void handleWakeTranscript(toProcess);
+          }
+        }, waitMs);
+      }
+    };
+
+    rec.onerror = (ev: any) => {
+      const err = String(ev?.error || "");
+      if (err === "service-not-allowed" || err === "network" || err === "not-allowed") {
+        if (forSetup) {
+          void startWhisperVadWakeLoop(true);
+        } else {
+          // Never burn paid Whisper API tokens on continuous room/meeting chatter!
+          stopHeyRayEngine();
+          heyRayEnabled = false;
+          if (typeof localStorage !== "undefined") localStorage.setItem(HEY_RAY_STORAGE_KEY, "false");
+          errorMsg =
+            "Web Speech API tidak tersedia/diblokir. Standby otomatis dimatikan agar tidak menghabiskan token Whisper API saat meeting/ngobrol.";
+        }
+      }
+    };
+
+    rec.onend = () => {
+      const keepRunning = (heyRayEnabled || (isVoiceSetupOpen && setupListening)) && heyRayMode === "webspeech";
+      if (!keepRunning || (!forSetup && $isInMeeting)) return;
+      wakeRestartTimer = setTimeout(() => {
+        const stillRunning = (heyRayEnabled || (isVoiceSetupOpen && setupListening)) && heyRayMode === "webspeech";
+        if (stillRunning && !recording && (forSetup || !$isInMeeting)) {
+          try {
+            rec.start();
+          } catch {
+            if (forSetup) void startWhisperVadWakeLoop(true);
+          }
+        }
+      }, 350);
+    };
+
+    try {
+      rec.start();
+    } catch {
+      if (forSetup) {
+        void startWhisperVadWakeLoop(true);
+      } else {
+        stopHeyRayEngine();
+        heyRayEnabled = false;
+        if (typeof localStorage !== "undefined") localStorage.setItem(HEY_RAY_STORAGE_KEY, "false");
+      }
+    }
+  }
+
+  function openVoiceSetupModal() {
+    setupTriggerInput = activeWakeTrigger;
+    setupMatched = false;
+    setupLastHeard = "";
+    setupError = "";
+    setupListening = false;
+    isVoiceSetupOpen = true;
+  }
+
+  function closeVoiceSetupModal() {
+    setupListening = false;
+    isVoiceSetupOpen = false;
+    if (heyRayEnabled) {
+      startHeyRayEngine();
+    } else {
+      stopHeyRayEngine();
+    }
+  }
+
+  function startVoiceSetupTest() {
+    const clean = setupTriggerInput.trim();
+    if (!clean) {
+      setupError = "Masukkan nama panggilan trigger terlebih dahulu.";
+      return;
+    }
+    setupError = "";
+    setupMatched = false;
+    setupLastHeard = "";
+    setupListening = true;
+    startHeyRayEngine(true);
+  }
+
+  function saveAndEnableVerifiedVoice() {
+    if (!setupMatched) return;
+    const clean = setupTriggerInput.trim() || defaultPersonaTrigger;
+    customWakeTrigger = clean === defaultPersonaTrigger ? "" : clean;
+    verifiedWakeFor = clean;
+    if (typeof localStorage !== "undefined") {
+      if (customWakeTrigger) {
+        localStorage.setItem(WAKE_TRIGGER_KEY, customWakeTrigger);
+      } else {
+        localStorage.removeItem(WAKE_TRIGGER_KEY);
+      }
+      localStorage.setItem(WAKE_VERIFIED_FOR_KEY, verifiedWakeFor);
+      localStorage.setItem(HEY_RAY_STORAGE_KEY, "true");
+    }
+    setupListening = false;
+    isVoiceSetupOpen = false;
+    heyRayEnabled = true;
+    startHeyRayEngine();
+  }
+
+  function toggleHeyRay() {
+    if (!heyRayEnabled && !isWakeVerifiedForCurrent) {
+      openVoiceSetupModal();
+      return;
+    }
+    heyRayEnabled = !heyRayEnabled;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(HEY_RAY_STORAGE_KEY, String(heyRayEnabled));
+    }
+    if (heyRayEnabled) {
+      startHeyRayEngine();
+    } else {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      stopHeyRayEngine();
+    }
+  }
+
+  function toggleHeyRayTts() {
+    heyRayTtsEnabled = !heyRayTtsEnabled;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(HEY_RAY_TTS_KEY, String(heyRayTtsEnabled));
+    }
+    if (!heyRayTtsEnabled && typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
   const QUICK_PROMPTS = [
     "Putar lagu lo-fi chill di RayAmp",
     "Buat playlist 'Coding' dan tambahkan 3 lagu instrumental",
@@ -428,6 +1059,12 @@
 
   onMount(() => {
     loadSessions(true);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.getVoices();
+    }
+    if (heyRayEnabled) {
+      startHeyRayEngine();
+    }
     loadChatLlmOptions().then(async () => {
       try {
         const cfg = await raydropApi.getAiMcpConfig();
@@ -669,6 +1306,9 @@
     recordingPaused = false;
     recordSecs = 0;
     voiceLevels = createInitialVoiceLevels();
+    if (heyRayEnabled && !isVoiceSetupOpen) {
+      startHeyRayEngine();
+    }
   }
 
   function toggleVoicePause() {
@@ -724,6 +1364,9 @@
         sendingVoice = false;
         recordSecs = 0;
         voiceLevels = createInitialVoiceLevels();
+        if (heyRayEnabled && !isVoiceSetupOpen) {
+          startHeyRayEngine();
+        }
       }
     };
 
@@ -748,6 +1391,9 @@
       return;
     }
 
+    if (heyRayEnabled) {
+      stopHeyRayEngine();
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       voiceStream = stream;
@@ -801,21 +1447,25 @@
 
   onDestroy(() => {
     cancelVoiceRecord();
+    stopHeyRayEngine();
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
   });
 
   function removeAttachment(idx: number) {
     pendingAttachments = pendingAttachments.filter((_, i) => i !== idx);
   }
 
-  async function sendMessage(overrideText?: string) {
+  async function sendMessage(overrideText?: string): Promise<string | null> {
     const text = (overrideText ?? inputText).trim();
-    if (!text && pendingAttachments.length === 0) return;
-    if (sending) return;
+    if (!text && pendingAttachments.length === 0) return null;
+    if (sending) return null;
 
     if (!activeSessionId) {
       await createNewChat();
     }
-    if (!activeSessionId) return;
+    if (!activeSessionId) return null;
 
     const atts = [...pendingAttachments];
     if (!overrideText) {
@@ -868,8 +1518,10 @@
         ...sessions.filter((s) => s.id !== res.session.id),
       ];
       await scrollToBottom();
+      return res.assistant_message?.content || null;
     } catch (e) {
       errorMsg = String(e);
+      return null;
     } finally {
       sending = false;
     }
@@ -1046,6 +1698,63 @@
       </div>
 
       <div class="flex items-center gap-1.5 flex-wrap">
+        <!-- Hey Ray / Hey Rei / Hey Rey Wake-Word Toggle -->
+        <div class="inline-flex items-center gap-1">
+          <button
+            type="button"
+            on:click={toggleHeyRay}
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer {heyRayEnabled
+              ? heyRayStatus === 'armed'
+                ? 'bg-amber-500/20 text-amber-300 border-amber-400/50 shadow-sm shadow-amber-500/20'
+                : heyRayStatus === 'processing'
+                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50'
+                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/45'
+              : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-700'}"
+            title="Aktifkan atau Setup panggilan suara hands-free: 'Hey {activeWakeTrigger}'"
+          >
+            <Radio class="w-3.5 h-3.5 {heyRayEnabled ? 'animate-pulse' : ''}" />
+            <span>
+              {#if !heyRayEnabled}
+                Hey {activeWakeTrigger}
+              {:else if heyRayStatus === "armed"}
+                Mendengarkan...
+              {:else if heyRayStatus === "processing"}
+                Memproses...
+              {:else if heyRayStatus === "speaking"}
+                Berbicara...
+              {:else if heyRayStatus === "paused_meeting"}
+                Dijeda (Meeting)
+              {:else}
+                Hey {activeWakeTrigger}: ON
+              {/if}
+            </span>
+          </button>
+          <button
+            type="button"
+            on:click={openVoiceSetupModal}
+            class="px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold cursor-pointer transition"
+            title="Setup & Uji Panggilan Suara ({activeWakeTrigger})"
+          >
+            Setup
+          </button>
+          {#if heyRayEnabled}
+            <button
+              type="button"
+              on:click={toggleHeyRayTts}
+              class="p-1.5 rounded-lg border transition cursor-pointer {heyRayTtsEnabled
+                ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
+                : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:text-white'}"
+              title={heyRayTtsEnabled ? "Suara balasan TTS aktif (Klik untuk bisukan)" : "Suara balasan TTS nonaktif"}
+            >
+              {#if heyRayTtsEnabled}
+                <Volume2 class="w-3.5 h-3.5" />
+              {:else}
+                <VolumeX class="w-3.5 h-3.5" />
+              {/if}
+            </button>
+          {/if}
+        </div>
+
         <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-xs">
           <Laptop class="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <select
@@ -1112,6 +1821,32 @@
         </button>
       </div>
     </div>
+
+    {#if heyRayEnabled}
+      <div class="mx-5 mt-2.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="w-2 h-2 rounded-full shrink-0 {heyRayStatus === 'armed' ? 'bg-amber-400 animate-ping' : 'bg-emerald-400 animate-pulse'}"></span>
+          <span class="truncate">
+            {#if heyRayStatus === "paused_meeting"}
+              <strong>Dijeda otomatis saat Meeting berlangsung.</strong> Akan aktif kembali setelah meeting selesai.
+            {:else if heyRayStatus === "armed"}
+              <strong>Mendengarkan perintah...</strong> Ucapkan pertanyaan atau perintah MCP Anda.
+            {:else}
+              Ucapkan <strong>"Hey {activeWakeTrigger}"</strong> diikuti perintah (Web Speech gratis, 0 token API).
+            {/if}
+          </span>
+        </div>
+        {#if heyRayInterim}
+          <span class="text-[10px] text-cyan-300 truncate max-w-[220px]">
+            "{heyRayInterim}..."
+          </span>
+        {:else if heyRayLastHeard}
+          <span class="text-[10px] text-slate-400 truncate max-w-[220px]" title={heyRayLastHeard}>
+            Terakhir: "{heyRayLastHeard}"
+          </span>
+        {/if}
+      </div>
+    {/if}
 
     {#if errorMsg}
       <div class="mx-5 mt-3 px-3.5 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between">
@@ -1434,6 +2169,145 @@
     </div>
   </div>
 </div>
+
+{#if isVoiceSetupOpen}
+  <div
+    class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+  >
+    <div class="w-full max-w-md rounded-2xl bg-slate-900 border border-cyan-500/40 shadow-2xl p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <Radio class="w-4 h-4 text-emerald-400" />
+          <h3 class="text-sm font-bold text-white">Setup Panggilan Suara ({personaName})</h3>
+        </div>
+        <button
+          type="button"
+          on:click={closeVoiceSetupModal}
+          class="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300 cursor-pointer"
+        >
+          <X class="w-4 h-4" />
+        </button>
+      </div>
+
+      <p class="text-xs text-slate-300 leading-relaxed">
+        Panggilan suara otomatis mengikuti nama persona (<strong>{personaName}</strong>). Ucapkan
+        <span class="font-semibold text-emerald-300">"Hey {setupTriggerInput || activeWakeTrigger}"</span>
+        untuk memverifikasi trigger sebelum disimpan.
+      </p>
+
+      <div class="space-y-1.5">
+        <label class="text-[11px] font-semibold text-slate-300 block">
+          Nama Trigger (bisa pisah koma untuk ejaan alternatif, misal: <span class="font-mono text-cyan-300">Rimu, Remu</span>)
+        </label>
+        <input
+          type="text"
+          bind:value={setupTriggerInput}
+          on:input={() => (setupMatched = false)}
+          placeholder="Contoh: Rimu"
+          class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-cyan-500"
+        />
+      </div>
+
+      <div class="space-y-1.5">
+        <label class="text-[11px] font-semibold text-slate-300 block">
+          Suara &amp; Gender Persona ({personaName})
+        </label>
+        <div class="flex items-center gap-2">
+          <select
+            value={personaGender}
+            on:change={handleSetupGenderChange}
+            class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-cyan-500"
+          >
+            <option value="neutral">Netral (Default)</option>
+            <option value="female">Cewek (Female)</option>
+            <option value="male">Cowok (Male)</option>
+          </select>
+          <button
+            type="button"
+            on:click={() => speakWakeReply(`Halo, saya ${personaName}. Ada yang bisa saya bantu?`)}
+            class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-cyan-300 border border-slate-700 cursor-pointer shrink-0"
+          >
+            Tes TTS
+          </button>
+        </div>
+      </div>
+
+      <div class="space-y-1.5">
+        <label class="text-[11px] font-semibold text-slate-300 block">
+          Batas Jeda Berpikir (Hening Sebelum Dikirim)
+        </label>
+        <select
+          bind:value={wakeSilenceMs}
+          on:change={() => {
+            if (typeof localStorage !== "undefined") {
+              localStorage.setItem(WAKE_SILENCE_MS_KEY, String(wakeSilenceMs));
+            }
+          }}
+          class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-cyan-500"
+        >
+          <option value={1500}>1.5 detik (Cepat / Kalimat Pendek)</option>
+          <option value={2500}>2.5 detik (Seimbang • Default)</option>
+          <option value={4000}>4.0 detik (Santai / Jeda Mikir)</option>
+          <option value={5500}>5.5 detik (Kalimat Panjang)</option>
+        </select>
+      </div>
+
+      <div class="p-3.5 rounded-xl bg-slate-950/90 border {setupMatched
+        ? 'border-emerald-500/50 bg-emerald-500/10'
+        : 'border-slate-800'} space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold {setupMatched ? 'text-emerald-300' : 'text-slate-300'}">
+            {#if setupMatched}
+              Cocok! Trigger "Hey {setupTriggerInput.split(',')[0].trim()}" terverifikasi.
+            {:else if setupListening}
+              Mendengarkan... ucapkan "Hey {setupTriggerInput.split(',')[0].trim()}..."
+            {:else}
+              Klik tombol di bawah lalu ucapkan "Hey {setupTriggerInput.split(',')[0].trim()}"
+            {/if}
+          </span>
+          <button
+            type="button"
+            on:click={startVoiceSetupTest}
+            class="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition {setupListening
+              ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+              : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'}"
+          >
+            {setupListening ? "Tes Ulang" : "Uji Suara"}
+          </button>
+        </div>
+
+        {#if setupLastHeard}
+          <p class="text-[11px] text-slate-400">
+            Terdeteksi: <span class="text-slate-200 font-medium">"{setupLastHeard}"</span>
+          </p>
+        {/if}
+        {#if setupError}
+          <p class="text-[11px] text-rose-400">{setupError}</p>
+        {/if}
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button
+          type="button"
+          on:click={closeVoiceSetupModal}
+          class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 cursor-pointer"
+        >
+          Batal
+        </button>
+        <button
+          type="button"
+          disabled={!setupMatched}
+          on:click={saveAndEnableVerifiedVoice}
+          class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-xs font-bold cursor-pointer transition"
+        >
+          Simpan &amp; Aktifkan
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 {#if lightboxImage}
   <button

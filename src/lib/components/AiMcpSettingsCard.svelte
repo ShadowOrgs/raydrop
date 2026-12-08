@@ -103,6 +103,7 @@
     llm_prompt_tool_mode: false,
     persona_name: "RayBot",
     persona_avatar: "",
+    persona_gender: "neutral",
     persona_preset: "assistant",
     persona_language: "auto",
     persona_system_prompt: DEFAULT_PERSONA_PROMPT,
@@ -241,13 +242,13 @@
       if (localRes.status === "fulfilled") localAiServices = localRes.value;
       if (rtRes.status === "fulfilled") runtime = rtRes.value;
       if (cfgRes.status === "fulfilled") {
-        config = { persona_avatar: "", ...cfgRes.value };
+        config = { persona_avatar: "", persona_gender: "neutral", ...cfgRes.value };
       }
       await fetchModelsForCurrentProvider(false);
     })();
     listen<AiMcpConfig>("ai_mcp_config_updated", (ev) => {
       if (ev.payload) {
-        config = { persona_avatar: "", ...ev.payload };
+        config = { persona_avatar: "", persona_gender: "neutral", ...ev.payload };
         void fetchModelsForCurrentProvider(false);
       }
     }).then((fn) => {
@@ -752,7 +753,7 @@
       {/if}
     </div>
 
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
       <div>
         <label class="block text-[11px] text-slate-400 mb-1" for="persona-name">Bot Name</label>
         <input
@@ -762,6 +763,18 @@
           placeholder="RayBot"
           class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
         />
+      </div>
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1" for="persona-gender">Gender / Suara TTS</label>
+        <select
+          id="persona-gender"
+          bind:value={config.persona_gender}
+          class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+        >
+          <option value="neutral">Netral (Default)</option>
+          <option value="female">Cewek (Female)</option>
+          <option value="male">Cowok (Male)</option>
+        </select>
       </div>
       <div>
         <label class="block text-[11px] text-slate-400 mb-1" for="persona-preset">Style</label>

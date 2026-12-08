@@ -736,6 +736,7 @@ pub fn dbm_delete_connection(state: State<'_, Arc<AppState>>, id: String) -> Res
 async fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(300))
         .user_agent("Raydrop-DevOps/1.0")
         .build()
@@ -972,11 +973,18 @@ pub async fn dbm_install_tool(
             {
                 let url = "https://archive.mariadb.org/mariadb-11.4.4/winx64-packages/mariadb-11.4.4-winx64.zip";
                 let bytes = download_bytes(url).await?;
-                let extracted = extract_zip_filtered_dirs(&bytes, &base_dir, &["bin/", "share/"])?;
-                if extracted == 0 || !bin_dir.join("mysqldump.exe").is_file() {
-                    return Err("MySQL/MariaDB server & client binaries not found in downloaded archive.".to_string());
-                }
-                ensure_dir_in_user_path(&bin_dir);
+                let base_c = base_dir.clone();
+                let bin_c = bin_dir.clone();
+                tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    let extracted = extract_zip_filtered_dirs(&bytes, &base_c, &["bin/", "share/"])?;
+                    if extracted == 0 || !bin_c.join("mysqldump.exe").is_file() {
+                        return Err("MySQL/MariaDB server & client binaries not found in downloaded archive.".to_string());
+                    }
+                    ensure_dir_in_user_path(&bin_c);
+                    Ok(())
+                })
+                .await
+                .map_err(|e| format!("Extract task error: {e}"))??;
             }
             #[cfg(target_os = "macos")]
             {
@@ -1015,11 +1023,18 @@ pub async fn dbm_install_tool(
                     Ok(b) => b,
                     Err(_) => download_bytes("https://get.enterprisedb.com/postgresql/postgresql-16.6-1-windows-x64-binaries.zip").await?,
                 };
-                let extracted = extract_zip_filtered_dirs(&bytes, &base_dir, &["bin/", "lib/", "share/"])?;
-                if extracted == 0 || !bin_dir.join("pg_dump.exe").is_file() {
-                    return Err("PostgreSQL server & client binaries not found in downloaded archive.".to_string());
-                }
-                ensure_dir_in_user_path(&bin_dir);
+                let base_c = base_dir.clone();
+                let bin_c = bin_dir.clone();
+                tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    let extracted = extract_zip_filtered_dirs(&bytes, &base_c, &["bin/", "lib/", "share/"])?;
+                    if extracted == 0 || !bin_c.join("pg_dump.exe").is_file() {
+                        return Err("PostgreSQL server & client binaries not found in downloaded archive.".to_string());
+                    }
+                    ensure_dir_in_user_path(&bin_c);
+                    Ok(())
+                })
+                .await
+                .map_err(|e| format!("Extract task error: {e}"))??;
             }
             #[cfg(target_os = "macos")]
             {
@@ -2326,13 +2341,28 @@ pub async fn dbm_start_local_server(
                 }
             }
 
+            let log_path = base_dir.join("mysql.log");
+            let log_file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .ok();
+            let stdout_cfg = log_file
+                .as_ref()
+                .and_then(|f| f.try_clone().ok())
+                .map(std::process::Stdio::from)
+                .unwrap_or_else(std::process::Stdio::null);
+            let stderr_cfg = log_file
+                .map(std::process::Stdio::from)
+                .unwrap_or_else(std::process::Stdio::null);
+
             let mut cmd = Command::new(&daemon_bin);
             cmd.arg(format!("--datadir={}", data_dir.to_string_lossy()))
                 .arg(format!("--port={p}"))
                 .arg("--bind-address=127.0.0.1")
                 .arg("--console")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
+                .stdout(stdout_cfg)
+                .stderr(stderr_cfg);
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
@@ -2404,18 +2434,21 @@ pub async fn dbm_start_local_server(
                 "-o",
                 &format!("-p {p} -h 127.0.0.1"),
                 "start",
-            ]);
+            ])
+            // Null stdio so background postgres.exe doesn't hold pipe handles open and hang pg_ctl!
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x08000000);
             }
-            let out = cmd.output().map_err(|e| format!("Failed to start Postgres server: {e}"))?;
-            if !out.status.success() && !wait_for_local_port(p, 500) {
-                return Err(format!(
-                    "pg_ctl start failed: {}",
-                    String::from_utf8_lossy(&out.stderr)
-                ));
+            let status = cmd.status().map_err(|e| format!("Failed to start Postgres server: {e}"))?;
+            if !status.success() && !wait_for_local_port(p, 500) {
+                let log_tail = std::fs::read_to_string(&log_file).unwrap_or_default();
+                let tail: String = log_tail.chars().rev().take(300).collect::<String>().chars().rev().collect();
+                return Err(format!("pg_ctl start failed: {tail}"));
             }
             if let Ok(mut guard) = state.db_manager.local_servers.lock() {
                 guard.insert("postgres".to_string(), LocalDbServerProc { port: p, child: None });

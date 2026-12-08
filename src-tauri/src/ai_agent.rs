@@ -36,6 +36,7 @@ pub struct AiMcpConfig {
     // Bot Persona
     pub persona_name: String,
     pub persona_avatar: String,
+    pub persona_gender: String,   // "female" | "male" | "neutral"
     pub persona_preset: String,   // "assistant" | "friendly" | "concise" | "custom"
     pub persona_language: String, // "auto" | "id" | "en"
     pub persona_system_prompt: String,
@@ -61,6 +62,7 @@ impl Default for AiMcpConfig {
             llm_prompt_tool_mode: false,
             persona_name: "RayBot".to_string(),
             persona_avatar: String::new(),
+            persona_gender: "neutral".to_string(),
             persona_preset: "assistant".to_string(),
             persona_language: "auto".to_string(),
             persona_system_prompt:
@@ -100,6 +102,12 @@ pub fn build_persona_system_prompt(cfg: &AiMcpConfig) -> String {
         _ => "Be polite, clear, and structured like a reliable personal assistant.",
     };
 
+    let gender_hint = match cfg.persona_gender.as_str() {
+        "female" => "Adopt a feminine personality and tone (cewek).",
+        "male" => "Adopt a masculine personality and tone (cowok).",
+        _ => "",
+    };
+
     let lang_hint = match cfg.persona_language.as_str() {
         "id" => "Always respond in Indonesian (Bahasa Indonesia).",
         "en" => "Always respond in English.",
@@ -107,9 +115,10 @@ pub fn build_persona_system_prompt(cfg: &AiMcpConfig) -> String {
     };
 
     format!(
-        "Your name is {}. {}\n{}\n\nCustom Persona Instructions:\n{}",
+        "Your name is {}. {} {}\n{}\n\nCustom Persona Instructions:\n{}",
         bot_name,
         style_hint,
+        gender_hint,
         lang_hint,
         cfg.persona_system_prompt.trim()
     )
@@ -1633,4 +1642,45 @@ pub fn broadcast_rayamp_activity(
             }
         }
     }
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn raybot_transcribe_audio_base64(
+    state: crate::runtime::State<'_, Arc<AppState>>,
+    audio_base64: String,
+    ext: Option<String>,
+) -> Result<String, String> {
+    use base64::Engine as _;
+
+    let cfg = load_ai_mcp_config(&state.db);
+    let clean_b64 = audio_base64
+        .split(',')
+        .last()
+        .unwrap_or(&audio_base64)
+        .trim();
+    if clean_b64.is_empty() {
+        return Ok(String::new());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(clean_b64)
+        .map_err(|e| format!("Invalid audio base64: {e}"))?;
+    let clean_ext = ext
+        .unwrap_or_else(|| "webm".to_string())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>();
+    let final_ext = if clean_ext.is_empty() {
+        "webm".to_string()
+    } else {
+        clean_ext
+    };
+    let tmp_path = std::env::temp_dir().join(format!(
+        "raybot_wake_{}.{}",
+        uuid::Uuid::new_v4().simple(),
+        final_ext
+    ));
+    std::fs::write(&tmp_path, &bytes).map_err(|e| format!("Failed to write temp audio: {e}"))?;
+    let res = transcribe_audio_file(&cfg, &tmp_path.to_string_lossy()).await;
+    let _ = std::fs::remove_file(&tmp_path);
+    res
 }
