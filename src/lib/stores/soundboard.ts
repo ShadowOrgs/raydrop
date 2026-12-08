@@ -98,6 +98,13 @@ export const playingPadIds = writable<Set<string>>(new Set());
 export const recordingShortcutPadId = writable<string | null>(null);
 export const micPassthroughStatus = writable<string>("off");
 
+// Declare module-level state before any store `.subscribe()` calls to avoid TDZ ReferenceError
+let lastSyncedJson = "";
+let micStream: MediaStream | null = null;
+let micPassthroughAudio: HTMLAudioElement | null = null;
+const activeAudios = new Map<string, Set<HTMLAudioElement>>();
+const lastTriggerAt = new Map<string, number>();
+
 soundBoards.subscribe((v) => {
   if (typeof localStorage !== "undefined") {
     try {
@@ -106,7 +113,6 @@ soundBoards.subscribe((v) => {
   }
 });
 
-let lastSyncedJson = "";
 export function syncShortcutsToBackend(pads: SoundPad[]) {
   if (typeof window === "undefined") return;
   const payload = pads
@@ -158,9 +164,6 @@ soundMicPassthrough.subscribe((v) => {
 });
 
 // Live Mic -> Virtual Cable Passthrough
-let micStream: MediaStream | null = null;
-let micPassthroughAudio: HTMLAudioElement | null = null;
-
 export function stopMicPassthrough() {
   if (micPassthroughAudio) {
     try {
@@ -215,9 +218,6 @@ export async function restartMicPassthrough() {
     micPassthroughStatus.set("error");
   }
 }
-
-const activeAudios = new Map<string, Set<HTMLAudioElement>>();
-const lastTriggerAt = new Map<string, number>();
 
 export function stopAllSounds() {
   for (const [, set] of activeAudios.entries()) {
