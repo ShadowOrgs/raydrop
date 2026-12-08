@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { get, writable } from "svelte/store";
 
 export type PadColor = "blue" | "pink" | "emerald" | "amber" | "teal" | "purple" | "cyan";
@@ -102,8 +102,24 @@ export const micPassthroughStatus = writable<string>("off");
 let lastSyncedJson = "";
 let micStream: MediaStream | null = null;
 let micPassthroughAudio: HTMLAudioElement | null = null;
-const activeAudios = new Map<string, Set<HTMLAudioElement>>();
+let activeAudios = new Map<string, Set<HTMLAudioElement>>();
 const lastTriggerAt = new Map<string, number>();
+let voiceChangerActiveGuard: (() => boolean) | null = null;
+let extraShortcutsProvider: (() => Array<{ id: string; shortcut: string }>) | null = null;
+let extraShortcutTrigger: ((id: string) => boolean) | null = null;
+
+export function registerVoiceChangerGuard(fn: () => boolean) {
+  voiceChangerActiveGuard = fn;
+}
+
+export function registerExtraGlobalShortcuts(
+  provider: () => Array<{ id: string; shortcut: string }>,
+  trigger: (id: string) => boolean,
+) {
+  extraShortcutsProvider = provider;
+  extraShortcutTrigger = trigger;
+  syncShortcutsToBackend(get(soundPads), true);
+}
 
 soundBoards.subscribe((v) => {
   if (typeof localStorage !== "undefined") {
@@ -113,13 +129,17 @@ soundBoards.subscribe((v) => {
   }
 });
 
-export function syncShortcutsToBackend(pads: SoundPad[]) {
+export function syncShortcutsToBackend(pads: SoundPad[], force = false) {
   if (typeof window === "undefined") return;
-  const payload = pads
+  const padShortcuts = pads
     .filter((p) => p.shortcut && p.shortcut.trim().length > 0)
     .map((p) => ({ id: p.id, shortcut: p.shortcut.trim() }));
+  const extraShortcuts = (extraShortcutsProvider?.() || []).filter(
+    (s) => s.shortcut && s.shortcut.trim().length > 0,
+  );
+  const payload = [...padShortcuts, ...extraShortcuts];
   const jsonStr = JSON.stringify(payload);
-  if (jsonStr === lastSyncedJson) return;
+  if (!force && jsonStr === lastSyncedJson) return;
   lastSyncedJson = jsonStr;
   invoke("soundboard_sync_shortcuts", { shortcuts: payload }).catch(() => {});
 }
@@ -180,6 +200,9 @@ export function stopMicPassthrough() {
 }
 
 export async function restartMicPassthrough() {
+  if (voiceChangerActiveGuard?.()) {
+    return;
+  }
   stopMicPassthrough();
   if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
   const micOutId = get(soundMicOutputDeviceId);
@@ -303,6 +326,9 @@ export function playSoundPad(pad: SoundPad) {
 }
 
 export function triggerSoundPadById(padId: string) {
+  if (extraShortcutTrigger?.(padId)) {
+    return;
+  }
   const pad = get(soundPads).find((p) => p.id === padId);
   if (pad) {
     playSoundPad(pad);
@@ -397,36 +423,81 @@ export interface ImportedShareBundle {
   }>;
 }
 
-export function importSoundBoardBundle(bundle: ImportedShareBundle): { boardId: string; count: number } {
+function mimeToExt(mime?: string): string {
+  const m = (mime || "").toLowerCase();
+  if (m.includes("wav")) return "wav";
+  if (m.includes("ogg")) return "ogg";
+  if (m.includes("mp4") || m.includes("m4a")) return "m4a";
+  if (m.includes("webm")) return "webm";
+  if (m.includes("flac")) return "flac";
+  return "mp3";
+}
+
+export async function importSoundBoardBundle(
+  bundle: ImportedShareBundle,
+): Promise<{ boardId: string; count: number }> {
   const boardName = bundle.boardName?.trim() || "Shared Board";
-  const boardId = addSoundBoardTab(boardName);
   const incomingPads = Array.isArray(bundle.pads) ? bundle.pads : [];
   const validColors: PadColor[] = ["blue", "pink", "emerald", "amber", "teal", "purple", "cyan"];
 
-  const newPads: SoundPad[] = incomingPads
-    .filter((p) => p && (p.audioBase64 || p.src))
-    .map((p, i) => {
-      const color = p.color && validColors.includes(p.color) ? p.color : validColors[i % validColors.length];
-      const src = p.audioBase64
-        ? `data:${p.mimeType || "audio/mpeg"};base64,${p.audioBase64}`
-        : (p.src as string);
-      return {
-        id: `snd_imp_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
-        boardId,
-        name: (p.name || `Sound ${i + 1}`).trim(),
-        src,
-        color,
-        shortcut: p.shortcut || "",
-        volume: typeof p.volume === "number" ? p.volume : 1,
-        durationSec: p.durationSec,
-        isCustom: Boolean(p.audioBase64),
-      };
-    });
+  const tempId = `board_${Date.now()}`;
+  const newPads: SoundPad[] = [];
 
-  if (newPads.length > 0) {
-    soundPads.update((list) => [...list, ...newPads]);
+  for (let i = 0; i < incomingPads.length; i++) {
+    const p = incomingPads[i];
+    if (!p) continue;
+    const padName = (p.name || `Sound ${i + 1}`).trim();
+    const color = p.color && validColors.includes(p.color) ? p.color : validColors[i % validColors.length];
+    let src = "";
+    let localPath: string | undefined = undefined;
+
+    if (p.audioBase64) {
+      const slug = padName.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 32) || `sound_${i + 1}`;
+      const ext = mimeToExt(p.mimeType);
+      try {
+        const savedPath = await invoke<string>("soundboard_save_imported_audio", {
+          filename: `${slug}.${ext}`,
+          audioBase64: p.audioBase64,
+        });
+        localPath = savedPath;
+        src = convertFileSrc(savedPath);
+      } catch {
+        src = `data:${p.mimeType || "audio/mpeg"};base64,${p.audioBase64}`;
+      }
+    } else if (
+      typeof p.src === "string" &&
+      p.src.trim().length > 0 &&
+      !p.src.startsWith("asset://") &&
+      !p.src.startsWith("http://asset.localhost") &&
+      !p.src.startsWith("https://asset.localhost")
+    ) {
+      src = p.src;
+    } else {
+      continue;
+    }
+
+    newPads.push({
+      id: `snd_imp_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+      boardId: tempId,
+      name: padName,
+      src,
+      color,
+      shortcut: p.shortcut || "",
+      volume: typeof p.volume === "number" ? p.volume : 1,
+      durationSec: p.durationSec,
+      isCustom: Boolean(p.audioBase64),
+      localPath,
+    });
   }
-  return { boardId, count: newPads.length };
+
+  if (newPads.length === 0) {
+    throw new Error("Bundle soundboard tidak memiliki file audio yang valid atau dapat diputar.");
+  }
+
+  const boardId = addSoundBoardTab(boardName);
+  const finalizedPads = newPads.map((p) => ({ ...p, boardId }));
+  soundPads.update((list) => [...list, ...finalizedPads]);
+  return { boardId, count: finalizedPads.length };
 }
 
 export function resetSoundboardDefaults() {
@@ -480,5 +551,13 @@ export function handleGlobalSoundboardKeydown(e: KeyboardEvent) {
   if (matched) {
     e.preventDefault();
     playSoundPad(matched);
+    return;
+  }
+
+  const extraMatched = (extraShortcutsProvider?.() || []).find(
+    (s) => s.shortcut && s.shortcut.toLowerCase() === combo.toLowerCase(),
+  );
+  if (extraMatched && extraShortcutTrigger?.(extraMatched.id)) {
+    e.preventDefault();
   }
 }

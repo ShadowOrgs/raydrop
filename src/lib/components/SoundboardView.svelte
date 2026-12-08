@@ -17,10 +17,50 @@
     Share2,
     Upload,
     Send,
+    Sparkles,
+    Headphones,
+    Power,
+    Circle,
+    ShieldCheck,
+    Music,
+    Globe,
+    Search,
   } from "lucide-svelte";
   import { open, save } from "@tauri-apps/plugin-dialog";
   import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-  import { activeMainTab, cliQueuedFiles } from "../stores/state";
+  import { activeMainTab, cliQueuedFiles, appSettings } from "../stores/state";
+  import {
+    ANIME_VOICE_PRESETS,
+    voiceChangerEnabled,
+    voiceChangerPresetId,
+    voiceChangerMonitor,
+    voiceChangerGain,
+    voiceChangerParams,
+    voiceGateEnabled,
+    voiceGateThresholdDb,
+    voiceAutoDucking,
+    voiceAmbienceMode,
+    voiceAmbienceVolume,
+    voiceChangerShortcuts,
+    recordingVcShortcutKey,
+    voiceChangerStatus,
+    voiceChangerError,
+    isRecordingVoiceTest,
+    recordedVoiceUrl,
+    recordedVoiceDataUrl,
+    selectAnimeVoicePreset,
+    updateVoiceChangerShortcut,
+    startVoiceTestRecording,
+    stopVoiceTestRecording,
+    clearVoiceTestRecording,
+    getVoiceAnalyser,
+    customVoicePresets,
+    saveCustomVoicePreset,
+    deleteCustomVoicePreset,
+    buildVoicePresetSharePayload,
+    importVoicePresetBundle,
+    type VoicePreset,
+  } from "../stores/voicechanger";
   import {
     soundBoards,
     activeSoundBoardId,
@@ -50,12 +90,358 @@
     type SoundPad,
   } from "../stores/soundboard";
 
+  let activeViewMode: "soundboard" | "voicechanger" | "library" = "soundboard";
   let isEditMode = false;
   let isSettingsOpen = false;
   let isShareOpen = false;
   let shareBusy = false;
   let shareStatusMsg = "";
   let shareErrorMsg = "";
+  let vcWaveCanvas: HTMLCanvasElement | null = null;
+  let vcWaveRaf: number | null = null;
+  let voiceNoteStatusMsg = "";
+  let isSavePresetModalOpen = false;
+  let newPresetName = "";
+  let newPresetSubtitle = "";
+  let newPresetColor: VoicePreset["color"] = "purple";
+  let isVoiceShareModalOpen = false;
+  let voiceShareTargetId: string | undefined = undefined;
+  let voiceShareStatusMsg = "";
+  let voiceShareErrorMsg = "";
+  let voiceShareBusy = false;
+
+  function handleSaveCustomPreset() {
+    if (!newPresetName.trim()) return;
+    saveCustomVoicePreset(newPresetName, newPresetSubtitle || undefined, newPresetColor);
+    newPresetName = "";
+    newPresetSubtitle = "";
+    isSavePresetModalOpen = false;
+  }
+
+  async function handleShareVoiceViaRaydrop() {
+    voiceShareErrorMsg = "";
+    voiceShareStatusMsg = "";
+    voiceShareBusy = true;
+    try {
+      const bundle = buildVoicePresetSharePayload(voiceShareTargetId);
+      const slug = bundle.preset.name.replace(/[^a-zA-Z0-9_-]+/g, "_") || "voice_preset";
+      const filePath = await invoke<string>("soundboard_write_text_file", {
+        filePath: null,
+        defaultFilename: `${slug}.rayvoice.json`,
+        content: JSON.stringify(bundle, null, 2),
+      });
+      cliQueuedFiles.update((prev) => [...prev, filePath]);
+      isVoiceShareModalOpen = false;
+      activeMainTab.set("transfers");
+    } catch (e: any) {
+      voiceShareErrorMsg = e?.toString() || "Gagal menyiapkan file racikan.";
+    } finally {
+      voiceShareBusy = false;
+    }
+  }
+
+  interface PublicAudioPackMeta {
+    id: string;
+    kind: "soundboard" | "voicechanger";
+    title: string;
+    description: string;
+    author_name: string;
+    author_device_id: string;
+    item_count: number;
+    downloads: number;
+    created_at: number;
+  }
+
+  let publicPacks: PublicAudioPackMeta[] = [];
+  let publicLibLoading = false;
+  let publicLibFilter: "all" | "soundboard" | "voicechanger" = "all";
+  let publicLibSearch = "";
+  let publicLibError = "";
+  let publicLibNotice = "";
+  let installingPackId = "";
+  let deletingPackId = "";
+  let publishBoardDesc = "";
+  let publishVoiceDesc = "";
+
+  async function readFetchError(res: Response): Promise<string> {
+    try {
+      const data = await res.json();
+      if (data?.error) return String(data.error);
+    } catch {}
+    if (res.status === 413) return "Ukuran pack terlalu besar (maks 24 MB).";
+    return `HTTP ${res.status}`;
+  }
+
+  function getLibraryBaseUrl(): string {
+    const sig = ($appSettings.signaling_url || "wss://stun.raydrop.web.id/ws").trim();
+    try {
+      const u = new URL(sig.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:"));
+      return `${u.protocol}//${u.host}`;
+    } catch {
+      return "https://stun.raydrop.web.id";
+    }
+  }
+
+  async function fetchPublicLibrary() {
+    publicLibLoading = true;
+    publicLibError = "";
+    try {
+      const base = getLibraryBaseUrl();
+      const params = new URLSearchParams();
+      if (publicLibFilter !== "all") params.set("kind", publicLibFilter);
+      if (publicLibSearch.trim()) params.set("q", publicLibSearch.trim());
+      const res = await fetch(`${base}/api/audio-library?${params.toString()}`);
+      if (!res.ok) throw new Error(await readFetchError(res));
+      const data = await res.json();
+      publicPacks = Array.isArray(data?.items) ? data.items : [];
+    } catch (e: any) {
+      publicLibError = e?.message || "Gagal memuat Public Library (pastikan server online).";
+    } finally {
+      publicLibLoading = false;
+    }
+  }
+
+  async function handleInstallPublicPack(pack: PublicAudioPackMeta) {
+    installingPackId = pack.id;
+    publicLibError = "";
+    publicLibNotice = "";
+    try {
+      const base = getLibraryBaseUrl();
+      const res = await fetch(`${base}/api/audio-library/${encodeURIComponent(pack.id)}`);
+      if (!res.ok) throw new Error(await readFetchError(res));
+      const data = await res.json();
+      const parsed = JSON.parse(data.payload_json);
+      if (pack.kind === "soundboard") {
+        const imp = await importSoundBoardBundle(parsed);
+        publicPacks = publicPacks.map((p) =>
+          p.id === pack.id ? { ...p, downloads: (p.downloads || 0) + 1 } : p,
+        );
+        publicLibNotice = `Soundboard "${pack.title}" (${imp.count} suara) berhasil diinstall!`;
+        activeViewMode = "soundboard";
+      } else {
+        const imp = importVoicePresetBundle(parsed);
+        publicPacks = publicPacks.map((p) =>
+          p.id === pack.id ? { ...p, downloads: (p.downloads || 0) + 1 } : p,
+        );
+        publicLibNotice = `Voice Changer "${imp.name}" berhasil diinstall!`;
+        activeViewMode = "voicechanger";
+      }
+    } catch (e: any) {
+      publicLibError = e?.message || "Gagal menginstall pack dari Public Library.";
+    } finally {
+      installingPackId = "";
+    }
+  }
+
+  async function handleDeletePublicPack(packId: string) {
+    if (deletingPackId === packId) return;
+    deletingPackId = packId;
+    publicLibError = "";
+    try {
+      const base = getLibraryBaseUrl();
+      const res = await fetch(
+        `${base}/api/audio-library/${encodeURIComponent(packId)}?device_id=${encodeURIComponent($appSettings.device_id)}`,
+        { method: "DELETE" },
+      );
+      if (!res.ok) throw new Error(await readFetchError(res));
+      publicPacks = publicPacks.filter((p) => p.id !== packId);
+    } catch (e: any) {
+      publicLibError = e?.message || "Gagal menghapus pack.";
+    } finally {
+      deletingPackId = "";
+    }
+  }
+
+  async function handlePublishSoundboardPublic() {
+    shareErrorMsg = "";
+    shareStatusMsg = "";
+    shareBusy = true;
+    try {
+      const board = $soundBoards.find((b) => b.id === $activeSoundBoardId);
+      const boardName = board?.name || "Soundboard";
+      const payload = boardPads.map((p) => ({
+        name: p.name,
+        color: p.color,
+        shortcut: p.shortcut,
+        volume: p.volume,
+        durationSec: p.durationSec,
+        src: p.src,
+        localPath: p.localPath || null,
+      }));
+      const bundleJson = await invoke<string>("soundboard_build_share_bundle_json", {
+        boardName,
+        padsJson: JSON.stringify(payload),
+      });
+      if (bundleJson.length > 22 * 1024 * 1024) {
+        throw new Error("Total ukuran audio board melebihi batas 22 MB untuk Public Library.");
+      }
+      const base = getLibraryBaseUrl();
+      const res = await fetch(`${base}/api/audio-library`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "soundboard",
+          title: boardName,
+          description: publishBoardDesc.trim() || `${boardPads.length} sound effects`,
+          author_name: $appSettings.alias_name || $appSettings.user_name || "Raydrop User",
+          author_device_id: $appSettings.device_id,
+          item_count: boardPads.length,
+          payload_json: bundleJson,
+        }),
+      });
+      if (!res.ok) throw new Error(await readFetchError(res));
+      publishBoardDesc = "";
+      shareStatusMsg = `Soundboard "${boardName}" berhasil dipublish ke Public Library!`;
+    } catch (e: any) {
+      shareErrorMsg = e?.message || e?.toString() || "Gagal publish Soundboard ke Public Library.";
+    } finally {
+      shareBusy = false;
+    }
+  }
+
+  async function handlePublishVoicePublic() {
+    voiceShareErrorMsg = "";
+    voiceShareStatusMsg = "";
+    voiceShareBusy = true;
+    try {
+      const bundle = buildVoicePresetSharePayload(voiceShareTargetId);
+      const base = getLibraryBaseUrl();
+      const res = await fetch(`${base}/api/audio-library`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "voicechanger",
+          title: bundle.preset.name,
+          description: publishVoiceDesc.trim() || bundle.preset.subtitle,
+          author_name: $appSettings.alias_name || $appSettings.user_name || "Raydrop User",
+          author_device_id: $appSettings.device_id,
+          item_count: 1,
+          payload_json: JSON.stringify(bundle),
+        }),
+      });
+      if (!res.ok) throw new Error(await readFetchError(res));
+      publishVoiceDesc = "";
+      voiceShareStatusMsg = `Racikan "${bundle.preset.name}" berhasil dipublish ke Public Library!`;
+    } catch (e: any) {
+      voiceShareErrorMsg = e?.message || e?.toString() || "Gagal publish racikan ke Public Library.";
+    } finally {
+      voiceShareBusy = false;
+    }
+  }
+
+  async function handleExportVoicePresetFile() {
+    voiceShareErrorMsg = "";
+    voiceShareStatusMsg = "";
+    try {
+      const bundle = buildVoicePresetSharePayload(voiceShareTargetId);
+      const slug = bundle.preset.name.replace(/[^a-zA-Z0-9_-]+/g, "_") || "voice_preset";
+      const target = await save({
+        title: "Export Racikan Voice Changer",
+        defaultPath: `${slug}.rayvoice.json`,
+        filters: [{ name: "Raydrop Voice Preset", extensions: ["rayvoice.json", "json"] }],
+      });
+      if (!target) return;
+      voiceShareBusy = true;
+      const saved = await invoke<string>("soundboard_write_text_file", {
+        filePath: target,
+        defaultFilename: `${slug}.rayvoice.json`,
+        content: JSON.stringify(bundle, null, 2),
+      });
+      voiceShareStatusMsg = `Racikan disimpan ke ${saved}`;
+    } catch (e: any) {
+      voiceShareErrorMsg = e?.toString() || "Gagal export racikan.";
+    } finally {
+      voiceShareBusy = false;
+    }
+  }
+
+  async function handleImportVoicePresetFile() {
+    voiceShareErrorMsg = "";
+    voiceShareStatusMsg = "";
+    try {
+      const picked = await open({
+        multiple: false,
+        title: "Import Racikan Voice Changer (.rayvoice.json)",
+        filters: [{ name: "Raydrop Voice Preset", extensions: ["json", "rayvoice.json"] }],
+      });
+      if (!picked || Array.isArray(picked)) return;
+      voiceShareBusy = true;
+      const raw = await invoke<string>("soundboard_read_share_bundle", { filePath: picked });
+      const parsed = JSON.parse(raw);
+      const imported = importVoicePresetBundle(parsed);
+      voiceShareStatusMsg = `Racikan "${imported.name}" berhasil diimport & dipilih!`;
+    } catch (e: any) {
+      voiceShareErrorMsg = e?.toString() || "File racikan tidak valid.";
+    } finally {
+      voiceShareBusy = false;
+    }
+  }
+
+  function startVcVisualizerLoop() {
+    if (vcWaveRaf !== null) return;
+    const render = () => {
+      if (activeViewMode !== "voicechanger" || !$voiceChangerEnabled) {
+        vcWaveRaf = null;
+        return;
+      }
+      const canvas = vcWaveCanvas;
+      const analyser = getVoiceAnalyser();
+      if (canvas && analyser) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          const w = canvas.width;
+          const h = canvas.height;
+          ctx.clearRect(0, 0, w, h);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          analyser.getByteFrequencyData(data);
+          const bars = 32;
+          const step = Math.max(1, Math.floor(data.length / bars));
+          const barW = Math.max(2, (w - (bars - 1) * 3) / bars);
+          for (let i = 0; i < bars; i++) {
+            const val = data[i * step] / 255;
+            const barH = Math.max(3, val * (h - 4));
+            const x = i * (barW + 3);
+            const y = h - barH;
+            ctx.fillStyle = val > 0.65 ? "#f472b6" : val > 0.3 ? "#38bdf8" : "#34d399";
+            ctx.fillRect(x, y, barW, barH);
+          }
+        }
+      }
+      vcWaveRaf = requestAnimationFrame(render);
+    };
+    vcWaveRaf = requestAnimationFrame(render);
+  }
+
+  $: if (activeViewMode === "voicechanger" && $voiceChangerEnabled) {
+    startVcVisualizerLoop();
+  }
+
+  async function handleSaveRecordingToSoundboard() {
+    const dataUrl = $recordedVoiceDataUrl;
+    if (!dataUrl) return;
+    const preset = ANIME_VOICE_PRESETS.find((p) => p.id === $voiceChangerPresetId);
+    const label = `${preset?.name || "Anime Voice"} Clip`;
+    addCustomSoundPad(label, dataUrl, $activeSoundBoardId, "pink");
+    voiceNoteStatusMsg = `Clip "${label}" ditambahkan ke Soundboard!`;
+  }
+
+  async function handleSendVoiceNoteViaRaydrop() {
+    const dataUrl = $recordedVoiceDataUrl;
+    if (!dataUrl) return;
+    try {
+      const preset = ANIME_VOICE_PRESETS.find((p) => p.id === $voiceChangerPresetId);
+      const slug = (preset?.id || "anime_voice").replace(/[^a-z0-9_]/gi, "_");
+      const filename = `${slug}_${Date.now()}.webm`;
+      const path = await invoke<string>("soundboard_save_temp_audio", {
+        filename,
+        audioBase64: dataUrl,
+      });
+      cliQueuedFiles.update((prev) => [...prev, path]);
+      activeMainTab.set("transfers");
+    } catch (e: any) {
+      voiceNoteStatusMsg = e?.toString() || "Gagal menyiapkan Voice Note.";
+    }
+  }
   let audioOutputs: MediaDeviceInfo[] = [];
   let audioInputs: MediaDeviceInfo[] = [];
   let installingCable = false;
@@ -229,7 +615,7 @@
       shareBusy = true;
       const raw = await invoke<string>("soundboard_read_share_bundle", { filePath: picked });
       const parsed = JSON.parse(raw);
-      const res = importSoundBoardBundle(parsed);
+      const res = await importSoundBoardBundle(parsed);
       shareStatusMsg = `Board diimport (${res.count} suara)!`;
     } catch (e: any) {
       shareErrorMsg = e?.toString() || "File soundboard tidak valid.";
@@ -239,10 +625,36 @@
   }
 
   function startShortcutRecord(padId: string) {
+    recordingVcShortcutKey.set(null);
     recordingShortcutPadId.set(padId);
   }
 
+  function startVcShortcutRecord(key: string) {
+    recordingShortcutPadId.set(null);
+    recordingVcShortcutKey.set(key);
+  }
+
   function handleShortcutRecordKeydown(e: KeyboardEvent) {
+    const vcKey = $recordingVcShortcutKey;
+    if (vcKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        recordingVcShortcutKey.set(null);
+        return;
+      }
+      if (e.key === "Backspace" || e.key === "Delete") {
+        updateVoiceChangerShortcut(vcKey, "");
+        recordingVcShortcutKey.set(null);
+        return;
+      }
+      const combo = formatShortcutFromEvent(e);
+      if (!combo) return;
+      updateVoiceChangerShortcut(vcKey, combo);
+      recordingVcShortcutKey.set(null);
+      return;
+    }
+
     const padId = $recordingShortcutPadId;
     if (!padId) return;
     e.preventDefault();
@@ -278,6 +690,11 @@
 
   onDestroy(() => {
     recordingShortcutPadId.set(null);
+    recordingVcShortcutKey.set(null);
+    if (vcWaveRaf !== null) {
+      cancelAnimationFrame(vcWaveRaf);
+      vcWaveRaf = null;
+    }
     if (typeof window !== "undefined") {
       window.removeEventListener("keydown", handleShortcutRecordKeydown, true);
     }
@@ -300,9 +717,53 @@
     </button>
 
     <div class="flex items-center gap-2">
-      <div class="px-4 py-1.5 rounded-full bg-white/[0.07] border border-white/[0.1] flex items-center gap-2 text-xs font-bold text-white shadow-inner">
-        <LayoutGrid class="w-3.5 h-3.5 text-cyan-400" />
-        <span>Soundboard</span>
+      <div class="p-1 rounded-full bg-white/[0.06] border border-white/[0.1] flex items-center gap-1 shadow-inner">
+        <button
+          type="button"
+          on:click={() => {
+            recordingShortcutPadId.set(null);
+            recordingVcShortcutKey.set(null);
+            activeViewMode = "soundboard";
+          }}
+          class="px-3.5 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer {activeViewMode === 'soundboard'
+            ? 'bg-blue-500 text-white shadow'
+            : 'text-slate-300 hover:text-white'}"
+        >
+          <LayoutGrid class="w-3.5 h-3.5" />
+          <span>Soundboard</span>
+        </button>
+        <button
+          type="button"
+          on:click={() => {
+            recordingShortcutPadId.set(null);
+            recordingVcShortcutKey.set(null);
+            activeViewMode = "voicechanger";
+          }}
+          class="px-3.5 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer {activeViewMode === 'voicechanger'
+            ? 'bg-pink-500 text-white shadow'
+            : 'text-slate-300 hover:text-white'}"
+        >
+          <Sparkles class="w-3.5 h-3.5" />
+          <span>Voice Changer</span>
+          {#if $voiceChangerEnabled}
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse"></span>
+          {/if}
+        </button>
+        <button
+          type="button"
+          on:click={() => {
+            recordingShortcutPadId.set(null);
+            recordingVcShortcutKey.set(null);
+            activeViewMode = "library";
+            fetchPublicLibrary();
+          }}
+          class="px-3.5 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer {activeViewMode === 'library'
+            ? 'bg-emerald-500 text-slate-950 shadow'
+            : 'text-slate-300 hover:text-white'}"
+        >
+          <Globe class="w-3.5 h-3.5" />
+          <span>Public Library</span>
+        </button>
       </div>
       {#if $soundMicOutputDeviceId}
         <span
@@ -311,7 +772,7 @@
         >
           <Mic class="w-3 h-3" />
           Discord Mic Ready
-          {#if $micPassthroughStatus === "active"}
+          {#if $micPassthroughStatus === "active" || $voiceChangerStatus === "active"}
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
           {/if}
         </span>
@@ -319,40 +780,67 @@
     </div>
 
     <div class="flex items-center gap-2">
-      {#if $playingPadIds.size > 0}
+      {#if activeViewMode === "soundboard"}
+        {#if $playingPadIds.size > 0}
+          <button
+            type="button"
+            on:click={stopAllSounds}
+            class="px-3 py-1.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Square class="w-3 h-3 fill-current" /> Stop
+          </button>
+        {/if}
         <button
           type="button"
-          on:click={stopAllSounds}
-          class="px-3 py-1.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          on:click={() => {
+            shareErrorMsg = "";
+            shareStatusMsg = "";
+            isShareOpen = true;
+          }}
+          class="px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+          title="Share / Export / Import Soundboard"
         >
-          <Square class="w-3 h-3 fill-current" /> Stop
+          <Share2 class="w-3.5 h-3.5 text-cyan-400" />
+          <span class="hidden sm:inline">Share</span>
+        </button>
+        <button
+          type="button"
+          on:click={() => (isEditMode = !isEditMode)}
+          class="px-4 py-1.5 rounded-full text-xs font-bold transition cursor-pointer border {isEditMode
+            ? 'bg-blue-500 text-white border-blue-400 shadow-lg shadow-blue-500/30'
+            : 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 border-white/[0.12]'}"
+        >
+          {isEditMode ? "Done" : "Edit"}
+        </button>
+      {:else if activeViewMode === "voicechanger"}
+        <button
+          type="button"
+          on:click={() => voiceChangerEnabled.update((v) => !v)}
+          class="px-4 py-1.5 rounded-full text-xs font-bold transition cursor-pointer border flex items-center gap-1.5 {$voiceChangerEnabled
+            ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-lg shadow-emerald-500/30'
+            : 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 border-white/[0.12]'}"
+        >
+          <Power class="w-3.5 h-3.5" />
+          <span>{$voiceChangerEnabled ? "Voice ON" : "Voice OFF"}</span>
         </button>
       {/if}
-      <button
-        type="button"
-        on:click={() => {
-          shareErrorMsg = "";
-          shareStatusMsg = "";
-          isShareOpen = true;
-        }}
-        class="px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
-        title="Share / Export / Import Soundboard"
-      >
-        <Share2 class="w-3.5 h-3.5 text-cyan-400" />
-        <span class="hidden sm:inline">Share</span>
-      </button>
-      <button
-        type="button"
-        on:click={() => (isEditMode = !isEditMode)}
-        class="px-4 py-1.5 rounded-full text-xs font-bold transition cursor-pointer border {isEditMode
-          ? 'bg-blue-500 text-white border-blue-400 shadow-lg shadow-blue-500/30'
-          : 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 border-white/[0.12]'}"
-      >
-        {isEditMode ? "Done" : "Edit"}
-      </button>
     </div>
   </div>
 
+  {#if publicLibNotice}
+    <div class="mx-4 sm:mx-6 mt-3 p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-300 flex items-center justify-between gap-2">
+      <span>{publicLibNotice}</span>
+      <button
+        type="button"
+        on:click={() => (publicLibNotice = "")}
+        class="p-1 rounded-lg hover:bg-emerald-500/20 text-emerald-200 cursor-pointer shrink-0"
+      >
+        <X class="w-3.5 h-3.5" />
+      </button>
+    </div>
+  {/if}
+
+  {#if activeViewMode === "soundboard"}
   <!-- Board Tabs Row -->
   <div class="px-4 sm:px-6 py-3 flex items-center gap-2 overflow-x-auto">
     <button
@@ -505,6 +993,638 @@
   >
     <Plus class="w-6 h-6" />
   </button>
+  {:else if activeViewMode === "voicechanger"}
+  <!-- Anime Voice Changer Panel -->
+  {@const femalePresets = ANIME_VOICE_PRESETS.filter((p) => p.category === "female")}
+  {@const malePresets = ANIME_VOICE_PRESETS.filter((p) => p.category === "male" || p.category === "fx")}
+  <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-5">
+    <!-- Status & Quick Controls -->
+    <div class="p-4 rounded-2xl bg-slate-900/70 border border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+      <div class="space-y-1">
+        <div class="flex items-center gap-2">
+          <Sparkles class="w-4 h-4 text-pink-400" />
+          <h2 class="text-sm font-bold text-white">Anime Voice Changer (Real-Time ke VB-Cable Discord)</h2>
+        </div>
+        <p class="text-[11px] text-slate-400">
+          Otomatis menggantikan raw mic passthrough saat aktif, lalu masuk ke <span class="text-emerald-300 font-mono">CABLE Input</span> bersama Soundboard.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          on:click={() => startVcShortcutRecord("vc_toggle")}
+          class="px-2.5 py-2 rounded-xl text-[11px] font-mono font-bold border transition cursor-pointer {$recordingVcShortcutKey === 'vc_toggle'
+            ? 'bg-white text-slate-950 border-white animate-pulse'
+            : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.1] text-slate-300'}"
+          title="Set global hotkey untuk ON/OFF Voice Changer"
+        >
+          {#if $recordingVcShortcutKey === "vc_toggle"}
+            Press key...
+          {:else if $voiceChangerShortcuts["vc_toggle"]}
+            Toggle: {$voiceChangerShortcuts["vc_toggle"]}
+          {:else}
+            Hotkey ON/OFF
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          on:click={() => voiceChangerMonitor.update((v) => !v)}
+          class="px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition cursor-pointer {$voiceChangerMonitor
+            ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+            : 'bg-white/[0.05] border-white/[0.1] text-slate-300 hover:text-white'}"
+          title="Dengarkan suara hasil voice changer di headset kamu sendiri"
+        >
+          <Headphones class="w-3.5 h-3.5" />
+          <span>Hear Myself: {$voiceChangerMonitor ? "ON" : "OFF"}</span>
+        </button>
+
+        <button
+          type="button"
+          on:click={() => voiceChangerEnabled.update((v) => !v)}
+          class="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer {$voiceChangerEnabled
+            ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/25'
+            : 'bg-pink-600 hover:bg-pink-500 text-white shadow-lg shadow-pink-600/25'}"
+        >
+          <Power class="w-3.5 h-3.5" />
+          <span>{$voiceChangerEnabled ? "Aktif (Klik untuk Matikan)" : "Aktifkan Voice Changer"}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Live Visualizer & 5s Record / Voice Note Test -->
+    <div class="p-4 rounded-2xl bg-slate-900/70 border border-white/[0.08] space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3 flex-1 min-w-[200px]">
+          <canvas
+            bind:this={vcWaveCanvas}
+            width="240"
+            height="36"
+            class="h-9 w-48 sm:w-60 rounded-lg bg-slate-950/80 border border-white/[0.06]"
+          ></canvas>
+          <div class="text-[11px] text-slate-400">
+            {#if $voiceChangerEnabled}
+              <span class="text-emerald-400 font-semibold">Live DSP Aktif</span>
+            {:else}
+              <span>Aktifkan Voice Changer untuk lihat gelombang mic</span>
+            {/if}
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          {#if $isRecordingVoiceTest}
+            <button
+              type="button"
+              on:click={stopVoiceTestRecording}
+              class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 animate-pulse cursor-pointer"
+            >
+              <Square class="w-3.5 h-3.5 fill-current" /> Stop Rekam
+            </button>
+          {:else}
+            <button
+              type="button"
+              on:click={() => startVoiceTestRecording(5000)}
+              class="px-3.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/[0.12] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+            >
+              <Circle class="w-3.5 h-3.5 text-rose-400 fill-rose-400" /> Rekam Test 5s
+            </button>
+          {/if}
+        </div>
+      </div>
+
+      {#if $recordedVoiceUrl}
+        <div class="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
+          <audio controls src={$recordedVoiceUrl} class="h-8 max-w-full sm:w-64"></audio>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              on:click={handleSaveRecordingToSoundboard}
+              class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus class="w-3.5 h-3.5" /> Simpan ke Soundboard
+            </button>
+            <button
+              type="button"
+              on:click={handleSendVoiceNoteViaRaydrop}
+              class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Send class="w-3.5 h-3.5" /> Kirim Voice Note
+            </button>
+            <button
+              type="button"
+              on:click={clearVoiceTestRecording}
+              class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              title="Hapus rekaman"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      {/if}
+      {#if voiceNoteStatusMsg}
+        <p class="text-[11px] text-emerald-400">{voiceNoteStatusMsg}</p>
+      {/if}
+    </div>
+
+    {#if $voiceChangerError}
+      <div class="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center gap-2">
+        <AlertTriangle class="w-4 h-4 shrink-0" />
+        <span>{$voiceChangerError}</span>
+      </div>
+    {/if}
+
+    <!-- Anime Cewek -->
+    <div class="space-y-2.5">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs font-extrabold uppercase tracking-wider text-pink-300">Anime Cewek</h3>
+        <span class="text-[11px] text-slate-400">Pitch cerah + Formant brightening</span>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {#each femalePresets as preset (preset.id)}
+          {@const active = $voiceChangerPresetId === preset.id}
+          {@const sc = $voiceChangerShortcuts[preset.id]}
+          {@const isRec = $recordingVcShortcutKey === preset.id}
+          <div
+            role="button"
+            tabindex="0"
+            on:click={() => selectAnimeVoicePreset(preset.id)}
+            on:keydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectAnimeVoicePreset(preset.id); } }}
+            class="rounded-2xl border p-4 text-left transition-all cursor-pointer flex flex-col justify-between min-h-[112px] {PAD_COLORS[preset.color === 'slate' ? 'blue' : preset.color]} {active
+              ? 'ring-4 ring-white/90 scale-[0.98] brightness-110'
+              : 'opacity-90 hover:opacity-100 active:scale-95'}"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <span class="text-sm font-extrabold text-white drop-shadow-sm">{preset.name}</span>
+              <button
+                type="button"
+                on:click|stopPropagation={() => startVcShortcutRecord(preset.id)}
+                class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold shrink-0 cursor-pointer {isRec
+                  ? 'bg-white text-slate-950 animate-pulse'
+                  : 'bg-black/30 hover:bg-black/50 text-white/90'}"
+                title="Klik untuk set global hotkey karakter ini"
+              >
+                {isRec ? "Key..." : sc || "Key"}
+              </button>
+            </div>
+            <div class="mt-2 space-y-1">
+              <p class="text-[11px] text-white/90 leading-snug">{preset.subtitle}</p>
+              <div class="flex items-center justify-between">
+                <span class="inline-block px-1.5 py-0.5 rounded bg-black/25 text-[10px] font-mono text-white/90">
+                  {preset.pitchSemitones > 0 ? `+${preset.pitchSemitones}` : preset.pitchSemitones} st
+                </span>
+                {#if active}
+                  <span class="px-1.5 py-0.5 rounded bg-black/35 text-[10px] font-bold text-white">Dipilih</span>
+                {/if}
+              </div>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Anime Cowok & FX -->
+    <div class="space-y-2.5">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs font-extrabold uppercase tracking-wider text-cyan-300">Anime Cowok &amp; Mecha</h3>
+        <span class="text-[11px] text-slate-400">Warmth chest boost + Karakter suara cowok</span>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {#each malePresets as preset (preset.id)}
+          {@const active = $voiceChangerPresetId === preset.id}
+          {@const sc = $voiceChangerShortcuts[preset.id]}
+          {@const isRec = $recordingVcShortcutKey === preset.id}
+          <div
+            role="button"
+            tabindex="0"
+            on:click={() => selectAnimeVoicePreset(preset.id)}
+            on:keydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectAnimeVoicePreset(preset.id); } }}
+            class="rounded-2xl border p-4 text-left transition-all cursor-pointer flex flex-col justify-between min-h-[112px] {PAD_COLORS[preset.color === 'slate' ? 'cyan' : preset.color]} {active
+              ? 'ring-4 ring-white/90 scale-[0.98] brightness-110'
+              : 'opacity-90 hover:opacity-100 active:scale-95'}"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <span class="text-sm font-extrabold text-white drop-shadow-sm">{preset.name}</span>
+              <button
+                type="button"
+                on:click|stopPropagation={() => startVcShortcutRecord(preset.id)}
+                class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold shrink-0 cursor-pointer {isRec
+                  ? 'bg-white text-slate-950 animate-pulse'
+                  : 'bg-black/30 hover:bg-black/50 text-white/90'}"
+                title="Klik untuk set global hotkey karakter ini"
+              >
+                {isRec ? "Key..." : sc || "Key"}
+              </button>
+            </div>
+            <div class="mt-2 space-y-1">
+              <p class="text-[11px] text-white/90 leading-snug">{preset.subtitle}</p>
+              <div class="flex items-center justify-between">
+                <span class="inline-block px-1.5 py-0.5 rounded bg-black/25 text-[10px] font-mono text-white/90">
+                  {preset.pitchSemitones > 0 ? `+${preset.pitchSemitones}` : preset.pitchSemitones} st
+                </span>
+                {#if active}
+                  <span class="px-1.5 py-0.5 rounded bg-black/35 text-[10px] font-bold text-white">Dipilih</span>
+                {/if}
+              </div>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Racikan Saya (Custom Saved Presets) -->
+    {#if $customVoicePresets.length > 0}
+      <div class="space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-extrabold uppercase tracking-wider text-purple-300">Racikan Saya (Custom)</h3>
+          <span class="text-[11px] text-slate-400">Klik untuk pakai • Bisa di-share &amp; set hotkey</span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {#each $customVoicePresets as preset (preset.id)}
+            {@const active = $voiceChangerPresetId === preset.id}
+            {@const sc = $voiceChangerShortcuts[preset.id]}
+            {@const isRec = $recordingVcShortcutKey === preset.id}
+            <div
+              role="button"
+              tabindex="0"
+              on:click={() => selectAnimeVoicePreset(preset.id)}
+              on:keydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectAnimeVoicePreset(preset.id); } }}
+              class="rounded-2xl border p-4 text-left transition-all cursor-pointer flex flex-col justify-between min-h-[112px] {PAD_COLORS[preset.color === 'slate' ? 'purple' : preset.color]} {active
+                ? 'ring-4 ring-white/90 scale-[0.98] brightness-110'
+                : 'opacity-90 hover:opacity-100 active:scale-95'}"
+            >
+              <div class="flex items-start justify-between gap-1.5">
+                <span class="text-sm font-extrabold text-white drop-shadow-sm truncate">{preset.name}</span>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    on:click|stopPropagation={() => startVcShortcutRecord(preset.id)}
+                    class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer {isRec
+                      ? 'bg-white text-slate-950 animate-pulse'
+                      : 'bg-black/30 hover:bg-black/50 text-white/90'}"
+                    title="Set global hotkey"
+                  >
+                    {isRec ? "Key..." : sc || "Key"}
+                  </button>
+                  <button
+                    type="button"
+                    on:click|stopPropagation={() => {
+                      voiceShareTargetId = preset.id;
+                      voiceShareErrorMsg = "";
+                      voiceShareStatusMsg = "";
+                      isVoiceShareModalOpen = true;
+                    }}
+                    class="w-5 h-5 rounded bg-black/30 hover:bg-black/50 text-white flex items-center justify-center cursor-pointer"
+                    title="Share racikan ini"
+                  >
+                    <Share2 class="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    on:click|stopPropagation={() => deleteCustomVoicePreset(preset.id)}
+                    class="w-5 h-5 rounded bg-rose-950/70 hover:bg-rose-700 text-rose-200 flex items-center justify-center cursor-pointer"
+                    title="Hapus racikan"
+                  >
+                    <Trash2 class="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+              <div class="mt-2 space-y-1">
+                <p class="text-[11px] text-white/90 leading-snug truncate">{preset.subtitle}</p>
+                <div class="flex items-center justify-between">
+                  <span class="inline-block px-1.5 py-0.5 rounded bg-black/25 text-[10px] font-mono text-white/90">
+                    {preset.pitchSemitones > 0 ? `+${preset.pitchSemitones.toFixed(1)}` : preset.pitchSemitones.toFixed(1)} st
+                  </span>
+                  {#if active}
+                    <span class="px-1.5 py-0.5 rounded bg-black/35 text-[10px] font-bold text-white">Dipilih</span>
+                  {/if}
+                </div>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    <!-- Fine-Tune Sliders -->
+    <div class="p-4 rounded-2xl bg-slate-900/70 border border-white/[0.08] space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-xs font-bold text-white">Racik &amp; Fine-Tune Suara Kamu</h3>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            on:click={() => {
+              newPresetName = "";
+              newPresetSubtitle = "";
+              isSavePresetModalOpen = true;
+            }}
+            class="px-3 py-1 rounded-lg bg-pink-600 hover:bg-pink-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+          >
+            <Plus class="w-3.5 h-3.5" /> Simpan Racikan
+          </button>
+          <button
+            type="button"
+            on:click={() => {
+              voiceShareTargetId = undefined;
+              voiceShareErrorMsg = "";
+              voiceShareStatusMsg = "";
+              isVoiceShareModalOpen = true;
+            }}
+            class="px-3 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.12] text-cyan-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+          >
+            <Share2 class="w-3.5 h-3.5" /> Share / Import
+          </button>
+          <button
+            type="button"
+            on:click={() => selectAnimeVoicePreset($voiceChangerPresetId)}
+            class="text-[11px] text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer px-2 py-1"
+          >
+            <RotateCcw class="w-3 h-3" /> Reset
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+        <label class="space-y-1 block">
+          <div class="flex justify-between text-slate-300">
+            <span>Pitch (Nada)</span>
+            <span class="font-mono text-pink-300">{$voiceChangerParams.pitchSemitones > 0 ? `+${$voiceChangerParams.pitchSemitones.toFixed(1)}` : $voiceChangerParams.pitchSemitones.toFixed(1)} st</span>
+          </div>
+          <input
+            type="range"
+            min="-10"
+            max="10"
+            step="0.2"
+            bind:value={$voiceChangerParams.pitchSemitones}
+            class="w-full accent-pink-500 cursor-pointer"
+          />
+        </label>
+
+        <label class="space-y-1 block">
+          <div class="flex justify-between text-slate-300">
+            <span>Formant / Clarity</span>
+            <span class="font-mono text-cyan-300">{$voiceChangerParams.formantDb.toFixed(1)} dB</span>
+          </div>
+          <input
+            type="range"
+            min="-8"
+            max="8"
+            step="0.5"
+            bind:value={$voiceChangerParams.formantDb}
+            class="w-full accent-cyan-500 cursor-pointer"
+          />
+        </label>
+
+        <label class="space-y-1 block">
+          <div class="flex justify-between text-slate-300">
+            <span>Warmth / Bass</span>
+            <span class="font-mono text-blue-300">{$voiceChangerParams.warmthDb.toFixed(1)} dB</span>
+          </div>
+          <input
+            type="range"
+            min="-8"
+            max="8"
+            step="0.5"
+            bind:value={$voiceChangerParams.warmthDb}
+            class="w-full accent-blue-500 cursor-pointer"
+          />
+        </label>
+
+        <label class="space-y-1 block">
+          <div class="flex justify-between text-slate-300">
+            <span>Brightness / Air</span>
+            <span class="font-mono text-amber-300">{$voiceChangerParams.brightnessDb.toFixed(1)} dB</span>
+          </div>
+          <input
+            type="range"
+            min="-8"
+            max="8"
+            step="0.5"
+            bind:value={$voiceChangerParams.brightnessDb}
+            class="w-full accent-amber-500 cursor-pointer"
+          />
+        </label>
+
+        <label class="space-y-1 block">
+          <div class="flex justify-between text-slate-300">
+            <span>Echo / Ambience</span>
+            <span class="font-mono text-purple-300">{Math.round($voiceChangerParams.reverbMix * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="0.5"
+            step="0.02"
+            bind:value={$voiceChangerParams.reverbMix}
+            class="w-full accent-purple-500 cursor-pointer"
+          />
+        </label>
+
+        <label class="space-y-1 block">
+          <div class="flex justify-between text-slate-300">
+            <span>Mic Gain</span>
+            <span class="font-mono text-emerald-300">{Math.round($voiceChangerGain * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min="0.5"
+            max="2.2"
+            step="0.05"
+            bind:value={$voiceChangerGain}
+            class="w-full accent-emerald-500 cursor-pointer"
+          />
+        </label>
+      </div>
+    </div>
+
+    <!-- Noise Gate, Auto-Ducking & Background Ambience -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="p-4 rounded-2xl bg-slate-900/70 border border-white/[0.08] space-y-3">
+        <div class="flex items-center gap-2 text-xs font-bold text-white">
+          <ShieldCheck class="w-4 h-4 text-emerald-400" />
+          <span>Noise Gate &amp; Auto-Ducking</span>
+        </div>
+
+        <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+          <input type="checkbox" bind:checked={$voiceGateEnabled} class="rounded accent-emerald-500" />
+          <span>Noise Gate (potong suara kipas &amp; ketikan pelan)</span>
+        </label>
+
+        {#if $voiceGateEnabled}
+          <label class="space-y-1 block text-xs">
+            <div class="flex justify-between text-slate-400">
+              <span>Gate Threshold</span>
+              <span class="font-mono text-emerald-300">{$voiceGateThresholdDb} dB</span>
+            </div>
+            <input
+              type="range"
+              min="-65"
+              max="-20"
+              step="1"
+              bind:value={$voiceGateThresholdDb}
+              class="w-full accent-emerald-500 cursor-pointer"
+            />
+          </label>
+        {/if}
+
+        <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer pt-1">
+          <input type="checkbox" bind:checked={$voiceAutoDucking} class="rounded accent-cyan-500" />
+          <span>Auto-Ducking (mic mengecil otomatis saat Soundboard berbunyi)</span>
+        </label>
+      </div>
+
+      <div class="p-4 rounded-2xl bg-slate-900/70 border border-white/[0.08] space-y-3">
+        <div class="flex items-center gap-2 text-xs font-bold text-white">
+          <Music class="w-4 h-4 text-amber-400" />
+          <span>Background Ambience</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <label class="space-y-1 block">
+            <span class="text-slate-400">Suasana Latar</span>
+            <select
+              bind:value={$voiceAmbienceMode}
+              class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-200"
+            >
+              <option value="none">Off (Hanya Suara Mic)</option>
+              <option value="rain">Rain / Hujan Halus</option>
+              <option value="cafe">Cozy Cafe Ambience</option>
+              <option value="arcade">Retro Arcade Hum</option>
+            </select>
+          </label>
+
+          <label class="space-y-1 block">
+            <div class="flex justify-between text-slate-400">
+              <span>Volume Ambience</span>
+              <span class="font-mono text-amber-300">{Math.round($voiceAmbienceVolume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0.02"
+              max="0.4"
+              step="0.02"
+              bind:value={$voiceAmbienceVolume}
+              disabled={$voiceAmbienceMode === "none"}
+              class="w-full accent-amber-500 cursor-pointer disabled:opacity-40"
+            />
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+  {:else}
+  <!-- Public Library Panel -->
+  <div class="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
+    <div class="p-4 rounded-2xl bg-slate-900/70 border border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="text-sm font-bold text-white flex items-center gap-2">
+          <Globe class="w-4 h-4 text-emerald-400" /> Public Soundboard &amp; Voice Changer Library
+        </h2>
+        <p class="text-[11px] text-slate-400">
+          Install Soundboard dan racikan Voice Changer buatan komunitas langsung ke device kamu dengan 1 klik.
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="flex items-center gap-1 bg-slate-950 border border-white/10 rounded-xl px-2.5 py-1.5">
+          <Search class="w-3.5 h-3.5 text-slate-400" />
+          <input
+            type="text"
+            bind:value={publicLibSearch}
+            on:keydown={(e) => e.key === "Enter" && fetchPublicLibrary()}
+            placeholder="Cari soundboard / voice..."
+            class="bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none w-36 sm:w-48"
+          />
+        </div>
+        <button
+          type="button"
+          on:click={fetchPublicLibrary}
+          class="px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+        >
+          <RotateCcw class="w-3.5 h-3.5 {publicLibLoading ? 'animate-spin' : ''}" /> Refresh
+        </button>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2">
+      {#each [["all", "Semua"], ["soundboard", "Soundboard"], ["voicechanger", "Voice Changer"]] as [val, label]}
+        <button
+          type="button"
+          on:click={() => {
+            publicLibFilter = val;
+            fetchPublicLibrary();
+          }}
+          class="px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer transition {publicLibFilter === val
+            ? 'bg-emerald-500 text-slate-950'
+            : 'bg-white/[0.06] text-slate-300 hover:bg-white/[0.1]'}"
+        >
+          {label}
+        </button>
+      {/each}
+    </div>
+
+    {#if publicLibError}
+      <div class="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300">
+        {publicLibError}
+      </div>
+    {/if}
+
+    {#if publicLibLoading && publicPacks.length === 0}
+      <div class="h-44 flex items-center justify-center text-xs text-slate-400">Memuat Public Library...</div>
+    {:else if publicPacks.length === 0}
+      <div class="h-48 rounded-2xl border border-dashed border-slate-700/80 flex flex-col items-center justify-center text-center p-6 space-y-2">
+        <p class="text-sm font-semibold text-slate-300">Belum ada item di Public Library</p>
+        <p class="text-xs text-slate-500">
+          Klik tombol <strong>Share</strong> di Soundboard atau <strong>Share / Import</strong> di Voice Changer lalu pilih <strong>Publish ke Public Library</strong>.
+        </p>
+      </div>
+    {:else}
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {#each publicPacks as pack (pack.id)}
+          <div class="p-4 rounded-2xl bg-slate-900/80 border border-white/[0.08] flex flex-col justify-between gap-3">
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase {pack.kind === 'soundboard'
+                  ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
+                  : 'bg-pink-500/20 text-pink-300 border border-pink-500/40'}">
+                  {pack.kind === "soundboard" ? `Soundboard • ${pack.item_count} suara` : "Voice Changer"}
+                </span>
+                <span class="text-[11px] text-slate-400 font-mono">{pack.downloads}x install</span>
+              </div>
+              <h4 class="text-sm font-bold text-white truncate">{pack.title}</h4>
+              <p class="text-xs text-slate-400 line-clamp-2">{pack.description || "Tanpa deskripsi"}</p>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+              <span class="text-[11px] text-slate-400 truncate">by {pack.author_name}</span>
+              <div class="flex items-center gap-1.5 shrink-0">
+                {#if pack.author_device_id && pack.author_device_id === $appSettings.device_id}
+                  <button
+                    type="button"
+                    disabled={deletingPackId === pack.id}
+                    on:click={() => handleDeletePublicPack(pack.id)}
+                    class="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 disabled:opacity-50 text-rose-300 cursor-pointer"
+                    title="Hapus dari Public Library"
+                  >
+                    <Trash2 class="w-3.5 h-3.5" />
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  disabled={installingPackId === pack.id}
+                  on:click={() => handleInstallPublicPack(pack)}
+                  class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Download class="w-3.5 h-3.5" />
+                  <span>{installingPackId === pack.id ? "Installing..." : "Install"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+  {/if}
 
   <!-- Settings Modal: Discord / Virtual Mic Routing + Volume + Reset -->
   {#if isSettingsOpen}
@@ -687,6 +1807,23 @@
         </p>
 
         <div class="space-y-2.5">
+          <input
+            type="text"
+            bind:value={publishBoardDesc}
+            placeholder="Deskripsi singkat untuk Public Library (opsional)..."
+            class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
+          />
+
+          <button
+            type="button"
+            disabled={shareBusy || boardPads.length === 0}
+            on:click={handlePublishSoundboardPublic}
+            class="w-full px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
+          >
+            <Globe class="w-4 h-4" />
+            Publish ke Public Library (Semua User Bisa Install)
+          </button>
+
           <button
             type="button"
             disabled={shareBusy || boardPads.length === 0}
@@ -723,6 +1860,165 @@
         {/if}
         {#if shareErrorMsg}
           <p class="text-[11px] text-rose-400">{shareErrorMsg}</p>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if isSavePresetModalOpen}
+    <div
+      class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <form
+        on:submit|preventDefault={handleSaveCustomPreset}
+        class="w-full max-w-md rounded-2xl bg-slate-900 border border-pink-500/40 shadow-2xl p-5 space-y-4"
+      >
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <Sparkles class="w-4 h-4 text-pink-400" /> Simpan Racikan Suara
+          </h3>
+          <button
+            type="button"
+            on:click={() => (isSavePresetModalOpen = false)}
+            class="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300 cursor-pointer"
+          >
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+
+        <div class="space-y-3 text-xs">
+          <label class="block space-y-1">
+            <span class="text-slate-300 font-semibold">Nama Racikan</span>
+            <input
+              type="text"
+              required
+              bind:value={newPresetName}
+              placeholder="Contoh: Waifu Kalem / Senpai Serak"
+              class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-pink-500"
+            />
+          </label>
+          <label class="block space-y-1">
+            <span class="text-slate-300 font-semibold">Catatan / Deskripsi (Opsional)</span>
+            <input
+              type="text"
+              bind:value={newPresetSubtitle}
+              placeholder="Contoh: Cocok buat mabar malam"
+              class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-pink-500"
+            />
+          </label>
+          <div class="space-y-1.5">
+            <span class="text-slate-300 font-semibold block">Warna Kartu</span>
+            <div class="flex flex-wrap gap-2">
+              {#each COLOR_KEYS as c}
+                <button
+                  type="button"
+                  on:click={() => (newPresetColor = c)}
+                  class="w-7 h-7 rounded-full border-2 cursor-pointer transition {PAD_COLORS[c]} {newPresetColor === c
+                    ? 'border-white scale-110'
+                    : 'border-transparent opacity-70'}"
+                ></button>
+              {/each}
+            </div>
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            on:click={() => (isSavePresetModalOpen = false)}
+            class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            class="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold cursor-pointer"
+          >
+            Simpan Preset
+          </button>
+        </div>
+      </form>
+    </div>
+  {/if}
+
+  {#if isVoiceShareModalOpen}
+    <div
+      class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div class="w-full max-w-md rounded-2xl bg-slate-900 border border-cyan-500/40 shadow-2xl p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <Share2 class="w-4 h-4 text-cyan-400" /> Share &amp; Import Racikan Voice
+          </h3>
+          <button
+            type="button"
+            on:click={() => (isVoiceShareModalOpen = false)}
+            class="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300 cursor-pointer"
+          >
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+
+        <p class="text-xs text-slate-300 leading-relaxed">
+          Bagikan racikan pitch, formant, warmth, brightness, noise gate, dan ambience ke teman atau device lain sebagai file <span class="font-mono text-cyan-300">.rayvoice.json</span>.
+        </p>
+
+        <div class="space-y-2.5">
+          <input
+            type="text"
+            bind:value={publishVoiceDesc}
+            placeholder="Deskripsi singkat untuk Public Library (opsional)..."
+            class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
+          />
+
+          <button
+            type="button"
+            disabled={voiceShareBusy}
+            on:click={handlePublishVoicePublic}
+            class="w-full px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
+          >
+            <Globe class="w-4 h-4" />
+            Publish ke Public Library (Semua User Bisa Install)
+          </button>
+
+          <button
+            type="button"
+            disabled={voiceShareBusy}
+            on:click={handleShareVoiceViaRaydrop}
+            class="w-full px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
+          >
+            <Send class="w-4 h-4" />
+            Kirim Racikan ke User / Device via Raydrop
+          </button>
+          <button
+            type="button"
+            disabled={voiceShareBusy}
+            on:click={handleExportVoicePresetFile}
+            class="w-full px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-white/10 text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition"
+          >
+            <Download class="w-4 h-4 text-cyan-400" />
+            Export Racikan sebagai File (.rayvoice.json)
+          </button>
+          <button
+            type="button"
+            disabled={voiceShareBusy}
+            on:click={handleImportVoicePresetFile}
+            class="w-full px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 disabled:opacity-50 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
+          >
+            <Upload class="w-4 h-4" />
+            Import Racikan dari File (.rayvoice.json)
+          </button>
+        </div>
+
+        {#if voiceShareStatusMsg}
+          <p class="text-[11px] text-emerald-400">{voiceShareStatusMsg}</p>
+        {/if}
+        {#if voiceShareErrorMsg}
+          <p class="text-[11px] text-rose-400">{voiceShareErrorMsg}</p>
         {/if}
       </div>
     </div>

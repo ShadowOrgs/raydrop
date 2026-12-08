@@ -415,6 +415,20 @@ fn init_database(db_path: &str) -> Connection {
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_offline_relay_target ON offline_relay_messages(target_device_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS public_audio_packs (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            author_name TEXT NOT NULL DEFAULT 'Anonymous',
+            author_device_id TEXT NOT NULL DEFAULT '',
+            item_count INTEGER NOT NULL DEFAULT 1,
+            downloads INTEGER NOT NULL DEFAULT 0,
+            payload_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_public_audio_kind ON public_audio_packs(kind, created_at DESC);
         ",
     );
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN app_version TEXT", []);
@@ -520,6 +534,16 @@ async fn main() {
             get(uptime_status_json_handler).delete(uptime_unpublish_handler),
         )
         .route("/status/:share_id", get(uptime_status_page_handler))
+        .route(
+            "/api/audio-library",
+            get(list_public_audio_packs_handler)
+                .post(publish_public_audio_pack_handler)
+                .layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
+        .route(
+            "/api/audio-library/:pack_id",
+            get(get_public_audio_pack_handler).delete(delete_public_audio_pack_handler),
+        )
         .route(
             "/llm/:device_id/:provider_id/v1/*rest",
             post(llm_http_relay_handler)
@@ -2266,4 +2290,227 @@ async fn handle_socket(socket: WebSocket, client_ip: String, state: ServerState)
         }
     }
     writer_task.abort();
+}
+
+#[derive(Deserialize)]
+struct AudioLibListQuery {
+    kind: Option<String>,
+    q: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PublishAudioPackBody {
+    kind: String,
+    title: String,
+    description: Option<String>,
+    author_name: Option<String>,
+    author_device_id: Option<String>,
+    item_count: Option<i64>,
+    payload_json: String,
+}
+
+#[derive(Deserialize)]
+struct DeleteAudioPackQuery {
+    device_id: Option<String>,
+}
+
+async fn list_public_audio_packs_handler(
+    State(state): State<ServerState>,
+    axum::extract::Query(query): axum::extract::Query<AudioLibListQuery>,
+) -> impl IntoResponse {
+    let kind_filter = query
+        .kind
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s == "soundboard" || s == "voicechanger");
+    let search_like = query
+        .q
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+
+    let conn = state.db.lock().unwrap();
+    let mut stmt = match conn.prepare(
+        "SELECT id, kind, title, description, author_name, author_device_id, item_count, downloads, created_at
+         FROM public_audio_packs
+         WHERE (?1 IS NULL OR kind = ?1)
+           AND (?2 IS NULL OR LOWER(title) LIKE ?2 OR LOWER(description) LIKE ?2 OR LOWER(author_name) LIKE ?2)
+         ORDER BY downloads DESC, created_at DESC
+         LIMIT 120",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("DB error: {e}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let rows = stmt
+        .query_map(rusqlite::params![kind_filter, search_like], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "title": r.get::<_, String>(2)?,
+                "description": r.get::<_, String>(3)?,
+                "author_name": r.get::<_, String>(4)?,
+                "author_device_id": r.get::<_, String>(5)?,
+                "item_count": r.get::<_, i64>(6)?,
+                "downloads": r.get::<_, i64>(7)?,
+                "created_at": r.get::<_, i64>(8)?,
+            }))
+        })
+        .ok();
+
+    let mut items = Vec::new();
+    if let Some(iter) = rows {
+        for item in iter.flatten() {
+            items.push(item);
+        }
+    }
+
+    (StatusCode::OK, Json(json!({ "items": items }))).into_response()
+}
+
+async fn publish_public_audio_pack_handler(
+    State(state): State<ServerState>,
+    Json(body): Json<PublishAudioPackBody>,
+) -> impl IntoResponse {
+    let kind = body.kind.trim().to_lowercase();
+    if kind != "soundboard" && kind != "voicechanger" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "kind must be 'soundboard' or 'voicechanger'" })),
+        )
+            .into_response();
+    }
+    let title: String = body.title.trim().chars().take(120).collect();
+    if title.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "title is required" })),
+        )
+            .into_response();
+    }
+    if body.payload_json.trim().is_empty()
+        || serde_json::from_str::<serde_json::Value>(&body.payload_json).is_err()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "payload_json must be valid JSON" })),
+        )
+            .into_response();
+    }
+
+    let id = format!("pack_{}", uuid::Uuid::new_v4().simple());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let desc: String = body
+        .description
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(400)
+        .collect();
+    let author_raw = body.author_name.unwrap_or_default();
+    let author_trimmed: String = author_raw.trim().chars().take(80).collect();
+    let author = if author_trimmed.is_empty() {
+        "Raydrop User".to_string()
+    } else {
+        author_trimmed
+    };
+    let author_dev = body.author_device_id.unwrap_or_default().trim().to_string();
+    let item_count = body.item_count.unwrap_or(1).max(1);
+
+    let conn = state.db.lock().unwrap();
+    if let Err(e) = conn.execute(
+        "INSERT INTO public_audio_packs (id, kind, title, description, author_name, author_device_id, item_count, downloads, payload_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9)",
+        rusqlite::params![id, kind, title, desc, author, author_dev, item_count, body.payload_json, now],
+    ) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Failed to publish pack: {e}") })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "id": id, "kind": kind, "title": title })),
+    )
+        .into_response()
+}
+
+async fn get_public_audio_pack_handler(
+    State(state): State<ServerState>,
+    Path(pack_id): Path<String>,
+) -> impl IntoResponse {
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute(
+        "UPDATE public_audio_packs SET downloads = downloads + 1 WHERE id = ?1",
+        rusqlite::params![pack_id],
+    );
+    let res = conn.query_row(
+        "SELECT id, kind, title, description, author_name, item_count, downloads, payload_json, created_at
+         FROM public_audio_packs WHERE id = ?1",
+        rusqlite::params![pack_id],
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "title": r.get::<_, String>(2)?,
+                "description": r.get::<_, String>(3)?,
+                "author_name": r.get::<_, String>(4)?,
+                "item_count": r.get::<_, i64>(5)?,
+                "downloads": r.get::<_, i64>(6)?,
+                "payload_json": r.get::<_, String>(7)?,
+                "created_at": r.get::<_, i64>(8)?,
+            }))
+        },
+    );
+
+    match res {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Audio pack not found" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_public_audio_pack_handler(
+    State(state): State<ServerState>,
+    Path(pack_id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<DeleteAudioPackQuery>,
+) -> impl IntoResponse {
+    let dev_id = query.device_id.unwrap_or_default().trim().to_string();
+    if dev_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "device_id is required" })),
+        )
+            .into_response();
+    }
+    let conn = state.db.lock().unwrap();
+    let changed = conn
+        .execute(
+            "DELETE FROM public_audio_packs WHERE id = ?1 AND author_device_id = ?2 AND author_device_id != ''",
+            rusqlite::params![pack_id, dev_id],
+        )
+        .unwrap_or(0);
+    if changed == 0 {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Pack not found or unauthorized" })),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }

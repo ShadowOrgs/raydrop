@@ -5,14 +5,24 @@ import { appSettings } from './state';
 import { contacts } from './contacts';
 import { playAppSound } from './presence';
 
-// ICE Servers for WebRTC peer connection (dead openrelay.metered.ca removed — resolved to 192.0.2.1/100::1)
+// ICE Servers for WebRTC peer connection (Raydrop coturn on :3479 + live public STUN + optional custom TURN)
 function getIceConfig(): RTCConfiguration {
   const iceServers: RTCIceServer[] = [
-    { urls: 'stun:stun.raydrop.web.id:3478' },
+    { urls: 'stun:stun.raydrop.web.id:3479' },
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
     { urls: 'stun:stun.relay.metered.ca:80' },
+    {
+      urls: 'turn:stun.raydrop.web.id:3479',
+      username: 'raydrop',
+      credential: 'raydrop_turn_2026',
+    },
+    {
+      urls: 'turn:stun.raydrop.web.id:3479?transport=tcp',
+      username: 'raydrop',
+      credential: 'raydrop_turn_2026',
+    },
   ];
   try {
     if (typeof localStorage !== 'undefined') {
@@ -20,7 +30,7 @@ function getIceConfig(): RTCConfiguration {
       const turnUser = localStorage.getItem('raydrop_custom_turn_user')?.trim();
       const turnPass = localStorage.getItem('raydrop_custom_turn_pass')?.trim();
       if (turnUrl) {
-        iceServers.push({
+        iceServers.unshift({
           urls: turnUrl,
           ...(turnUser ? { username: turnUser } : {}),
           ...(turnPass ? { credential: turnPass } : {}),
@@ -33,6 +43,15 @@ function getIceConfig(): RTCConfiguration {
     iceCandidatePoolSize: 4,
   };
 }
+
+export const remotePreferGpuCapture = writable<boolean>(
+  typeof localStorage !== 'undefined' && localStorage.getItem('raydrop_rd_prefer_gpu_v1') === 'true',
+);
+remotePreferGpuCapture.subscribe((v) => {
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('raydrop_rd_prefer_gpu_v1', String(v));
+  }
+});
 
 export interface RemoteSessionInfo {
   isHost: boolean;
@@ -424,9 +443,11 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
   const requireNativeWinlogonCapture = await raydropApi.isSecureDesktopActive().catch(() => false);
   const isWindowsHost =
     typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
-  // Use Zero-Prompt Native GDI BitBlt capture on Windows so unattended Remote Desktop
-  // NEVER hangs on a browser "Choose what to share" screen-picker modal (including Indonesian Windows / multi-monitor).
-  if (requireNativeWinlogonCapture || isWindowsHost) {
+  const preferGpu = get(remotePreferGpuCapture);
+  // Use Zero-Prompt Native GDI BitBlt capture on Windows by default so unattended Remote Desktop
+  // NEVER hangs on a browser "Choose what to share" screen-picker modal.
+  // If user opts into GPU DXGI Capture (and not on Winlogon), try getDisplayMedia first and fall back to Native GDI.
+  if (requireNativeWinlogonCapture || (isWindowsHost && !preferGpu)) {
     const nativeStream = await startNativeCanvasStream();
     if (nativeStream && nativeStream.getVideoTracks().length > 0) {
       const track = nativeStream.getVideoTracks()[0];
@@ -685,11 +706,11 @@ async function proceedHostAcceptRemote(
 }
 
 // Utility to tune SDP bitrate across video codecs without forcing bufferbloat on slower WAN links
-function boostSdpBitrate(sdp: string, kbps: number = 20000): string {
+function boostSdpBitrate(sdp: string, kbps: number = 12000): string {
   if (!sdp) return sdp;
   const bps = kbps * 1000;
-  const minKbps = kbps >= 25000 ? 2000 : 1000;
-  const startKbps = kbps >= 25000 ? 6000 : 3500;
+  const minKbps = kbps >= 20000 ? 650 : 350;
+  const startKbps = kbps >= 20000 ? 2200 : 1200;
   const bitrateParams = `x-google-min-bitrate=${minKbps};x-google-max-bitrate=${kbps};x-google-start-bitrate=${startKbps}`;
 
   const lines = sdp.split(/\r\n|\n/);
@@ -830,14 +851,14 @@ async function setupHostPeerConnection(
     }
   } catch (_) {}
 
-  // Maintain native resolution with smooth adaptive bitrate (no bufferbloat lag on WAN)
-  const targetMaxKbps = isGame ? 30_000 : 20_000;
+  // Maintain native resolution with smooth adaptive bitrate (starts safe at 1.2Mbps on WAN, ramps up to 12-25Mbps on LAN/Fiber)
+  const targetMaxKbps = isGame ? 25_000 : 12_000;
   try {
     const params = sender.getParameters();
     (params as any).degradationPreference = 'maintain-resolution';
     if (params.encodings && params.encodings.length > 0) {
       params.encodings[0].maxBitrate = targetMaxKbps * 1000;
-      params.encodings[0].minBitrate = isGame ? 2_000_000 : 1_000_000;
+      params.encodings[0].minBitrate = isGame ? 650_000 : 350_000;
       params.encodings[0].maxFramerate = isGame ? 60 : 30;
     }
     await sender.setParameters(params);
@@ -1445,7 +1466,7 @@ async function handleIncomingOffer(
   const answer = await pc.createAnswer();
   const boostedAnswer = {
     type: answer.type,
-    sdp: boostSdpBitrate(answer.sdp || '', 30000),
+    sdp: boostSdpBitrate(answer.sdp || '', 15000),
   };
   await pc.setLocalDescription(boostedAnswer);
 

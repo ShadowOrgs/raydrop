@@ -322,6 +322,7 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
     let mut rgb: Vec<u8> = Vec::new();
     let mut jpeg_buf: Vec<u8> = Vec::with_capacity(65536);
     let mut last_frame_hash: u64 = 0;
+    let mut still_sharpened = false;
     let mut last_force_emit = std::time::Instant::now() - std::time::Duration::from_secs(2);
     let mut last_desktop_switch = std::time::Instant::now() - std::time::Duration::from_secs(2);
     let mut last_cursor_shape = "";
@@ -341,8 +342,8 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
         // Backpressure: do not flood WebView2 IPC if the previous frame is still decoding
         if FRAME_IN_FLIGHT.load(Ordering::Acquire) {
             let elapsed_ms = now_epoch_ms().saturating_sub(LAST_EMIT_EPOCH_MS.load(Ordering::Acquire));
-            if elapsed_ms < 250 {
-                std::thread::sleep(std::time::Duration::from_millis(12));
+            if elapsed_ms < 120 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
                 continue;
             }
             FRAME_IN_FLIGHT.store(false, Ordering::Release);
@@ -505,8 +506,15 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
                                 h = h.wrapping_mul(0x100000001b3);
                             }
 
-                            if h != last_frame_hash || last_force_emit.elapsed() >= std::time::Duration::from_millis(1000) {
+                            let frame_changed = h != last_frame_hash;
+                            let need_still_sharpen = !frame_changed
+                                && !still_sharpened
+                                && last_force_emit.elapsed() >= std::time::Duration::from_millis(350);
+                            let need_keepalive = last_force_emit.elapsed() >= std::time::Duration::from_millis(1200);
+
+                            if frame_changed || need_still_sharpen || need_keepalive {
                                 last_frame_hash = h;
+                                still_sharpened = !frame_changed && (need_still_sharpen || need_keepalive);
                                 last_force_emit = std::time::Instant::now();
 
                                 rgb.clear();
@@ -520,8 +528,9 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
                                     rgb.push(px[0]); // B
                                 }
 
+                                let jpeg_q = if frame_changed { 84 } else { 95 };
                                 jpeg_buf.clear();
-                                let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, 88);
+                                let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_q);
                                 if encoder
                                     .encode(&rgb, dst_w as u32, dst_h as u32, ExtendedColorType::Rgb8)
                                     .is_ok()

@@ -37,6 +37,7 @@
     soundPads,
     syncShortcutsToBackend,
   } from "./lib/stores/soundboard";
+  import "./lib/stores/voicechanger";
   import {
     initWebDebuggerListeners,
     extensionUpdateInfo,

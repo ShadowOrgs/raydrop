@@ -343,10 +343,9 @@ fn guess_audio_mime(path: &str) -> &'static str {
 }
 
 #[tauri::command]
-pub fn soundboard_save_share_bundle(
+pub fn soundboard_build_share_bundle_json(
     board_name: String,
     pads_json: String,
-    target_path: Option<String>,
 ) -> Result<String, String> {
     use base64::Engine;
 
@@ -382,11 +381,19 @@ pub fn soundboard_save_share_bundle(
 
     let bundle = SoundboardShareBundle {
         version: 1,
-        board_name: board_name.clone(),
+        board_name,
         pads: exported,
     };
-    let json_bytes =
-        serde_json::to_vec(&bundle).map_err(|e| format!("Failed to serialize bundle: {e}"))?;
+    serde_json::to_string(&bundle).map_err(|e| format!("Failed to serialize bundle: {e}"))
+}
+
+#[tauri::command]
+pub fn soundboard_save_share_bundle(
+    board_name: String,
+    pads_json: String,
+    target_path: Option<String>,
+) -> Result<String, String> {
+    let json_str = soundboard_build_share_bundle_json(board_name.clone(), pads_json)?;
 
     let out_path = if let Some(tp) = target_path.filter(|s| !s.trim().is_empty()) {
         std::path::PathBuf::from(tp)
@@ -409,7 +416,7 @@ pub fn soundboard_save_share_bundle(
         std::env::temp_dir().join(format!("{safe_name}.rayboard.json"))
     };
 
-    std::fs::write(&out_path, json_bytes)
+    std::fs::write(&out_path, json_str.as_bytes())
         .map_err(|e| format!("Failed to write bundle file: {e}"))?;
 
     Ok(out_path.to_string_lossy().to_string())
@@ -418,4 +425,134 @@ pub fn soundboard_save_share_bundle(
 #[tauri::command]
 pub fn soundboard_read_share_bundle(file_path: String) -> Result<String, String> {
     std::fs::read_to_string(&file_path).map_err(|e| format!("Failed to read bundle file: {e}"))
+}
+
+#[tauri::command]
+pub fn soundboard_save_temp_audio(filename: String, audio_base64: String) -> Result<String, String> {
+    use base64::Engine;
+
+    let clean_b64 = audio_base64
+        .split(',')
+        .last()
+        .unwrap_or(&audio_base64)
+        .trim();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(clean_b64)
+        .map_err(|e| format!("Invalid base64 audio: {e}"))?;
+
+    let safe_name: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_name = if safe_name.trim_matches('_').is_empty() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("anime_voice_{ts}.webm")
+    } else {
+        safe_name
+    };
+
+    let out_path = std::env::temp_dir().join(safe_name);
+    std::fs::write(&out_path, bytes)
+        .map_err(|e| format!("Failed to write temp audio: {e}"))?;
+
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn soundboard_save_imported_audio(
+    filename: String,
+    audio_base64: String,
+) -> Result<String, String> {
+    use base64::Engine;
+
+    let clean_b64 = audio_base64
+        .split(',')
+        .last()
+        .unwrap_or(&audio_base64)
+        .trim();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(clean_b64)
+        .map_err(|e| format!("Invalid base64 audio: {e}"))?;
+
+    let safe_name: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let final_name = if safe_name.trim_matches('_').is_empty() {
+        format!("imp_{ts}.mp3")
+    } else {
+        format!("imp_{ts}_{safe_name}")
+    };
+
+    let base_dir = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".local").join("share"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+        .join("com.raydrop.app")
+        .join("soundboard_imports");
+
+    std::fs::create_dir_all(&base_dir)
+        .map_err(|e| format!("Failed to create soundboard_imports dir: {e}"))?;
+
+    let out_path = base_dir.join(final_name);
+    std::fs::write(&out_path, bytes)
+        .map_err(|e| format!("Failed to write imported audio: {e}"))?;
+
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn soundboard_write_text_file(
+    file_path: Option<String>,
+    default_filename: String,
+    content: String,
+) -> Result<String, String> {
+    let out_path = if let Some(tp) = file_path.filter(|s| !s.trim().is_empty()) {
+        std::path::PathBuf::from(tp)
+    } else {
+        let safe_name: String = default_filename
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_name = if safe_name.trim_matches('_').is_empty() {
+            "voice_preset.rayvoice.json".to_string()
+        } else {
+            safe_name
+        };
+        std::env::temp_dir().join(safe_name)
+    };
+
+    std::fs::write(&out_path, content.as_bytes())
+        .map_err(|e| format!("Failed to write file: {e}"))?;
+
+    Ok(out_path.to_string_lossy().to_string())
 }

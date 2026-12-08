@@ -1375,23 +1375,64 @@ pub async fn download_and_install_update(
                 }
             }
 
-            // Terminate any other lingering Raydrop instances (except ourselves) so MSI upgrade never leaves double instances
-            {
+            // Check if RaydropService (Unattended Boot Service) is installed/running.
+            // If active, it runs as SYSTEM and respawns `raydrop.exe --system-agent` every 1.5s,
+            // locking `raydrop.exe` during MSI upgrade and causing reboot/respawn loops.
+            let service_exists = {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                let my_pid = std::process::id();
-                let filter = format!("PID ne {}", my_pid);
-                let _ = std::process::Command::new("taskkill")
-                    .args(["/F", "/FI", &filter, "/IM", "raydrop.exe"])
+                std::process::Command::new("sc")
+                    .args(["query", "RaydropService"])
                     .creation_flags(CREATE_NO_WINDOW)
-                    .output();
-            }
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+            };
 
-            std::process::Command::new("msiexec.exe")
-                .arg("/i")
-                .arg(&path_str)
-                .spawn()
-                .map_err(|e| format!("Failed to launch MSI installer: {e}"))?;
+            if service_exists {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let escaped_msi = path_str.replace('\'', "''");
+                let script = format!(
+                    "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+                     Stop-Service -Name 'RaydropService' -Force\r\n\
+                     taskkill /F /IM raydrop.exe | Out-Null\r\n\
+                     Start-Sleep -Milliseconds 600\r\n\
+                     $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i', '\"{msi}\"' -Wait -PassThru\r\n\
+                     if (Get-Service -Name 'RaydropService') {{ Start-Service -Name 'RaydropService' }}\r\n",
+                    msi = escaped_msi
+                );
+                let ps_path = std::env::temp_dir().join("raydrop_upgrade_with_service.ps1");
+                let _ = std::fs::write(&ps_path, script);
+                let ps_escaped = ps_path.to_string_lossy().replace('\'', "''");
+                let launch = format!(
+                    "Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','{}' -Verb RunAs",
+                    ps_escaped
+                );
+                std::process::Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &launch])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch elevated MSI upgrader: {e}"))?;
+            } else {
+                // Terminate any other lingering Raydrop instances (except ourselves) so MSI upgrade never leaves double instances
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let my_pid = std::process::id();
+                    let filter = format!("PID ne {}", my_pid);
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/F", "/FI", &filter, "/IM", "raydrop.exe"])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output();
+                }
+
+                std::process::Command::new("msiexec.exe")
+                    .arg("/i")
+                    .arg(&path_str)
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch MSI installer: {e}"))?;
+            }
 
             let app_exit = app.clone();
             tokio::spawn(async move {

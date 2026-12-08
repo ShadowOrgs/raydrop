@@ -11,6 +11,7 @@ import {
   startOutgoingRingbackTone,
   stopOutgoingRingbackTone,
 } from './presence';
+import { createVoiceChangerProcessedStream } from './voicechanger';
 
 export interface MeetingParticipant {
   deviceId: string;
@@ -59,6 +60,94 @@ export const floatingReactions = writable<Array<{ id: string; emoji: string; fro
 export const incomingInvite = writable<MeetingInvite | null>(null);
 export const localAudioStream = writable<MediaStream | null>(null);
 export const localVideoStream = writable<MediaStream | null>(null);
+export const localAudioLevel = writable<number>(0);
+export const remoteAudioLevels = writable<Record<string, number>>({});
+
+const STORAGE_MEETING_MIC_ID = 'raydrop_meeting_mic_id_v1';
+const STORAGE_MEETING_SPEAKER_ID = 'raydrop_meeting_speaker_id_v1';
+
+export const meetingMicDeviceId = writable<string>(
+  typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_MEETING_MIC_ID) || '' : '',
+);
+export const meetingSpeakerDeviceId = writable<string>(
+  typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_MEETING_SPEAKER_ID) || '' : '',
+);
+export const meetingVoiceChangerEnabled = writable<boolean>(false);
+
+meetingMicDeviceId.subscribe((v) => {
+  if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_MEETING_MIC_ID, v);
+});
+meetingSpeakerDeviceId.subscribe((v) => {
+  if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_MEETING_SPEAKER_ID, v);
+});
+
+let rawLocalAudioStream: MediaStream | null = null;
+let meetingVcCleanup: (() => Promise<void>) | null = null;
+let remoteAnalyserCtx: AudioContext | null = null;
+let remoteAnalyserInterval: any = null;
+const remoteAnalysers = new Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode; data: Uint8Array }>();
+
+function attachRemoteAudioAnalyser(peerId: string, stream: MediaStream) {
+  if (typeof window === 'undefined' || stream.getAudioTracks().length === 0) return;
+  try {
+    if (!remoteAnalyserCtx) {
+      remoteAnalyserCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    }
+    const prev = remoteAnalysers.get(peerId);
+    if (prev) {
+      try {
+        prev.source.disconnect();
+      } catch {}
+    }
+    const source = remoteAnalyserCtx.createMediaStreamSource(stream);
+    const node = remoteAnalyserCtx.createAnalyser();
+    node.fftSize = 256;
+    source.connect(node);
+    remoteAnalysers.set(peerId, {
+      analyser: node,
+      source,
+      data: new Uint8Array(node.frequencyBinCount),
+    });
+
+    if (!remoteAnalyserInterval) {
+      remoteAnalyserInterval = setInterval(() => {
+        if (remoteAnalysers.size === 0) return;
+        const levels: Record<string, number> = {};
+        const pMap = get(participants);
+        for (const [id, entry] of remoteAnalysers.entries()) {
+          if (pMap[id]?.isMuted) {
+            levels[id] = 0;
+            continue;
+          }
+          entry.analyser.getByteFrequencyData(entry.data);
+          let sum = 0;
+          for (let i = 0; i < entry.data.length; i++) sum += entry.data[i];
+          const avg = sum / entry.data.length;
+          levels[id] = Math.min(1, Math.max(0, (avg - 8) / 52));
+        }
+        remoteAudioLevels.set(levels);
+      }, 60);
+    }
+  } catch {}
+}
+
+function cleanupRemoteAudioAnalysers() {
+  if (remoteAnalyserInterval) {
+    clearInterval(remoteAnalyserInterval);
+    remoteAnalyserInterval = null;
+  }
+  for (const entry of remoteAnalysers.values()) {
+    try {
+      entry.source.disconnect();
+    } catch {}
+  }
+  remoteAnalysers.clear();
+  if (remoteAnalyserCtx) {
+    remoteAnalyserCtx.close().catch(() => {});
+    remoteAnalyserCtx = null;
+  }
+  remoteAudioLevels.set({});
+}
 
 // Audio analyser for local speaking detection
 let audioCtx: AudioContext | null = null;
@@ -82,11 +171,21 @@ const pendingCandidates: Map<string, RTCIceCandidateInit[]> = new Map();
 
 function getIceConfig(): RTCConfiguration {
   const iceServers: RTCIceServer[] = [
-    { urls: 'stun:stun.raydrop.web.id:3478' },
+    { urls: 'stun:stun.raydrop.web.id:3479' },
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
     { urls: 'stun:stun.relay.metered.ca:80' },
+    {
+      urls: 'turn:stun.raydrop.web.id:3479',
+      username: 'raydrop',
+      credential: 'raydrop_turn_2026',
+    },
+    {
+      urls: 'turn:stun.raydrop.web.id:3479?transport=tcp',
+      username: 'raydrop',
+      credential: 'raydrop_turn_2026',
+    },
   ];
   try {
     if (typeof localStorage !== 'undefined') {
@@ -94,7 +193,7 @@ function getIceConfig(): RTCConfiguration {
       const turnUser = localStorage.getItem('raydrop_custom_turn_user')?.trim();
       const turnPass = localStorage.getItem('raydrop_custom_turn_pass')?.trim();
       if (turnUrl) {
-        iceServers.push({
+        iceServers.unshift({
           urls: turnUrl,
           ...(turnUser ? { username: turnUser } : {}),
           ...(turnPass ? { credential: turnPass } : {}),
@@ -119,21 +218,62 @@ function getMyInfo() {
 }
 
 export async function initLocalAudio() {
+  if (audioCheckInterval) {
+    clearInterval(audioCheckInterval);
+    audioCheckInterval = null;
+  }
+  if (audioCtx) {
+    audioCtx.close().catch(() => { });
+    audioCtx = null;
+  }
+  if (meetingVcCleanup) {
+    await meetingVcCleanup().catch(() => {});
+    meetingVcCleanup = null;
+  }
+  if (rawLocalAudioStream) {
+    rawLocalAudioStream.getTracks().forEach((t) => t.stop());
+    rawLocalAudioStream = null;
+  }
+  const prevStream = get(localAudioStream);
+  if (prevStream) {
+    prevStream.getTracks().forEach((t) => t.stop());
+  }
+
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
+    const micId = get(meetingMicDeviceId);
+    const vcOn = get(meetingVoiceChangerEnabled);
+    const rawStream = await navigator.mediaDevices.getUserMedia({
       audio: {
+        ...(micId ? { deviceId: { exact: micId } } : {}),
         echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
+        noiseSuppression: !vcOn,
+        autoGainControl: !vcOn,
       },
       video: false,
     });
-    localAudioStream.set(stream);
+    rawLocalAudioStream = rawStream;
+
+    let finalStream = rawStream;
+    if (vcOn) {
+      try {
+        const processed = await createVoiceChangerProcessedStream(rawStream);
+        finalStream = processed.stream;
+        meetingVcCleanup = processed.cleanup;
+      } catch (vcErr) {
+        console.warn('Meeting Voice Changer fallback to raw mic:', vcErr);
+      }
+    }
+
+    const muted = get(isMicMuted);
+    finalStream.getAudioTracks().forEach((t) => {
+      t.enabled = !muted;
+    });
+    localAudioStream.set(finalStream);
 
     // Setup speaking level analyser
     try {
       audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-      const source = audioCtx.createMediaStreamSource(stream);
+      const source = audioCtx.createMediaStreamSource(finalStream);
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 512;
       source.connect(analyser);
@@ -143,6 +283,7 @@ export async function initLocalAudio() {
 
       audioCheckInterval = setInterval(() => {
         if (!analyser || get(isMicMuted)) {
+          localAudioLevel.set(0);
           if (wasSpeaking) {
             wasSpeaking = false;
             broadcastState({ isSpeaking: false });
@@ -156,21 +297,60 @@ export async function initLocalAudio() {
           sum += dataArray[i];
         }
         const avg = sum / dataArray.length;
-        const isSpeaking = avg > 20;
+        const level = Math.min(1, Math.max(0, (avg - 8) / 52));
+        localAudioLevel.set(level);
+        const isSpeaking = avg > 16;
 
         if (isSpeaking !== wasSpeaking) {
           wasSpeaking = isSpeaking;
           broadcastState({ isSpeaking });
         }
-      }, 200);
+      }, 60);
     } catch (e) {
       console.warn('AudioContext speaking detection skipped:', e);
     }
 
-    return stream;
+    return finalStream;
   } catch (err) {
     console.warn('Failed to get user microphone:', err);
     return null;
+  }
+}
+
+async function replaceMeetingAudioTrackInPeers(stream: MediaStream | null) {
+  const newTrack = stream?.getAudioTracks()[0] || null;
+  if (!newTrack) return;
+  for (const pc of peerConnections.values()) {
+    const audioTransceiver = pc.getTransceivers().find(
+      (t) =>
+        (t.sender.track && t.sender.track.kind === 'audio') ||
+        (t.receiver.track && t.receiver.track.kind === 'audio'),
+    );
+    if (audioTransceiver) {
+      await audioTransceiver.sender.replaceTrack(newTrack).catch(() => {});
+    } else {
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+      if (sender) {
+        await sender.replaceTrack(newTrack).catch(() => {});
+      }
+    }
+  }
+}
+
+export async function switchMeetingMicrophone(deviceId: string) {
+  meetingMicDeviceId.set(deviceId);
+  if (get(isInMeeting)) {
+    const stream = await initLocalAudio();
+    await replaceMeetingAudioTrackInPeers(stream);
+  }
+}
+
+export async function toggleMeetingVoiceChanger(force?: boolean) {
+  const next = typeof force === 'boolean' ? force : !get(meetingVoiceChangerEnabled);
+  meetingVoiceChangerEnabled.set(next);
+  if (get(isInMeeting)) {
+    const stream = await initLocalAudio();
+    await replaceMeetingAudioTrackInPeers(stream);
   }
 }
 
@@ -240,6 +420,14 @@ export function leaveMeetingRoom() {
   knownRoomPeers.clear();
 
   // Stop local tracks
+  if (meetingVcCleanup) {
+    meetingVcCleanup().catch(() => {});
+    meetingVcCleanup = null;
+  }
+  if (rawLocalAudioStream) {
+    rawLocalAudioStream.getTracks().forEach((t) => t.stop());
+    rawLocalAudioStream = null;
+  }
   const aStream = get(localAudioStream);
   if (aStream) {
     aStream.getTracks().forEach((t) => t.stop());
@@ -257,6 +445,8 @@ export function leaveMeetingRoom() {
     audioCtx.close().catch(() => { });
     audioCtx = null;
   }
+  localAudioLevel.set(0);
+  cleanupRemoteAudioAnalysers();
 
   if (get(isRecording)) {
     stopRecording();
@@ -867,6 +1057,10 @@ function getOrCreatePeerConnection(peerDeviceId: string): RTCPeerConnection {
     if (!stream) {
       stream = new MediaStream();
       remoteStreams.set(peerDeviceId, stream);
+    }
+    if (event.track.kind === 'audio') {
+      stream.addTrack(event.track);
+      attachRemoteAudioAnalyser(peerDeviceId, stream);
     }
 
     // Replace old track of same kind (e.g. old camera track replaced by active screen track)

@@ -1055,8 +1055,12 @@ pub fn run() {
             ios_mirror::ios_mirror_stop,
             soundboard::soundboard_sync_shortcuts,
             soundboard::soundboard_install_vbcable,
+            soundboard::soundboard_build_share_bundle_json,
+            soundboard::soundboard_save_imported_audio,
             soundboard::soundboard_save_share_bundle,
             soundboard::soundboard_read_share_bundle,
+            soundboard::soundboard_save_temp_audio,
+            soundboard::soundboard_write_text_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Raydrop Tauri application")

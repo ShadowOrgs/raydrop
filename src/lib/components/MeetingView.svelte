@@ -22,6 +22,8 @@
     floatingReactions,
     localAudioStream,
     localVideoStream,
+    localAudioLevel,
+    remoteAudioLevels,
     createMeetingRoom,
     joinMeetingRoom,
     leaveMeetingRoom,
@@ -35,7 +37,18 @@
     sendMeetingChat,
     startRecording,
     stopRecording,
+    meetingMicDeviceId,
+    meetingSpeakerDeviceId,
+    meetingVoiceChangerEnabled,
+    switchMeetingMicrophone,
+    toggleMeetingVoiceChanger,
   } from "../stores/meeting";
+  import {
+    ANIME_VOICE_PRESETS,
+    customVoicePresets,
+    voiceChangerPresetId,
+    selectAnimeVoicePreset,
+  } from "../stores/voicechanger";
   import {
     Mic,
     MicOff,
@@ -62,6 +75,7 @@
     Radio,
     ChevronRight,
     Headphones,
+    Settings,
     X,
     Loader2,
     PictureInPicture2,
@@ -111,9 +125,35 @@
   let chatInputText = "";
   let copiedRoomCode = false;
   let chatScrollContainer: HTMLDivElement;
+  let showAudioSettingsModal = false;
+  let meetingAudioInputs: MediaDeviceInfo[] = [];
+  let meetingAudioOutputs: MediaDeviceInfo[] = [];
 
-  // Svelte action to reliably attach MediaStream to video/audio DOM elements
+  $: myLvl = $isMicMuted ? 0 : $localAudioLevel;
+
+  async function refreshMeetingAudioDevices() {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
+    try {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      meetingAudioInputs = devs.filter((d) => d.kind === "audioinput");
+      meetingAudioOutputs = devs.filter((d) => d.kind === "audiooutput");
+    } catch {}
+  }
+
+  // Svelte action to reliably attach MediaStream to video/audio DOM elements + route to selected speaker
   function attachStream(node: HTMLMediaElement, stream: MediaStream | null) {
+    const applySink = (sinkId: string) => {
+      if (node instanceof HTMLVideoElement) return; // video elements are muted; audio uses <audio>
+      const media = node as HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> };
+      if (sinkId && typeof media.setSinkId === "function") {
+        media.setSinkId(sinkId).catch(() => {});
+      }
+    };
+    applySink($meetingSpeakerDeviceId);
+    const unsubSink = meetingSpeakerDeviceId.subscribe((sinkId) => {
+      applySink(sinkId);
+    });
+
     node.srcObject = stream;
     if (stream) {
       if (node instanceof HTMLVideoElement) {
@@ -134,6 +174,7 @@
         if (node.srcObject !== newStream) {
           node.srcObject = newStream;
         }
+        applySink($meetingSpeakerDeviceId);
         if (newStream) {
           if (node instanceof HTMLVideoElement) {
             node.muted = true;
@@ -150,6 +191,7 @@
         }
       },
       destroy() {
+        unsubSink();
         node.srcObject = null;
       },
     };
@@ -414,6 +456,22 @@
           Ultra-low latency, crystal-clear audio, HD screen sharing, and in-call
           P2P file transfers with zero cloud recording or fees.
         </p>
+        <div class="pt-1 flex justify-center">
+          <button
+            type="button"
+            on:click={() => {
+              refreshMeetingAudioDevices();
+              showAudioSettingsModal = true;
+            }}
+            class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold text-slate-200 cursor-pointer transition"
+          >
+            <Settings class="w-3.5 h-3.5 text-cyan-400" />
+            <span>Pilih Mic, Speaker &amp; Anime Voice Changer</span>
+            {#if $meetingVoiceChangerEnabled}
+              <span class="px-1.5 py-0.5 rounded bg-pink-500/20 text-pink-300 text-[10px] font-bold">Anime ON</span>
+            {/if}
+          </button>
+        </div>
       </div>
 
       <!-- Action Cards Grid -->
@@ -820,12 +878,14 @@
               {#each activeParticipantList as peer (peer.deviceId)}
                 {@const peerImg = peer.avatar || $peerAvatars[peer.deviceId]}
                 {@const peerRank = getRankInfo($contacts.find((c) => c.device_id === peer.deviceId)?.rank_exp ?? 0)}
+                {@const pLvl = peer.isMuted ? 0 : Math.max($remoteAudioLevels[peer.deviceId] || 0, peer.isSpeaking ? 0.35 : 0)}
                 <div
                   class="h-full aspect-video rounded-xl bg-slate-900/90 border-2 {peer.isHandRaised
                     ? 'border-amber-400 ring-2 ring-amber-400/40'
-                    : peer.isSpeaking
-                    ? 'border-emerald-400 ring-2 ring-emerald-500/30'
-                    : 'border-slate-800'} relative flex flex-col items-center justify-center shrink-0 overflow-hidden shadow-md group transition-all"
+                    : pLvl > 0.08
+                    ? 'border-emerald-400'
+                    : 'border-slate-800'} relative flex flex-col items-center justify-center shrink-0 overflow-hidden shadow-md group transition-all duration-75"
+                  style={pLvl > 0.08 && !peer.isHandRaised ? `box-shadow: 0 0 ${Math.round(8 + pLvl * 18)}px rgba(52, 211, 153, ${(0.25 + pLvl * 0.55).toFixed(2)});` : ''}
                 >
                   <!-- Video or Avatar -->
                   {#if peer.isCameraOn && peer.stream}
@@ -840,11 +900,13 @@
                     <img
                       src={peerImg}
                       alt={peer.alias}
-                      class="w-10 h-10 rounded-full object-cover border border-slate-700/60 shadow-sm"
+                      class="w-10 h-10 rounded-full object-cover transition-all duration-75 {pLvl > 0.08 ? 'border-2 border-emerald-400' : 'border border-slate-700/60'}"
+                      style={pLvl > 0.08 ? `box-shadow: 0 0 0 ${Math.round(2 + pLvl * 4)}px rgba(52, 211, 153, ${(0.35 + pLvl * 0.55).toFixed(2)}), 0 0 ${Math.round(8 + pLvl * 14)}px rgba(52, 211, 153, 0.7);` : ''}
                     />
                   {:else}
                     <div
-                      class="w-10 h-10 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-xs font-bold text-slate-300"
+                      class="w-10 h-10 rounded-full bg-slate-800 flex items-center justify-center text-xs font-bold text-slate-300 transition-all duration-75 {pLvl > 0.08 ? 'border-2 border-emerald-400 text-emerald-200' : 'border border-slate-700'}"
+                      style={pLvl > 0.08 ? `box-shadow: 0 0 0 ${Math.round(2 + pLvl * 4)}px rgba(52, 211, 153, ${(0.35 + pLvl * 0.55).toFixed(2)}), 0 0 ${Math.round(8 + pLvl * 14)}px rgba(52, 211, 153, 0.7);` : ''}
                     >
                       {peer.alias?.slice(0, 2).toUpperCase() || "P"}
                     </div>
@@ -904,9 +966,12 @@
             <div
               class="rounded-2xl bg-slate-900 border-2 {$isHandRaised
                 ? 'border-amber-400 ring-2 ring-amber-400/40'
+                : myLvl > 0.08
+                ? 'border-emerald-400'
                 : $isMicMuted
                 ? 'border-slate-800'
-                : 'border-emerald-500/40'} shadow-lg relative flex flex-col items-center justify-center overflow-hidden transition-all group"
+                : 'border-slate-800'} shadow-lg relative flex flex-col items-center justify-center overflow-hidden transition-all duration-75 group"
+              style={myLvl > 0.08 && !$isHandRaised ? `box-shadow: 0 0 ${Math.round(10 + myLvl * 24)}px rgba(52, 211, 153, ${(0.25 + myLvl * 0.55).toFixed(2)});` : ''}
             >
               {#if $isCameraOn && $localVideoStream}
                 <video
@@ -919,13 +984,14 @@
               {:else}
                 <!-- Avatar / Initials Tile -->
                 <div
-                  class="w-20 h-20 rounded-2xl bg-gradient-to-tr from-indigo-500/20 to-sky-500/20 border border-indigo-500/40 flex items-center justify-center text-xl font-bold text-indigo-300 shadow-inner overflow-hidden"
+                  class="w-20 h-20 rounded-full bg-gradient-to-tr from-indigo-500/20 to-sky-500/20 flex items-center justify-center text-xl font-bold text-indigo-300 shadow-inner overflow-hidden transition-all duration-75 {myLvl > 0.08 ? 'border-2 border-emerald-400' : 'border border-indigo-500/40'}"
+                  style={myLvl > 0.08 ? `box-shadow: 0 0 0 ${Math.round(2 + myLvl * 5)}px rgba(52, 211, 153, ${(0.35 + myLvl * 0.6).toFixed(2)}), 0 0 ${Math.round(12 + myLvl * 22)}px rgba(52, 211, 153, 0.75); transform: scale(${(1 + myLvl * 0.06).toFixed(3)});` : ''}
                 >
                   {#if $myAvatar}
                     <img
                       src={$myAvatar}
                       alt="Avatar"
-                      class="w-full h-full rounded-2xl object-cover"
+                      class="w-full h-full rounded-full object-cover"
                     />
                   {:else}
                     {$appSettings.alias_name?.slice(0, 2).toUpperCase() || "ME"}
@@ -970,12 +1036,14 @@
             {#each activeParticipantList as peer (peer.deviceId)}
               {@const peerImg = peer.avatar || $peerAvatars[peer.deviceId]}
               {@const peerRank = getRankInfo($contacts.find((c) => c.device_id === peer.deviceId)?.rank_exp ?? 0)}
+              {@const pLvl = peer.isMuted ? 0 : Math.max($remoteAudioLevels[peer.deviceId] || 0, peer.isSpeaking ? 0.35 : 0)}
               <div
                 class="rounded-2xl bg-slate-900 border-2 {peer.isHandRaised
                   ? 'border-amber-400 ring-2 ring-amber-400/40'
-                  : peer.isSpeaking
-                  ? 'border-emerald-400 shadow-lg shadow-emerald-500/25 ring-2 ring-emerald-500/30'
-                  : 'border-slate-800'} shadow-lg relative flex flex-col items-center justify-center overflow-hidden transition-all"
+                  : pLvl > 0.08
+                  ? 'border-emerald-400'
+                  : 'border-slate-800'} shadow-lg relative flex flex-col items-center justify-center overflow-hidden transition-all duration-75"
+                style={pLvl > 0.08 && !peer.isHandRaised ? `box-shadow: 0 0 ${Math.round(10 + pLvl * 24)}px rgba(52, 211, 153, ${(0.25 + pLvl * 0.55).toFixed(2)});` : ''}
               >
                 {#if peer.isCameraOn && peer.stream}
                   <video
@@ -988,13 +1056,14 @@
                 {:else}
                   <!-- Remote Avatar -->
                   <div
-                    class="w-20 h-20 rounded-2xl bg-gradient-to-tr from-cyan-500/20 to-indigo-500/20 border border-cyan-500/40 flex items-center justify-center text-xl font-bold text-cyan-300 shadow-inner overflow-hidden"
+                    class="w-20 h-20 rounded-full bg-gradient-to-tr from-cyan-500/20 to-indigo-500/20 flex items-center justify-center text-xl font-bold text-cyan-300 shadow-inner overflow-hidden transition-all duration-75 {pLvl > 0.08 ? 'border-2 border-emerald-400' : 'border border-cyan-500/40'}"
+                    style={pLvl > 0.08 ? `box-shadow: 0 0 0 ${Math.round(2 + pLvl * 5)}px rgba(52, 211, 153, ${(0.35 + pLvl * 0.6).toFixed(2)}), 0 0 ${Math.round(12 + pLvl * 22)}px rgba(52, 211, 153, 0.75); transform: scale(${(1 + pLvl * 0.06).toFixed(3)});` : ''}
                   >
                     {#if peerImg}
                       <img
                         src={peerImg}
                         alt={peer.alias}
-                        class="w-full h-full rounded-2xl object-cover"
+                        class="w-full h-full rounded-full object-cover"
                       />
                     {:else}
                       {peer.alias.slice(0, 2).toUpperCase()}
@@ -1148,6 +1217,22 @@
             <Mic class="w-4 h-4 text-emerald-400" />
             <span class="hidden sm:inline">Mute</span>
           {/if}
+        </button>
+
+        <!-- Audio Device & Anime Voice Changer Settings -->
+        <button
+          type="button"
+          on:click={() => {
+            refreshMeetingAudioDevices();
+            showAudioSettingsModal = true;
+          }}
+          class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer border {$meetingVoiceChangerEnabled
+            ? 'bg-pink-500/20 text-pink-300 border-pink-500/40 hover:bg-pink-500/30'
+            : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'}"
+          title="Ganti Mic, Speaker & Aktifkan Anime Voice Changer"
+        >
+          <Sparkles class="w-4 h-4 {$meetingVoiceChangerEnabled ? 'text-pink-400 animate-pulse' : 'text-cyan-400'}" />
+          <span class="hidden md:inline">{$meetingVoiceChangerEnabled ? "Anime Voice" : "Audio"}</span>
         </button>
 
         <!-- Camera Video Toggle -->
@@ -1322,6 +1407,116 @@
           <PhoneOff class="w-4 h-4" />
           <span>Leave Room</span>
         </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if showAudioSettingsModal}
+    <div
+      class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div class="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-slate-900 border border-indigo-500/40 p-5 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+          <div class="flex items-center gap-2">
+            <Headphones class="w-4 h-4 text-cyan-400" />
+            <h3 class="text-sm font-bold text-white">Audio Devices &amp; Anime Voice Changer</h3>
+          </div>
+          <button
+            type="button"
+            on:click={() => (showAudioSettingsModal = false)}
+            class="p-1 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <label class="space-y-1.5 block">
+            <span class="font-semibold text-slate-300 flex items-center gap-1.5">
+              <Mic class="w-3.5 h-3.5 text-emerald-400" /> Microphone
+            </span>
+            <select
+              value={$meetingMicDeviceId}
+              on:change={(e) => switchMeetingMicrophone(e.currentTarget.value)}
+              class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-200"
+            >
+              <option value="">System Default Microphone</option>
+              {#each meetingAudioInputs as dev (dev.deviceId)}
+                <option value={dev.deviceId}>{dev.label || `Mic (${dev.deviceId.slice(0, 6)})`}</option>
+              {/each}
+            </select>
+          </label>
+
+          <label class="space-y-1.5 block">
+            <span class="font-semibold text-slate-300 flex items-center gap-1.5">
+              <Volume2 class="w-3.5 h-3.5 text-cyan-400" /> Speaker / Headset
+            </span>
+            <select
+              bind:value={$meetingSpeakerDeviceId}
+              class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-200"
+            >
+              <option value="">System Default Speaker</option>
+              {#each meetingAudioOutputs as dev (dev.deviceId)}
+                <option value={dev.deviceId}>{dev.label || `Speaker (${dev.deviceId.slice(0, 6)})`}</option>
+              {/each}
+            </select>
+          </label>
+        </div>
+
+        <div class="p-3.5 rounded-xl bg-slate-950/70 border border-pink-500/30 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-bold text-white flex items-center gap-1.5">
+                <Sparkles class="w-3.5 h-3.5 text-pink-400" /> Anime Voice Changer di Meeting
+              </div>
+              <p class="text-[11px] text-slate-400">
+                Ubah suara mic kamu secara real-time saat ngobrol di room meeting.
+              </p>
+            </div>
+            <button
+              type="button"
+              on:click={() => toggleMeetingVoiceChanger()}
+              class="px-3.5 py-1.5 rounded-full text-xs font-bold transition cursor-pointer shrink-0 {$meetingVoiceChangerEnabled
+                ? 'bg-emerald-500 text-slate-950 shadow'
+                : 'bg-slate-800 text-slate-300 border border-slate-700 hover:text-white'}"
+            >
+              {$meetingVoiceChangerEnabled ? "ON" : "OFF"}
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            {#each [...ANIME_VOICE_PRESETS, ...$customVoicePresets] as preset (preset.id)}
+              {@const selected = $voiceChangerPresetId === preset.id}
+              <button
+                type="button"
+                on:click={() => {
+                  selectAnimeVoicePreset(preset.id);
+                  if (!$meetingVoiceChangerEnabled) {
+                    toggleMeetingVoiceChanger(true);
+                  }
+                }}
+                class="p-2.5 rounded-xl border text-left transition cursor-pointer {selected
+                  ? 'bg-pink-500/20 border-pink-400 text-white ring-1 ring-pink-400'
+                  : 'bg-slate-900/80 border-slate-800 text-slate-300 hover:border-slate-700'}"
+              >
+                <div class="text-xs font-bold truncate">{preset.name}</div>
+                <div class="text-[10px] text-slate-400 truncate">{preset.subtitle}</div>
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <div class="flex justify-end">
+          <button
+            type="button"
+            on:click={() => (showAudioSettingsModal = false)}
+            class="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs cursor-pointer"
+          >
+            Selesai
+          </button>
+        </div>
       </div>
     </div>
   {/if}
