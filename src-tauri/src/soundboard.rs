@@ -60,33 +60,116 @@ pub fn soundboard_sync_shortcuts(
 pub async fn soundboard_install_vbcable() -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
+        use std::io::Read;
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let out = tokio::task::spawn_blocking(|| {
-            std::process::Command::new("winget")
-                .args([
-                    "install",
-                    "--id",
-                    "VB-Audio.Cable",
-                    "--exact",
-                    "--accept-package-agreements",
-                    "--accept-source-agreements",
-                ])
+        let temp_dir = std::env::temp_dir().join("raydrop_vbcable");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir)
+            .map_err(|e| format!("Gagal membuat folder temporary: {e}"))?;
+
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+
+        let urls = [
+            "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip",
+            "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip",
+        ];
+
+        let mut zip_bytes: Option<Vec<u8>> = None;
+        let mut last_err = String::new();
+        for url in urls {
+            match client.get(url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(bytes) = resp.bytes().await {
+                        if !bytes.is_empty() {
+                            zip_bytes = Some(bytes.to_vec());
+                            break;
+                        }
+                    }
+                }
+                Ok(resp) => {
+                    last_err = format!("HTTP {}", resp.status());
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
+        }
+
+        let zip_data = zip_bytes.ok_or_else(|| {
+            format!("Gagal mengunduh VB-Cable ({last_err}). Download manual dari https://vb-audio.com/Cable/")
+        })?;
+
+        let extract_dir = temp_dir.clone();
+        let setup_exe = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
+            let cursor = std::io::Cursor::new(zip_data);
+            let mut archive = zip::ZipArchive::new(cursor)
+                .map_err(|e| format!("Gagal membuka arsip VB-Cable: {e}"))?;
+
+            let mut found_x64: Option<std::path::PathBuf> = None;
+            let mut found_x86: Option<std::path::PathBuf> = None;
+
+            for i in 0..archive.len() {
+                let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+                let Some(rel) = file.enclosed_name().map(|p| p.to_path_buf()) else {
+                    continue;
+                };
+                let out_path = extract_dir.join(&rel);
+                if file.is_dir() {
+                    let _ = std::fs::create_dir_all(&out_path);
+                    continue;
+                }
+                if let Some(parent) = out_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let mut buf = Vec::new();
+                file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+                std::fs::write(&out_path, buf).map_err(|e| e.to_string())?;
+
+                if let Some(fname) = out_path.file_name().and_then(|s| s.to_str()) {
+                    if fname.eq_ignore_ascii_case("VBCABLE_Setup_x64.exe") {
+                        found_x64 = Some(out_path);
+                    } else if fname.eq_ignore_ascii_case("VBCABLE_Setup.exe") {
+                        found_x86 = Some(out_path);
+                    }
+                }
+            }
+
+            #[cfg(target_arch = "x86")]
+            let chosen = found_x86.or(found_x64);
+            #[cfg(not(target_arch = "x86"))]
+            let chosen = found_x64.or(found_x86);
+
+            chosen.ok_or_else(|| "Installer VBCABLE_Setup_x64.exe tidak ditemukan dalam arsip.".to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        let exe_str = setup_exe.to_string_lossy().replace('\'', "''");
+        let ps_cmd = format!(
+            "Start-Process -FilePath '{exe_str}' -ArgumentList '-i','-h' -Verb RunAs -Wait"
+        );
+
+        let out = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
         })
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| format!("Failed to run winget: {e}"))?;
+        .map_err(|e| format!("Gagal menjalankan installer VB-Cable: {e}"))?;
 
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if out.status.success() || stdout.contains("already installed") {
-            Ok("VB-Audio Virtual Cable installed! Restart audio/select 'CABLE Input' in Soundboard Settings and 'CABLE Output' as Microphone in Discord.".to_string())
+        if out.status.success() {
+            Ok("VB-Audio Virtual Cable terinstall! Pilih 'CABLE Input' di Soundboard Settings dan 'CABLE Output' sebagai Microphone di Discord (restart Discord jika belum muncul).".to_string())
         } else {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(format!(
-                "VB-Cable install via winget did not complete ({stderr}). You can also download it manually from https://vb-audio.com/Cable/"
+                "Instalasi VB-Cable dibatalkan atau gagal ({stderr}). Silakan klik Yes pada prompt Administrator atau download dari https://vb-audio.com/Cable/"
             ))
         }
     }
