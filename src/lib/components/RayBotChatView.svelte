@@ -1174,7 +1174,7 @@
                 : 'bg-slate-900/90 border border-slate-800 text-slate-100'}"
             >
               {#if msg.role === "assistant"}
-                <div class="inline-flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide text-emerald-300">{personaName}</div>
+                <div class="inline-flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide text-blue-400">{personaName}</div>
               {/if}
               {#if msg.attachments && msg.attachments.length > 0}
                 <div class="space-y-2">

@@ -61,6 +61,17 @@ services:
       - "traefik.http.routers.raydrop-landing.service=raydrop-landing-svc"
       - "traefik.http.services.raydrop-landing-svc.loadbalancer.server.port=80"
 
+  # 3. Raydrop Coturn STUN/TURN Relay (stun.raydrop.web.id:3479 UDP/TCP)
+  # Uses host networking so 49152-65535/udp relay ports have zero docker-proxy overhead.
+  raydrop-coturn:
+    image: coturn/coturn:alpine
+    container_name: raydrop-coturn
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command: ["-c", "/etc/coturn/turnserver.conf", "--log-file=stdout"]
+
 volumes:
   raydrop_signal_data:
 

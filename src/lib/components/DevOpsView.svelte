@@ -459,6 +459,12 @@
     adminer_installed: boolean;
     phpmyadmin_installed: boolean;
     pgweb_bin: string | null;
+    mysql_server_installed: boolean;
+    postgres_server_installed: boolean;
+    mysql_server_running: boolean;
+    postgres_server_running: boolean;
+    mysql_server_port: number;
+    postgres_server_port: number;
     running_admins: Array<{ connection_id: string; tool: string; port: number; url: string }>;
   }
   interface DbHealth {
@@ -482,6 +488,9 @@
   let dbHistory: DbBackupRecord[] = [];
   let dbTools: DbToolsStatus | null = null;
   let installingTool = "";
+  let localServerBusy = "";
+  let localMysqlPort = 3306;
+  let localPostgresPort = 5432;
   let dbHealthMap: Record<string, DbHealth> = {};
   let checkingDbId = "";
   let backingUpDbIds: Record<string, boolean> = {};
@@ -639,6 +648,29 @@
       notifyToast("Install Failed", String(e), "rose", 6000);
     } finally {
       installingTool = "";
+    }
+  }
+
+  async function toggleLocalDbServer(engine: "mysql" | "postgres", currentlyRunning: boolean) {
+    localServerBusy = engine;
+    try {
+      if (currentlyRunning) {
+        dbTools = await invoke<DbToolsStatus>("dbm_stop_local_server", { engine });
+        notifyToast("Local DB Stopped", `${engine === "mysql" ? "MySQL" : "PostgreSQL"} server dihentikan`, "emerald");
+      } else {
+        const port = engine === "mysql" ? Number(localMysqlPort) || 3306 : Number(localPostgresPort) || 5432;
+        dbTools = await invoke<DbToolsStatus>("dbm_start_local_server", { engine, port });
+        await loadDbOverview();
+        notifyToast(
+          "Local DB Running",
+          `${engine === "mysql" ? "MySQL" : "PostgreSQL"} aktif di 127.0.0.1:${port}`,
+          "emerald",
+        );
+      }
+    } catch (e) {
+      notifyToast("Local DB Error", String(e), "rose", 6000);
+    } finally {
+      localServerBusy = "";
     }
   }
 
@@ -1598,24 +1630,20 @@
             </button>
           </div>
           <div class="flex flex-wrap gap-2 text-[11px]">
-            <span class="px-2.5 py-1 rounded-lg border {dbTools.mysqldump_client ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-slate-800 border-slate-700 text-slate-400'}">
-              MySQL Client: {dbTools.mysqldump_client ? "Ready" : "Not in PATH"}
-            </span>
-            <span class="px-2.5 py-1 rounded-lg border {dbTools.pg_dump_client ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-slate-800 border-slate-700 text-slate-400'}">
-              Postgres Client: {dbTools.pg_dump_client ? "Ready" : "Not in PATH"}
-            </span>
             {#each [
-              { id: "sqlite_client", label: "SQLite CLI", ok: !!dbTools.sqlite_client },
-              { id: "php", label: "PHP Runtime", ok: !!dbTools.php_bin },
-              { id: "adminer", label: "Adminer (Light)", ok: dbTools.adminer_installed },
-              { id: "phpmyadmin", label: "phpMyAdmin", ok: dbTools.phpmyadmin_installed },
-              { id: "pgweb", label: "pgweb (Postgres)", ok: !!dbTools.pgweb_bin },
+              { id: "mysql_client", label: "MySQL Server & CLI", ok: dbTools.mysql_server_installed || (!!dbTools.mysqldump_client && !!dbTools.mysql_client), okText: "Ready (PATH)", btnText: "Install + PATH" },
+              { id: "postgres_client", label: "Postgres Server & CLI", ok: dbTools.postgres_server_installed || (!!dbTools.pg_dump_client && !!dbTools.psql_client), okText: "Ready (PATH)", btnText: "Install + PATH" },
+              { id: "sqlite_client", label: "SQLite CLI", ok: !!dbTools.sqlite_client, okText: "Installed", btnText: "Install" },
+              { id: "php", label: "PHP Runtime", ok: !!dbTools.php_bin, okText: "Installed", btnText: "Install" },
+              { id: "adminer", label: "Adminer (Light)", ok: dbTools.adminer_installed, okText: "Installed", btnText: "Install" },
+              { id: "phpmyadmin", label: "phpMyAdmin", ok: dbTools.phpmyadmin_installed, okText: "Installed", btnText: "Install" },
+              { id: "pgweb", label: "pgweb (Postgres)", ok: !!dbTools.pgweb_bin, okText: "Installed", btnText: "Install" },
             ] as tool}
               <button
                 type="button"
                 disabled={installingTool === tool.id}
                 on:click={() => installDbTool(tool.id)}
-                class="px-2.5 py-1 rounded-lg border flex items-center gap-1 cursor-pointer {tool.ok
+                class="px-2.5 py-1 rounded-lg border flex items-center gap-1 cursor-pointer disabled:opacity-60 {tool.ok
                   ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                   : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/25'}"
               >
@@ -1624,9 +1652,55 @@
                 {:else}
                   <Download class="w-3 h-3" />
                 {/if}
-                <span>{tool.label}: {tool.ok ? "Installed" : "Install"}</span>
+                <span>{tool.label}: {installingTool === tool.id ? "Installing..." : tool.ok ? tool.okText : tool.btnText}</span>
               </button>
             {/each}
+          </div>
+
+          <!-- Local Database Servers (Zero-XAMPP / Zero-WAMP) -->
+          <div class="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-[11px]">
+            <span class="text-slate-400 font-semibold mr-1">Local Server:</span>
+            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-800">
+              <span class="w-2 h-2 rounded-full {dbTools.mysql_server_running ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}"></span>
+              <span class="text-slate-200 font-semibold">MySQL</span>
+              <input
+                type="number"
+                bind:value={localMysqlPort}
+                disabled={dbTools.mysql_server_running}
+                class="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-cyan-300 text-center"
+              />
+              <button
+                type="button"
+                disabled={localServerBusy === "mysql" || !dbTools.mysql_server_installed}
+                on:click={() => toggleLocalDbServer("mysql", !!dbTools?.mysql_server_running)}
+                class="px-2 py-0.5 rounded font-bold cursor-pointer disabled:opacity-45 {dbTools.mysql_server_running
+                  ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+                  : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'}"
+              >
+                {localServerBusy === "mysql" ? "..." : dbTools.mysql_server_running ? "Stop" : "Start"}
+              </button>
+            </div>
+
+            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-800">
+              <span class="w-2 h-2 rounded-full {dbTools.postgres_server_running ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}"></span>
+              <span class="text-slate-200 font-semibold">Postgres</span>
+              <input
+                type="number"
+                bind:value={localPostgresPort}
+                disabled={dbTools.postgres_server_running}
+                class="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-cyan-300 text-center"
+              />
+              <button
+                type="button"
+                disabled={localServerBusy === "postgres" || !dbTools.postgres_server_installed}
+                on:click={() => toggleLocalDbServer("postgres", !!dbTools?.postgres_server_running)}
+                class="px-2 py-0.5 rounded font-bold cursor-pointer disabled:opacity-45 {dbTools.postgres_server_running
+                  ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+                  : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'}"
+              >
+                {localServerBusy === "postgres" ? "..." : dbTools.postgres_server_running ? "Stop" : "Start"}
+              </button>
+            </div>
           </div>
         </div>
       {/if}

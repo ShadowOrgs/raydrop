@@ -382,7 +382,6 @@ fn init_database(db_path: &str) -> Connection {
             created_at INTEGER NOT NULL,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         );
-        ALTER TABLE devices ADD COLUMN app_version TEXT;
 
         CREATE TABLE IF NOT EXISTS devices (
             device_id TEXT PRIMARY KEY,
@@ -432,6 +431,23 @@ fn init_database(db_path: &str) -> Connection {
         ",
     );
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN app_version TEXT", []);
+    let _ = conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS public_audio_packs (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            author_name TEXT NOT NULL DEFAULT 'Anonymous',
+            author_device_id TEXT NOT NULL DEFAULT '',
+            item_count INTEGER NOT NULL DEFAULT 1,
+            downloads INTEGER NOT NULL DEFAULT 0,
+            payload_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_public_audio_kind ON public_audio_packs(kind, created_at DESC);
+        ",
+    );
 
     info!("Initialized persistent SQLite database at {db_path}");
     conn

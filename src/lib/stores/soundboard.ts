@@ -257,7 +257,15 @@ export function stopAllSounds() {
 }
 
 async function spawnRoutedAudio(src: string, volume: number, sinkId: string, padId: string) {
-  const audio = new Audio(encodeURI(src)) as HTMLAudioElement & {
+  const finalSrc =
+    src.startsWith("data:") ||
+    src.startsWith("blob:") ||
+    src.startsWith("asset:") ||
+    src.includes("://asset.localhost") ||
+    /%[0-9A-Fa-f]{2}/.test(src)
+      ? src
+      : encodeURI(src);
+  const audio = new Audio(finalSrc) as HTMLAudioElement & {
     setSinkId?: (id: string) => Promise<void>;
   };
   audio.volume = volume;
@@ -494,10 +502,17 @@ export async function importSoundBoardBundle(
     throw new Error("Bundle soundboard tidak memiliki file audio yang valid atau dapat diputar.");
   }
 
-  const boardId = addSoundBoardTab(boardName);
-  const finalizedPads = newPads.map((p) => ({ ...p, boardId }));
+  const targetBoardId =
+    (bundle as any).isSinglePad && finalizedCountCheck(newPads.length)
+      ? get(activeSoundBoardId) || addSoundBoardTab(boardName)
+      : addSoundBoardTab(boardName);
+  const finalizedPads = newPads.map((p) => ({ ...p, boardId: targetBoardId }));
   soundPads.update((list) => [...list, ...finalizedPads]);
-  return { boardId, count: finalizedPads.length };
+  return { boardId: targetBoardId, count: finalizedPads.length };
+}
+
+function finalizedCountCheck(len: number): boolean {
+  return len === 1 && get(soundBoards).some((b) => b.id === get(activeSoundBoardId));
 }
 
 export function resetSoundboardDefaults() {

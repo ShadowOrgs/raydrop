@@ -444,6 +444,7 @@ pub fn run() {
                                 let _ = w.destroy();
                             }
                             crate::remote_input::set_host_cursor_hidden(false);
+                crate::remote_capture::set_host_cursor_transparent(false);
                             crate::remote_audio::stop_host_audio_loopback();
                             crate::remote_capture::stop_native_screen_capture();
                             if let Some(state_ref) = app_handle.try_state::<Arc<AppState>>() {
@@ -1001,6 +1002,8 @@ pub fn run() {
             db_manager::dbm_save_connection,
             db_manager::dbm_delete_connection,
             db_manager::dbm_install_tool,
+            db_manager::dbm_start_local_server,
+            db_manager::dbm_stop_local_server,
             db_manager::dbm_get_php_settings,
             db_manager::dbm_save_php_settings,
             db_manager::dbm_launch_admin,
@@ -1067,6 +1070,7 @@ pub fn run() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 crate::remote_input::set_host_cursor_hidden(false);
+                crate::remote_capture::set_host_cursor_transparent(false);
                 crate::remote_input::restore_client_gamebar_setting();
                 crate::remote_audio::stop_host_audio_loopback();
                 crate::remote_capture::stop_native_screen_capture();
@@ -1074,6 +1078,7 @@ pub fn run() {
                     crate::android_mirror::shutdown_all_scrcpy(&state_ref.android_mirror);
                     crate::ios_mirror::shutdown_ios_mirror(&state_ref.ios_mirror);
                     state_ref.whatsapp_bot.shutdown();
+                    crate::db_manager::shutdown_local_db_servers(&state_ref.db_manager);
                     *state_ref.signaling_tx.lock().unwrap() = None;
                     state_ref.db.checkpoint_wal();
                 }

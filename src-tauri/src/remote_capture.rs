@@ -15,6 +15,7 @@ static RESET_FRAME_HASH: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
 static LAST_EMIT_EPOCH_MS: AtomicU64 = AtomicU64::new(0);
 pub static DRAW_HOST_CURSOR: AtomicBool = AtomicBool::new(false);
+static HOST_CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
 static CAPTURE_BOUNDS: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 
 #[cfg(target_os = "windows")]
@@ -33,6 +34,61 @@ pub fn set_capture_bounds(bounds: Option<(i32, i32, i32, i32)>) {
     if let Ok(mut guard) = CAPTURE_BOUNDS.lock() {
         *guard = bounds;
     }
+    RESET_FRAME_HASH.store(true, Ordering::Release);
+    FRAME_IN_FLIGHT.store(false, Ordering::Release);
+}
+
+pub fn set_host_cursor_transparent(hidden: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if hidden {
+            if HOST_CURSOR_HIDDEN.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            const CURSOR_IDS: [u32; 13] = [
+                32512, // OCR_NORMAL
+                32513, // OCR_IBEAM
+                32514, // OCR_WAIT
+                32515, // OCR_CROSS
+                32516, // OCR_UP
+                32642, // OCR_SIZENWSE
+                32643, // OCR_SIZENESW
+                32644, // OCR_SIZEWE
+                32645, // OCR_SIZENS
+                32646, // OCR_SIZEALL
+                32648, // OCR_NO
+                32649, // OCR_HAND
+                32650, // OCR_APPSTARTING
+            ];
+            let and_mask = [0xFFu8; 128]; // 32x32 1bpp all 1s (transparent)
+            let xor_mask = [0x00u8; 128];
+            unsafe {
+                for id in CURSOR_IDS {
+                    let hcur = win_gdi::CreateCursor(
+                        0,
+                        0,
+                        0,
+                        32,
+                        32,
+                        and_mask.as_ptr(),
+                        xor_mask.as_ptr(),
+                    );
+                    if hcur != 0 {
+                        if win_gdi::SetSystemCursor(hcur, id) == 0 {
+                            win_gdi::DestroyCursor(hcur);
+                        }
+                    }
+                }
+            }
+        } else if HOST_CURSOR_HIDDEN.swap(false, Ordering::AcqRel) {
+            const SPI_SETCURSORS: u32 = 0x0057;
+            unsafe {
+                win_gdi::SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = hidden;
 }
 
 pub fn is_native_capture_active() -> bool {
@@ -159,6 +215,7 @@ pub fn stop_native_screen_capture() {
     CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
     FRAME_IN_FLIGHT.store(false, Ordering::Release);
     set_capture_bounds(None);
+    set_host_cursor_transparent(false);
 }
 
 #[cfg(target_os = "windows")]
@@ -214,6 +271,23 @@ mod win_gdi {
         pub fn GetSystemMetrics(n_index: i32) -> i32;
         pub fn GetCursorInfo(pci: *mut CURSORINFO) -> i32;
         pub fn LoadCursorW(h_instance: isize, lp_cursor_name: usize) -> isize;
+        pub fn CreateCursor(
+            h_inst: isize,
+            x_hotspot: i32,
+            y_hotspot: i32,
+            n_width: i32,
+            n_height: i32,
+            pv_and_plane: *const u8,
+            pv_xor_plane: *const u8,
+        ) -> isize;
+        pub fn SetSystemCursor(hcur: isize, id: u32) -> i32;
+        pub fn DestroyCursor(hcur: isize) -> i32;
+        pub fn SystemParametersInfoW(
+            ui_action: u32,
+            ui_param: u32,
+            pv_param: *mut core::ffi::c_void,
+            f_win_ini: u32,
+        ) -> i32;
         pub fn GetIconInfo(h_icon: isize, piconinfo: *mut ICONINFO) -> i32;
         pub fn DrawIconEx(
             hdc: isize,

@@ -45,7 +45,7 @@ function getIceConfig(): RTCConfiguration {
 }
 
 export const remotePreferGpuCapture = writable<boolean>(
-  typeof localStorage !== 'undefined' && localStorage.getItem('raydrop_rd_prefer_gpu_v1') === 'true',
+  typeof localStorage === 'undefined' || localStorage.getItem('raydrop_rd_prefer_gpu_v1') !== 'false',
 );
 remotePreferGpuCapture.subscribe((v) => {
   if (typeof localStorage !== 'undefined') {
@@ -429,25 +429,77 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
   }
 }
 
+let hostUsingDisplayMedia = false;
+let monitorOverrideNative = false;
+let secureDesktopWatchdog: any = null;
+let switchingCaptureSource = false;
+
+function startSecureDesktopWatchdog() {
+  if (secureDesktopWatchdog) return;
+  secureDesktopWatchdog = setInterval(async () => {
+    if (!get(isHostSharingScreen) || switchingCaptureSource || !activeVideoSender) return;
+    try {
+      const isSecure = await raydropApi.isSecureDesktopActive().catch(() => false);
+      if (isSecure && hostUsingDisplayMedia) {
+        switchingCaptureSource = true;
+        try {
+          const oldStream = get(hostScreenStream);
+          if (oldStream) {
+            oldStream.getTracks().forEach((t) => {
+              t.onended = null;
+              t.stop();
+            });
+          }
+          hostScreenStream.set(null);
+          hostUsingDisplayMedia = false;
+          const nativeStream = await startNativeCanvasStream();
+          const newTrack = nativeStream?.getVideoTracks()[0];
+          if (newTrack && activeVideoSender) {
+            if ('contentHint' in newTrack) (newTrack as any).contentHint = 'text';
+            hostScreenStream.set(nativeStream);
+            await activeVideoSender.replaceTrack(newTrack).catch(() => {});
+          }
+        } finally {
+          switchingCaptureSource = false;
+        }
+      } else if (!isSecure && !hostUsingDisplayMedia && get(remotePreferGpuCapture) && !monitorOverrideNative) {
+        switchingCaptureSource = true;
+        try {
+          await raydropApi.stopNativeScreenCapture().catch(() => {});
+          hostScreenStream.set(null);
+          const gpuStream = await acquireHostScreenStream();
+          const newTrack = gpuStream?.getVideoTracks()[0];
+          if (newTrack && activeVideoSender) {
+            await activeVideoSender.replaceTrack(newTrack).catch(() => {});
+          }
+        } finally {
+          switchingCaptureSource = false;
+        }
+      }
+    } catch (_) {}
+  }, 700);
+}
+
 // Helper to acquire monitor screen stream safely without host cursor:
 // 1. Pre-login / Winlogon Lock Screen (--system-agent): Native Windows GDI Capture (switches thread to Winlogon desktop)
-// 2. Normal Logged-in Desktop: GPU-accelerated zero-prompt getDisplayMedia (DXGI/WGC, ~2% CPU, 60fps, no cursor blink)
+// 2. Normal Logged-in Desktop: GPU-accelerated DXGI/WGC (default ON) with auto-fallback to Native GDI on Lock Screen/UAC or multi-monitor switch
 export async function acquireHostScreenStream(): Promise<MediaStream | null> {
   let stream = get(hostScreenStream);
   if (stream && stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live') {
+    raydropApi.setHostCursorHidden(true).catch(() => { });
     startBackgroundKeepAlive();
+    startSecureDesktopWatchdog();
     return stream;
   }
 
+  raydropApi.setHostCursorHidden(true).catch(() => { });
   const mode = get(remoteSessionMode);
   const requireNativeWinlogonCapture = await raydropApi.isSecureDesktopActive().catch(() => false);
   const isWindowsHost =
     typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
   const preferGpu = get(remotePreferGpuCapture);
-  // Use Zero-Prompt Native GDI BitBlt capture on Windows by default so unattended Remote Desktop
-  // NEVER hangs on a browser "Choose what to share" screen-picker modal.
-  // If user opts into GPU DXGI Capture (and not on Winlogon), try getDisplayMedia first and fall back to Native GDI.
-  if (requireNativeWinlogonCapture || (isWindowsHost && !preferGpu)) {
+  if (requireNativeWinlogonCapture || monitorOverrideNative || (isWindowsHost && !preferGpu)) {
+    hostUsingDisplayMedia = false;
     const nativeStream = await startNativeCanvasStream();
     if (nativeStream && nativeStream.getVideoTracks().length > 0) {
       const track = nativeStream.getVideoTracks()[0];
@@ -457,6 +509,7 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
       hostScreenStream.set(nativeStream);
       isHostSharingScreen.set(true);
       startBackgroundKeepAlive();
+      startSecureDesktopWatchdog();
       return nativeStream;
     }
   }
@@ -495,6 +548,7 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
 
   // 2. Fallback to Native Windows GDI Capture (Pre-login Winlogon / Lock screen)
   if (!stream || stream.getVideoTracks().length === 0) {
+    hostUsingDisplayMedia = false;
     const nativeStream = await startNativeCanvasStream();
     if (nativeStream && nativeStream.getVideoTracks().length > 0) {
       const track = nativeStream.getVideoTracks()[0];
@@ -504,6 +558,7 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
       hostScreenStream.set(nativeStream);
       isHostSharingScreen.set(true);
       startBackgroundKeepAlive();
+      startSecureDesktopWatchdog();
       return nativeStream;
     }
     return null;
@@ -538,9 +593,11 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
     disconnectRemoteSession();
   };
 
+  hostUsingDisplayMedia = true;
   hostScreenStream.set(stream);
   isHostSharingScreen.set(true);
   startBackgroundKeepAlive();
+  startSecureDesktopWatchdog();
   return stream;
 }
 
@@ -1263,7 +1320,32 @@ function setupHostDataChannel(dc: RTCDataChannel) {
 
       // Switch Target Monitor Bounds
       if (data.t === 'switch_monitor') {
-        raydropApi.setHostTargetMonitor(data.monitorIndex ?? 0).catch(() => { });
+        const targetIdx = data.monitorIndex ?? 0;
+        await raydropApi.setHostTargetMonitor(targetIdx).catch(() => { });
+        if (hostUsingDisplayMedia && activeVideoSender && !switchingCaptureSource) {
+          switchingCaptureSource = true;
+          monitorOverrideNative = true;
+          try {
+            const oldStream = get(hostScreenStream);
+            if (oldStream) {
+              oldStream.getTracks().forEach((t) => {
+                t.onended = null;
+                t.stop();
+              });
+            }
+            hostScreenStream.set(null);
+            hostUsingDisplayMedia = false;
+            const nativeStream = await startNativeCanvasStream();
+            const newTrack = nativeStream?.getVideoTracks()[0];
+            if (newTrack && activeVideoSender) {
+              if ('contentHint' in newTrack) (newTrack as any).contentHint = 'text';
+              hostScreenStream.set(nativeStream);
+              await activeVideoSender.replaceTrack(newTrack).catch(() => {});
+            }
+          } finally {
+            switchingCaptureSource = false;
+          }
+        }
         return;
       }
 
@@ -1831,6 +1913,13 @@ export function sendPowerActionToHost(action: 'lock' | 'sleep' | 'restart' | 'sh
 // ----------------- Cleanup & Teardown -----------------
 
 export function stopHostScreenCapture() {
+  if (secureDesktopWatchdog) {
+    clearInterval(secureDesktopWatchdog);
+    secureDesktopWatchdog = null;
+  }
+  hostUsingDisplayMedia = false;
+  monitorOverrideNative = false;
+  switchingCaptureSource = false;
   raydropApi.setHostCursorHidden(false).catch(() => { });
   raydropApi.stopNativeScreenCapture().catch(() => { });
   stopBackgroundKeepAlive();

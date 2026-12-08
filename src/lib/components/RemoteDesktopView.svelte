@@ -565,8 +565,10 @@
     }
   });
 
+  let prevLockBeforeFullscreen = false;
+
   function syncKeyboardLockState() {
-    const shouldLock = isClientConnected && (lockKeyboardToHost || $remoteSessionMode === "game");
+    const shouldLock = isClientConnected && (lockKeyboardToHost || isFullscreen || $remoteSessionMode === "game");
     raydropApi.setClientKeyboardLock(shouldLock).catch(() => {});
     if (shouldLock && isFullscreen) {
       if (typeof navigator !== "undefined" && (navigator as any).keyboard?.lock) {
@@ -590,16 +592,20 @@
     }
   }
 
-  $: if (isClientConnected || !isClientConnected || lockKeyboardToHost || !lockKeyboardToHost || $remoteSessionMode) {
+  $: if (isClientConnected || !isClientConnected || lockKeyboardToHost || !lockKeyboardToHost || isFullscreen || $remoteSessionMode) {
     syncKeyboardLockState();
   }
 
   function handleFullscreenChange() {
-    isFullscreen = !!document.fullscreenElement;
-    if (isFullscreen) {
-      // Auto hide toolbar on fullscreen enter for clean view
+    const nowFs = !!document.fullscreenElement;
+    if (nowFs && !isFullscreen) {
+      prevLockBeforeFullscreen = lockKeyboardToHost;
+      lockKeyboardToHost = true;
       showToolbar = false;
+    } else if (!nowFs && isFullscreen) {
+      lockKeyboardToHost = prevLockBeforeFullscreen;
     }
+    isFullscreen = nowFs;
     syncKeyboardLockState();
   }
 
@@ -1523,10 +1529,10 @@
       <!-- Unified 1-Line Docked Tab & Control Toolbar (never overlaps remote screen; collapsible via Hide button) -->
       {#if showToolbar}
         <div
-          class="w-full bg-[#090d16] border-b border-slate-800/90 px-2 pt-[max(env(safe-area-inset-top),4px)] sm:pt-1 pb-0.5 flex items-center justify-between gap-2 shrink-0 z-40 select-none rd-dark-card"
+          class="w-full bg-[#090d16] border-b border-slate-800/90 px-2.5 pt-[max(env(safe-area-inset-top),5px)] sm:pt-1.5 pb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 shrink-0 z-40 select-none rd-dark-card"
         >
           <!-- Left: Monitor Tabs (or Single Session Tab when 1 monitor) -->
-          <div class="flex items-end gap-1 min-w-0 flex-1 overflow-x-auto">
+          <div class="flex items-end gap-1 min-w-0 flex-1 basis-[220px] overflow-x-auto">
             {#if $remoteHostMonitors.length > 1 && $remoteSessionMode !== "game" && showMonitorBar}
               <!-- All Displays (Combined Virtual) Tab -->
               <button
@@ -1598,35 +1604,24 @@
             {/if}
           </div>
 
-          <!-- Center: Always-Visible Disconnect Button (Desktop & Mobile) -->
-          <div class="shrink-0 flex items-center justify-center">
+          <!-- Right Group: Disconnect + Live Stats + Remote Controls (never overlaps) -->
+          <div class="flex items-center flex-wrap justify-end gap-1.5 shrink-0 text-[11px]">
             <button
               type="button"
               on:click={disconnectRemoteSession}
-              class="px-2.5 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 border border-rose-500/45 text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shadow-sm"
+              class="px-2.5 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 border border-rose-500/45 text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shadow-sm shrink-0"
               title="Disconnect Remote Session"
             >
               <LogOut class="w-3 h-3 shrink-0" />
               <span>Disconnect</span>
             </button>
-          </div>
 
-          <!-- Right: Thin 1-Line Remote Controls -->
-          <div class="flex items-center justify-end gap-1 min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11px]">
-            {#if $remoteHostMonitors.length > 1 && $remoteSessionMode !== "game" && showMonitorBar}
-              <span
-                class="hidden lg:inline font-semibold text-slate-300 max-w-[100px] truncate mr-1"
-                title={$activeRemoteSession?.peerAlias}
-              >
-                {$activeRemoteSession?.peerAlias}
-              </span>
-            {/if}
-            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-cyan-300 border border-slate-700">
+            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-cyan-300 border border-slate-700 whitespace-nowrap shrink-0">
               ⚡ {$remoteLatencyMs}ms
             </span>
             {#if $remoteStreamFps > 0 || $remoteStreamMbps > 0}
               <span
-                class="hidden lg:inline-flex text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-emerald-300 border border-slate-700"
+                class="inline-flex text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-emerald-300 border border-slate-700 whitespace-nowrap shrink-0"
                 title="Live WebRTC Video FPS & Throughput"
               >
                 {$remoteStreamFps} FPS • {$remoteStreamMbps.toFixed(1)} Mbps
@@ -1634,7 +1629,7 @@
             {/if}
 
             <!-- Desktop vs Game Mode Switcher -->
-            <div class="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-950/90 border border-slate-700/80">
+            <div class="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-950/90 border border-slate-700/80 shrink-0">
               <button
                 type="button"
                 on:click={handleSelectDesktopMode}
@@ -1967,7 +1962,7 @@
     >
       <!-- Header Banner & Action Buttons -->
       <div
-        class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-800"
+        class="flex flex-col xl:flex-row xl:items-center justify-between gap-3.5 pb-4 border-b border-slate-800"
       >
         <div class="flex items-center gap-3 min-w-0">
           <div
@@ -1985,7 +1980,7 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-2 flex-wrap shrink-0">
+        <div class="flex items-center gap-2 flex-wrap">
           {#if isHostActive}
             <div
               class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold"
@@ -2074,7 +2069,7 @@
       </div>
 
       <!-- Compact Mode & Host Status Strip -->
-      <div class="flex flex-wrap items-center gap-2 -mt-2 pb-1">
+      <div class="flex flex-wrap items-center gap-2 pt-0.5 pb-1">
         <!-- Desktop vs Game Mode Selector -->
         <div class="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-slate-900 border border-slate-700/80">
           <button

@@ -161,6 +161,8 @@
   let installingPackId = "";
   let deletingPackId = "";
   let publishBoardDesc = "";
+  let publishBoardScope: "board" | "single" = "board";
+  let publishSinglePadId = "";
   let publishVoiceDesc = "";
 
   async function readFetchError(res: Response): Promise<string> {
@@ -259,7 +261,16 @@
     try {
       const board = $soundBoards.find((b) => b.id === $activeSoundBoardId);
       const boardName = board?.name || "Soundboard";
-      const payload = boardPads.map((p) => ({
+      const isSingle = publishBoardScope === "single";
+      const singlePad = isSingle
+        ? boardPads.find((p) => p.id === publishSinglePadId) || boardPads[0]
+        : null;
+      if (isSingle && !singlePad) {
+        throw new Error("Pilih 1 suara yang ingin dipublish.");
+      }
+      const targetPads = isSingle && singlePad ? [singlePad] : boardPads;
+      const packTitle = isSingle && singlePad ? singlePad.name : boardName;
+      const payload = targetPads.map((p) => ({
         name: p.name,
         color: p.color,
         shortcut: p.shortcut,
@@ -268,10 +279,15 @@
         src: p.src,
         localPath: p.localPath || null,
       }));
-      const bundleJson = await invoke<string>("soundboard_build_share_bundle_json", {
-        boardName,
+      let bundleJson = await invoke<string>("soundboard_build_share_bundle_json", {
+        boardName: packTitle,
         padsJson: JSON.stringify(payload),
       });
+      if (isSingle) {
+        const parsedBundle = JSON.parse(bundleJson);
+        parsedBundle.isSinglePad = true;
+        bundleJson = JSON.stringify(parsedBundle);
+      }
       if (bundleJson.length > 22 * 1024 * 1024) {
         throw new Error("Total ukuran audio board melebihi batas 22 MB untuk Public Library.");
       }
@@ -281,17 +297,21 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           kind: "soundboard",
-          title: boardName,
-          description: publishBoardDesc.trim() || `${boardPads.length} sound effects`,
+          title: packTitle,
+          description:
+            publishBoardDesc.trim() ||
+            (isSingle ? "1 sound effect (satuan)" : `${targetPads.length} sound effects`),
           author_name: $appSettings.alias_name || $appSettings.user_name || "Raydrop User",
           author_device_id: $appSettings.device_id,
-          item_count: boardPads.length,
+          item_count: targetPads.length,
           payload_json: bundleJson,
         }),
       });
       if (!res.ok) throw new Error(await readFetchError(res));
       publishBoardDesc = "";
-      shareStatusMsg = `Soundboard "${boardName}" berhasil dipublish ke Public Library!`;
+      shareStatusMsg = isSingle
+        ? `Suara "${packTitle}" berhasil dipublish ke Public Library!`
+        : `Soundboard "${packTitle}" berhasil dipublish ke Public Library!`;
     } catch (e: any) {
       shareErrorMsg = e?.message || e?.toString() || "Gagal publish Soundboard ke Public Library.";
     } finally {
@@ -1807,6 +1827,43 @@
         </p>
 
         <div class="space-y-2.5">
+          <div class="flex items-center gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800">
+            <button
+              type="button"
+              on:click={() => (publishBoardScope = "board")}
+              class="flex-1 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition {publishBoardScope === 'board'
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                : 'text-slate-400 hover:text-white border border-transparent'}"
+            >
+              Seluruh Board ({boardPads.length})
+            </button>
+            <button
+              type="button"
+              on:click={() => {
+                publishBoardScope = "single";
+                if (!publishSinglePadId && boardPads.length > 0) {
+                  publishSinglePadId = boardPads[0].id;
+                }
+              }}
+              class="flex-1 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition {publishBoardScope === 'single'
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                : 'text-slate-400 hover:text-white border border-transparent'}"
+            >
+              Satuan (1 Suara)
+            </button>
+          </div>
+
+          {#if publishBoardScope === "single" && boardPads.length > 0}
+            <select
+              bind:value={publishSinglePadId}
+              class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
+            >
+              {#each boardPads as p}
+                <option value={p.id}>{p.name}</option>
+              {/each}
+            </select>
+          {/if}
+
           <input
             type="text"
             bind:value={publishBoardDesc}
@@ -1821,7 +1878,9 @@
             class="w-full px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
           >
             <Globe class="w-4 h-4" />
-            Publish ke Public Library (Semua User Bisa Install)
+            {publishBoardScope === "single"
+              ? "Publish 1 Suara ke Public Library"
+              : "Publish Board ke Public Library"}
           </button>
 
           <button

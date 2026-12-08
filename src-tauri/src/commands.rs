@@ -4687,6 +4687,7 @@ pub async fn get_host_screen_size() -> Result<(u32, u32), String> {
 #[tauri::command]
 pub async fn set_host_cursor_hidden(hidden: bool) -> Result<(), String> {
     crate::remote_input::set_host_cursor_hidden(hidden);
+    crate::remote_capture::set_host_cursor_transparent(hidden);
     Ok(())
 }
 
