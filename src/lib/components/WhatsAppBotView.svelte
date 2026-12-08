@@ -565,8 +565,8 @@
               placeholder="Nomor Owner: 081234567890"
               class="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
             />
-            <button type="button" on:click={addOwnerNumber} class="px-3 py-1.5 rounded-lg bg-indigo-500 text-white text-xs font-bold cursor-pointer">
-              Add Owner
+            <button type="button" on:click={addOwnerNumber} class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap transition active:scale-95">
+              Simpan
             </button>
           </div>
           <div class="flex flex-wrap gap-1.5">

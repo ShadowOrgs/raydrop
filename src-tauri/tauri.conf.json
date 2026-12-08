@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Raydrop",
-  "version": "1.2.118",
+  "version": "1.2.119",
   "identifier": "com.raydrop.p2p",
   "build": {
     "beforeDevCommand": "npm run dev:web",
@@ -41,7 +41,10 @@
     "targets": "all",
     "resources": [
       "../browser-extension/**/*",
-      "../wa-bridge/**/*"
+      "../wa-bridge/index.mjs",
+      "../wa-bridge/parse-doc.mjs",
+      "../wa-bridge/package.json",
+      "../wa-bridge/package-lock.json"
     ],
     "icon": [
       "icons/32x32.png",

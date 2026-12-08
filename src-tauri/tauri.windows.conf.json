@@ -4,7 +4,11 @@
     "targets": ["msi"],
     "resources": [
       "../browser-extension/**/*",
-      "../assets/VirtualDisplayDriver/**/*"
+      "../assets/VirtualDisplayDriver/**/*",
+      "../wa-bridge/index.mjs",
+      "../wa-bridge/parse-doc.mjs",
+      "../wa-bridge/package.json",
+      "../wa-bridge/package-lock.json"
     ],
     "windows": {
       "wix": {

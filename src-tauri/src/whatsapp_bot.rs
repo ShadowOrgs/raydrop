@@ -190,6 +190,11 @@ pub fn save_wa_config_db(db: &Database, cfg: &WhatsAppBotConfig) -> Result<(), S
     db.set_setting(WA_CONFIG_KEY, &raw)
 }
 
+const EMBEDDED_WA_INDEX_MJS: &str = include_str!("../../wa-bridge/index.mjs");
+const EMBEDDED_WA_PARSE_DOC_MJS: &str = include_str!("../../wa-bridge/parse-doc.mjs");
+const EMBEDDED_WA_PACKAGE_JSON: &str = include_str!("../../wa-bridge/package.json");
+const EMBEDDED_WA_PACKAGE_LOCK: &str = include_str!("../../wa-bridge/package-lock.json");
+
 fn resolve_wa_bridge_dir(app: &AppHandle) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(res_dir) = app.path().resource_dir() {
@@ -200,6 +205,7 @@ fn resolve_wa_bridge_dir(app: &AppHandle) -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("wa-bridge"));
             candidates.push(dir.join("resources").join("wa-bridge"));
+            candidates.push(dir.join("_up_").join("wa-bridge"));
         }
     }
     if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
@@ -212,6 +218,87 @@ fn resolve_wa_bridge_dir(app: &AppHandle) -> Option<PathBuf> {
     candidates
         .into_iter()
         .find(|p| p.join("index.mjs").exists())
+}
+
+fn sync_wa_bridge_file(dest_dir: &std::path::Path, src_dir: Option<&PathBuf>, filename: &str, embedded: &str) -> Result<(), String> {
+    let content = src_dir
+        .and_then(|d| std::fs::read_to_string(d.join(filename)).ok())
+        .unwrap_or_else(|| embedded.to_string());
+    let dest_path = dest_dir.join(filename);
+    let needs_write = match std::fs::read_to_string(&dest_path) {
+        Ok(existing) => existing != content,
+        Err(_) => true,
+    };
+    if needs_write {
+        std::fs::write(&dest_path, content)
+            .map_err(|e| format!("Gagal menulis {}: {}", dest_path.display(), e))?;
+    }
+    Ok(())
+}
+
+fn prepare_wa_bridge_runtime_dir(
+    app: &AppHandle,
+    state: Option<&Arc<AppState>>,
+    fresh_path: &str,
+) -> Result<PathBuf, String> {
+    let bundled_dir = resolve_wa_bridge_dir(app);
+    // In dev workspace where node_modules already exists alongside source, reuse it directly
+    if let Some(ref dir) = bundled_dir {
+        if dir.join("node_modules").join("@whiskeysockets").exists()
+            && dir.join("parse-doc.mjs").exists()
+        {
+            return Ok(dir.clone());
+        }
+    }
+
+    // In production (or clean workspace), extract/sync wa-bridge scripts into writable app data dir
+    let runtime_dir = resolve_app_data_dir()?.join("wa-bridge");
+    std::fs::create_dir_all(&runtime_dir)
+        .map_err(|e| format!("Gagal membuat folder wa-bridge runtime: {}", e))?;
+
+    sync_wa_bridge_file(&runtime_dir, bundled_dir.as_ref(), "index.mjs", EMBEDDED_WA_INDEX_MJS)?;
+    sync_wa_bridge_file(&runtime_dir, bundled_dir.as_ref(), "parse-doc.mjs", EMBEDDED_WA_PARSE_DOC_MJS)?;
+    sync_wa_bridge_file(&runtime_dir, bundled_dir.as_ref(), "package.json", EMBEDDED_WA_PACKAGE_JSON)?;
+    sync_wa_bridge_file(&runtime_dir, bundled_dir.as_ref(), "package-lock.json", EMBEDDED_WA_PACKAGE_LOCK)?;
+
+    if !runtime_dir.join("node_modules").join("@whiskeysockets").exists() {
+        if let Some(st) = state {
+            st.whatsapp_bot
+                .push_log("Installing WhatsApp Bridge dependencies (first-time setup)...".to_string());
+        }
+        let output = {
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                std::process::Command::new("cmd")
+                    .args(["/C", "npm", "install", "--omit=dev"])
+                    .current_dir(&runtime_dir)
+                    .env("PATH", fresh_path)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                std::process::Command::new("npm")
+                    .args(["install", "--omit=dev"])
+                    .current_dir(&runtime_dir)
+                    .env("PATH", fresh_path)
+                    .output()
+            }
+        }
+        .map_err(|e| format!("Gagal menjalankan npm install untuk wa-bridge: {e}"))?;
+
+        if !output.status.success() {
+            let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!(
+                "Gagal install dependensi wa-bridge (npm install --omit=dev): {}",
+                if err_txt.is_empty() { "unknown error".to_string() } else { err_txt }
+            ));
+        }
+    }
+
+    Ok(runtime_dir)
 }
 
 fn find_node_executable(fresh_path: &str) -> Option<String> {
@@ -258,36 +345,10 @@ fn ensure_wa_bridge_worker(app: &AppHandle, state: &Arc<AppState>) -> Result<(),
         return Ok(());
     }
 
-    let bridge_dir = resolve_wa_bridge_dir(app)
-        .ok_or_else(|| "Folder wa-bridge/index.mjs tidak ditemukan.".to_string())?;
     let fresh_path = crate::llm_bridge::get_fresh_system_path();
     let node_bin = find_node_executable(&fresh_path)
         .ok_or_else(|| "Node.js tidak ditemukan di sistem. Silakan install Node.js LTS terlebih dahulu.".to_string())?;
-
-    if !bridge_dir.join("node_modules").join("@whiskeysockets").exists() {
-        state
-            .whatsapp_bot
-            .push_log("Installing Baileys dependencies in wa-bridge...".to_string());
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "npm", "install", "--omit=dev"])
-                .current_dir(&bridge_dir)
-                .env("PATH", &fresh_path)
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = std::process::Command::new("npm")
-                .args(["install", "--omit=dev"])
-                .current_dir(&bridge_dir)
-                .env("PATH", &fresh_path)
-                .output();
-        }
-    }
+    let bridge_dir = prepare_wa_bridge_runtime_dir(app, Some(state), &fresh_path)?;
 
     let auth_dir = resolve_app_data_dir()?.join("wa-session");
     let _ = std::fs::create_dir_all(&auth_dir);
@@ -1192,11 +1253,10 @@ pub async fn wa_add_knowledge_file(
         let content = if matches!(ext.as_str(), "txt" | "md" | "markdown" | "csv" | "json" | "log" | "yaml" | "yml") {
             std::fs::read_to_string(&p).map_err(|e| format!("Failed to read file: {e}"))?
         } else if matches!(ext.as_str(), "pdf" | "docx" | "xlsx" | "xls") {
-            let bridge_dir = resolve_wa_bridge_dir(&app_c)
-                .ok_or_else(|| "wa-bridge/parse-doc.mjs tidak ditemukan.".to_string())?;
             let fresh_path = crate::llm_bridge::get_fresh_system_path();
             let node_bin = find_node_executable(&fresh_path)
                 .ok_or_else(|| "Node.js diperlukan untuk parsing PDF/DOCX/XLSX.".to_string())?;
+            let bridge_dir = prepare_wa_bridge_runtime_dir(&app_c, None, &fresh_path)?;
             let mut cmd = std::process::Command::new(&node_bin);
             cmd.arg(bridge_dir.join("parse-doc.mjs"))
                 .arg(&file_path)
