@@ -30,6 +30,13 @@
   import LlmBridgeView from "./lib/components/LlmBridgeView.svelte";
   import WhatsAppBotView from "./lib/components/WhatsAppBotView.svelte";
   import DevOpsView from "./lib/components/DevOpsView.svelte";
+  import SoundboardView from "./lib/components/SoundboardView.svelte";
+  import {
+    handleGlobalSoundboardKeydown,
+    triggerSoundPadById,
+    soundPads,
+    syncShortcutsToBackend,
+  } from "./lib/stores/soundboard";
   import {
     initWebDebuggerListeners,
     extensionUpdateInfo,
@@ -85,6 +92,7 @@
     Globe,
     Database,
     Share2,
+    Volume2,
   } from "lucide-svelte";
   import {
     appSettings,
@@ -178,6 +186,7 @@
     { id: "mcplibrary", label: "MCP Library" },
     { id: "webdebugger", label: "Web Debug" },
     { id: "devops", label: "DevOps" },
+    { id: "soundboard", label: "Soundboard" },
   ] as const;
   type BottomMenuId = (typeof ALL_BOTTOM_MENUS)[number]["id"];
   const DEFAULT_BOTTOM_TAB_IDS: BottomMenuId[] = [
@@ -233,6 +242,9 @@
   onDestroy(() => {
     if (statusSyncTimer) {
       clearInterval(statusSyncTimer);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("keydown", handleGlobalSoundboardKeydown);
     }
   });
 
@@ -351,6 +363,14 @@
           ev.ok ? "Scheduled .sql.gz backup selesai" : ev.status,
           ev.ok ? "emerald" : "rose"
         );
+      });
+
+      if (typeof window !== "undefined") {
+        window.addEventListener("keydown", handleGlobalSoundboardKeydown);
+      }
+      syncShortcutsToBackend(get(soundPads));
+      await raydropApi.listenEvent<string>("soundboard_trigger_pad", (padId) => {
+        if (padId) triggerSoundPadById(padId);
       });
 
       refreshLanStatuses();
@@ -1358,6 +1378,25 @@
                   </div>
                 </div>
               </button>
+
+              <!-- Soundboard -->
+              <button
+                type="button"
+                on:click={() => activeMainTab.set("soundboard")}
+                class="relative p-3.5 rounded-2xl bg-gradient-to-br from-blue-600/25 to-slate-900 border border-blue-500/40 text-left flex flex-col justify-between min-h-[100px] shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                <div
+                  class="w-9 h-9 rounded-xl bg-blue-500/20 border border-blue-400/40 flex items-center justify-center text-blue-300"
+                >
+                  <Volume2 class="w-5 h-5" />
+                </div>
+                <div class="mt-2">
+                  <div class="text-xs font-bold text-white">Soundboard</div>
+                  <div class="text-[10px] text-blue-200/75 truncate">
+                    Pads, Hotkeys &amp; Discord Mic
+                  </div>
+                </div>
+              </button>
             </div>
           </div>
         {/if}
@@ -1495,6 +1534,15 @@
               : 'hidden'}"
           >
             <DevOpsView />
+          </div>
+        {/if}
+        {#if visitedTabs.soundboard}
+          <div
+            class="h-full w-full {$activeMainTab === 'soundboard'
+              ? 'flex flex-col'
+              : 'hidden'}"
+          >
+            <SoundboardView />
           </div>
         {/if}
         {#if visitedTabs.lan || visitedTabs.devices || visitedTabs.contacts}

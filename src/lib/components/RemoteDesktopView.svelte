@@ -40,6 +40,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import { notifyToast } from "../stores/presence";
   import AnnotationOverlay from "./AnnotationOverlay.svelte";
+  import AndroidMirrorModal from "./AndroidMirrorModal.svelte";
+  import IosMirrorModal from "./IosMirrorModal.svelte";
   import { triggerWakeOnLan } from "../stores/wol";
   import { isDraggingFiles } from "../stores/state";
   import { raydropApi } from "../utils/tauri-ipc";
@@ -268,6 +270,11 @@
   let showAnnotation = false;
   let isSecondDisplayFill = false;
   let isPowerMenuOpen = false;
+  let isAndroidMirrorModalOpen = false;
+  let isIosMirrorModalOpen = false;
+  const isMobileClient =
+    typeof navigator !== "undefined" &&
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   let isSecondScreenModalOpen = false;
   let isSecondScreenActive = false;
   let isSecondScreenLoading = false;
@@ -2011,6 +2018,30 @@
             {/if}
           </button>
 
+          {#if !isMobileClient}
+            <!-- Android Mirror (scrcpy + ADB) Quick Button -->
+            <button
+              type="button"
+              on:click={() => (isAndroidMirrorModalOpen = true)}
+              class="px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-500/20 to-teal-500/20 hover:from-emerald-500/30 hover:to-teal-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-sm whitespace-nowrap"
+              title="Mirror & control Android phone via USB or Wi-Fi (scrcpy + ADB)"
+            >
+              <Smartphone class="w-3.5 h-3.5 text-emerald-400" />
+              <span>Android Mirror</span>
+            </button>
+
+            <!-- iPhone / iPad AirPlay Mirror (UxPlay) Quick Button -->
+            <button
+              type="button"
+              on:click={() => (isIosMirrorModalOpen = true)}
+              class="px-3 py-2 rounded-xl bg-gradient-to-r from-indigo-500/20 to-violet-500/20 hover:from-indigo-500/30 hover:to-violet-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-sm whitespace-nowrap"
+              title="View-only iPhone / iPad AirPlay Mirroring (UxPlay for macOS / Linux)"
+            >
+              <Tv class="w-3.5 h-3.5 text-indigo-400" />
+              <span>iPhone Mirror</span>
+            </button>
+          {/if}
+
           <!-- Connect by ID Quick Button -->
           <button
             type="button"
@@ -3166,6 +3197,16 @@
       </div>
     </div>
   {/if}
+
+  <AndroidMirrorModal
+    isOpen={isAndroidMirrorModalOpen}
+    onClose={() => (isAndroidMirrorModalOpen = false)}
+  />
+
+  <IosMirrorModal
+    isOpen={isIosMirrorModalOpen}
+    onClose={() => (isIosMirrorModalOpen = false)}
+  />
 
   <!-- Extend to iPad / Tablet / Phone (QR Code Second Display Modal) -->
   {#if isSecondScreenModalOpen}

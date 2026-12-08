@@ -15,6 +15,7 @@
     Plug,
     MessageCircle,
     Terminal,
+    Volume2,
     LayoutGrid,
     X,
   } from "lucide-svelte";
@@ -56,6 +57,7 @@
     { id: "llmbridge", label: "LLM Bridge", icon: Bot },
     { id: "whatsappbot", label: "WhatsApp Bot", icon: MessageCircle },
     { id: "devops", label: "DevOps (SSH • DB • Uptime)", icon: Terminal },
+    { id: "soundboard", label: "Soundboard", icon: Volume2 },
   ];
 
   let moreMenuOpen = false;

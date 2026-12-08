@@ -1111,9 +1111,79 @@ export const raydropApi = {
       audioBitrate: params.audioBitrate,
       outputDir: params.outputDir || null,
     }),
+  androidMirrorGetToolsStatus: () =>
+    invoke<AndroidMirrorToolsStatus>('android_mirror_get_tools_status'),
+  androidMirrorInstallTools: () =>
+    invoke<AndroidMirrorToolsStatus>('android_mirror_install_tools'),
+  androidMirrorListDevices: () =>
+    invoke<AdbDeviceInfo[]>('android_mirror_list_devices'),
+  androidMirrorConnectWifi: (address: string) =>
+    invoke<string>('android_mirror_connect_wifi', { address }),
+  androidMirrorPairWifi: (address: string, pairingCode: string) =>
+    invoke<string>('android_mirror_pair_wifi', { address, pairingCode }),
+  androidMirrorSwitchToWifi: (serial: string, port?: number | null) =>
+    invoke<string>('android_mirror_switch_to_wifi', { serial, port: port ?? null }),
+  androidMirrorDisconnect: (address: string) =>
+    invoke<string>('android_mirror_disconnect', { address }),
+  androidMirrorPushOrInstall: (serial: string, filePath: string) =>
+    invoke<string>('android_mirror_push_or_install', { serial, filePath }),
+  androidMirrorStart: (options: ScrcpyLaunchOptions) =>
+    invoke<string>('android_mirror_start', { options }),
+  androidMirrorStop: (serial: string) =>
+    invoke<void>('android_mirror_stop', { serial }),
+  iosMirrorGetStatus: () =>
+    invoke<IosMirrorStatus>('ios_mirror_get_status'),
+  iosMirrorInstall: () =>
+    invoke<IosMirrorStatus>('ios_mirror_install'),
+  iosMirrorStart: (serverName?: string | null, resolution?: string | null) =>
+    invoke<IosMirrorStatus>('ios_mirror_start', {
+      serverName: serverName || null,
+      resolution: resolution || null,
+    }),
+  iosMirrorStop: () =>
+    invoke<IosMirrorStatus>('ios_mirror_stop'),
   listenEvent: <T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> =>
     listen<T>(event, (e) => handler(e.payload)),
 };
+
+export interface AndroidMirrorToolsStatus {
+  scrcpy_installed: boolean;
+  adb_installed: boolean;
+  scrcpy_path: string | null;
+  adb_path: string | null;
+  scrcpy_version: string | null;
+  install_dir: string;
+}
+
+export interface AdbDeviceInfo {
+  serial: string;
+  state: string;
+  model: string;
+  product: string;
+  transport_type: 'usb' | 'wifi';
+  is_mirroring: boolean;
+}
+
+export interface ScrcpyLaunchOptions {
+  serial: string;
+  max_size: number | null;
+  max_fps: number | null;
+  video_bit_rate: string | null;
+  turn_screen_off: boolean;
+  stay_awake: boolean;
+  no_audio: boolean;
+  always_on_top: boolean;
+  show_touches: boolean;
+  read_only: boolean;
+}
+
+export interface IosMirrorStatus {
+  installed: boolean;
+  uxplay_path: string | null;
+  running: boolean;
+  server_name: string;
+  os: string;
+}
 
 export const cloudApi = {
   async register(

@@ -66,7 +66,8 @@ export type MainTab =
   | 'raybot'
   | 'llmbridge'
   | 'whatsappbot'
-  | 'devops';
+  | 'devops'
+  | 'soundboard';
 
 export const activeMainTab = writable<MainTab>('transfers');
 export const activeChatPeerId = writable<string | null>(null);

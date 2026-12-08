@@ -65,6 +65,12 @@ pub struct AppState {
     pub ssh_manager: Arc<crate::ssh_manager::SshManager>,
     pub db_manager: Arc<crate::db_manager::DbManagerState>,
     pub devops_share: Arc<crate::devops_share::DevopsShareManager>,
+    #[cfg(feature = "desktop")]
+    pub android_mirror: Arc<crate::android_mirror::AndroidMirrorState>,
+    #[cfg(feature = "desktop")]
+    pub ios_mirror: Arc<crate::ios_mirror::IosMirrorState>,
+    #[cfg(feature = "desktop")]
+    pub soundboard: Arc<crate::soundboard::SoundboardState>,
 }
 
 impl AppState {

@@ -1,5 +1,7 @@
 pub mod ai_agent;
 #[cfg(feature = "desktop")]
+pub mod android_mirror;
+#[cfg(feature = "desktop")]
 pub mod browser_bridge;
 #[cfg(feature = "desktop")]
 pub mod commands;
@@ -13,6 +15,8 @@ pub mod folder_sync;
 pub mod http_downloader;
 #[cfg(feature = "desktop")]
 pub mod image_tools;
+#[cfg(feature = "desktop")]
+pub mod ios_mirror;
 pub mod llm_bridge;
 pub mod mcp_library;
 pub mod mcp_server;
@@ -30,6 +34,8 @@ pub mod remote_capture;
 pub mod remote_fs;
 #[cfg(feature = "desktop")]
 pub mod remote_input;
+#[cfg(feature = "desktop")]
+pub mod soundboard;
 pub mod runtime;
 pub mod skills;
 pub mod ssh_manager;
@@ -169,6 +175,12 @@ pub fn create_headless_app_state() -> Result<Arc<AppState>, String> {
         ssh_manager: Arc::new(crate::ssh_manager::SshManager::default()),
         db_manager: Arc::new(crate::db_manager::DbManagerState::default()),
         devops_share: Arc::new(crate::devops_share::DevopsShareManager::default()),
+        #[cfg(feature = "desktop")]
+        android_mirror: Arc::new(crate::android_mirror::AndroidMirrorState::default()),
+        #[cfg(feature = "desktop")]
+        ios_mirror: Arc::new(crate::ios_mirror::IosMirrorState::default()),
+        #[cfg(feature = "desktop")]
+        soundboard: Arc::new(crate::soundboard::SoundboardState::default()),
     }))
 }
 
@@ -328,6 +340,9 @@ pub fn run() {
                 ssh_manager: Arc::new(crate::ssh_manager::SshManager::default()),
                 db_manager: Arc::new(crate::db_manager::DbManagerState::default()),
                 devops_share: Arc::new(crate::devops_share::DevopsShareManager::default()),
+                android_mirror: Arc::new(crate::android_mirror::AndroidMirrorState::default()),
+                ios_mirror: Arc::new(crate::ios_mirror::IosMirrorState::default()),
+                soundboard: Arc::new(crate::soundboard::SoundboardState::default()),
             });
 
             let state_for_setup = app_state.clone();
@@ -1024,6 +1039,24 @@ pub fn run() {
             whatsapp_bot::wa_get_logs,
             remote_input::check_vigem_installed,
             remote_input::install_vigem_driver,
+            android_mirror::android_mirror_get_tools_status,
+            android_mirror::android_mirror_install_tools,
+            android_mirror::android_mirror_list_devices,
+            android_mirror::android_mirror_connect_wifi,
+            android_mirror::android_mirror_pair_wifi,
+            android_mirror::android_mirror_switch_to_wifi,
+            android_mirror::android_mirror_disconnect,
+            android_mirror::android_mirror_push_or_install,
+            android_mirror::android_mirror_start,
+            android_mirror::android_mirror_stop,
+            ios_mirror::ios_mirror_get_status,
+            ios_mirror::ios_mirror_install,
+            ios_mirror::ios_mirror_start,
+            ios_mirror::ios_mirror_stop,
+            soundboard::soundboard_sync_shortcuts,
+            soundboard::soundboard_install_vbcable,
+            soundboard::soundboard_save_share_bundle,
+            soundboard::soundboard_read_share_bundle,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Raydrop Tauri application")
@@ -1034,6 +1067,8 @@ pub fn run() {
                 crate::remote_audio::stop_host_audio_loopback();
                 crate::remote_capture::stop_native_screen_capture();
                 if let Some(state_ref) = app_handle.try_state::<Arc<AppState>>() {
+                    crate::android_mirror::shutdown_all_scrcpy(&state_ref.android_mirror);
+                    crate::ios_mirror::shutdown_ios_mirror(&state_ref.ios_mirror);
                     state_ref.whatsapp_bot.shutdown();
                     *state_ref.signaling_tx.lock().unwrap() = None;
                     state_ref.db.checkpoint_wal();
