@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use tauri::AppHandle;
+use crate::runtime::AppHandle;
 use tracing::{info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -75,7 +75,7 @@ pub fn restart_telegram_bot(app: AppHandle, state: Arc<AppState>) {
         let stop = Arc::new(AtomicBool::new(false));
         *guard = Some(stop.clone());
         let state_bg = state.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             run_telegram_polling_loop(app, state_bg, stop).await;
         });
     }
@@ -328,7 +328,7 @@ async fn run_telegram_polling_loop(
             let typing_stop_c = typing_stop.clone();
             let typing_client = client.clone();
             let typing_token = token.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::runtime::spawn(async move {
                 while !typing_stop_c.load(Ordering::Relaxed) {
                     send_typing_action(&typing_client, &typing_token, chat_id).await;
                     for _ in 0..8 {

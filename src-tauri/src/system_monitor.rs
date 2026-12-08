@@ -55,10 +55,10 @@ static MONITOR: OnceLock<Mutex<MonitorState>> = OnceLock::new();
 
 #[cfg(target_os = "windows")]
 mod win_gpu {
-    use winreg::enums::*;
-    use winreg::RegKey;
-
+    #[cfg(feature = "desktop")]
     pub fn read_gpu_name_from_registry() -> String {
+        use winreg::enums::*;
+        use winreg::RegKey;
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
         let base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
         if let Ok(class_key) = hklm.open_subkey(base) {
@@ -75,6 +75,11 @@ mod win_gpu {
                 }
             }
         }
+        "Integrated / Standard GPU".to_string()
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    pub fn read_gpu_name_from_registry() -> String {
         "Integrated / Standard GPU".to_string()
     }
 

@@ -1624,6 +1624,10 @@
                     on:click={async () => {
                       await raydropApi.deleteTransferRecord(h.id);
                       removeTransferRecord(h.id);
+                      if (h.id.startsWith('http_')) {
+                        const rawId = h.id.slice(5);
+                        httpTasks.update((tasks) => tasks.filter((t) => t.id !== rawId));
+                      }
                     }}
                     class="p-1 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 border border-slate-700 hover:border-rose-500/30 transition cursor-pointer"
                     title="Delete from Transfer History"

@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::AppHandle;
+use crate::runtime::AppHandle;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tracing::info;
@@ -270,7 +270,7 @@ pub async fn handle_host_fs_request(
             let sender_dev = sender_id.clone();
             let target_path_clone = path_str.clone();
 
-            tauri::async_runtime::spawn(async move {
+            crate::runtime::spawn(async move {
                 info!("Remote file pull accepted for {sender_dev}: {target_path_clone}");
                 let _ = initiate_peer_transfer(app_c, state_c, sender_dev, vec![target_path_clone]).await;
             });

@@ -6,7 +6,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tauri::AppHandle;
+use crate::runtime::{AppHandle, Emitter};
 
 const CONFIG_SETTING_KEY: &str = "ai_mcp_config_json";
 
@@ -120,7 +120,13 @@ fn build_persona_system_prompt_with_skills(state: &Arc<AppState>, cfg: &AiMcpCon
     let projects_ctx = crate::project_workspace::build_projects_prompt_context(&state.db);
     base.push_str(&projects_ctx);
 
-    let enabled_ids = crate::skills::commands::load_raybot_enabled_skill_ids(&state.db);
+    let enabled_ids: Vec<String> = state
+        .db
+        .get_setting("raybot_enabled_skills")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default();
     if enabled_ids.is_empty() {
         return base;
     }
@@ -1030,7 +1036,7 @@ pub fn push_raybot_alert_message(app: &AppHandle, db: &Database, text: &str) {
         created_at: now,
     };
     if insert_raybot_message(db, &msg).is_ok() {
-        let _ = tauri::Emitter::emit(app, "raybot_chat_updated", session_id);
+        let _ = app.emit("raybot_chat_updated", session_id);
     }
 }
 
@@ -1088,24 +1094,24 @@ fn build_attachment_context(attachments: &[RaybotAttachment]) -> (String, Vec<St
     (notes.join("\n\n"), image_urls)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn raybot_list_sessions(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
 ) -> Result<Vec<RaybotSession>, String> {
     list_raybot_sessions(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn raybot_create_session(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     title: Option<String>,
 ) -> Result<RaybotSession, String> {
     create_raybot_session(&state.db, title.as_deref())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn raybot_rename_session(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     session_id: String,
     title: String,
 ) -> Result<(), String> {
@@ -1122,9 +1128,9 @@ pub async fn raybot_rename_session(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn raybot_delete_session(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     session_id: String,
 ) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
@@ -1135,18 +1141,18 @@ pub async fn raybot_delete_session(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn raybot_get_messages(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     session_id: String,
 ) -> Result<Vec<RaybotMessage>, String> {
     list_raybot_messages(&state.db, &session_id)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn raybot_send_message(
     app: AppHandle,
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     session_id: String,
     text: String,
     attachments: Vec<RaybotAttachment>,
@@ -1372,9 +1378,9 @@ pub async fn execute_remote_raybot_prompt(
     Ok((reply, assistant_atts))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn raybot_remote_send_message(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     target_device_id: String,
     session_id: String,
     text: String,
@@ -1481,9 +1487,9 @@ pub async fn raybot_remote_send_message(
     })
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn raybot_remote_get_projects_overview(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     target_device_id: String,
 ) -> Result<crate::project_workspace::ProjectsOverview, String> {
     let req_id = format!("rbp_{}", uuid::Uuid::new_v4().simple());
@@ -1536,9 +1542,9 @@ pub async fn raybot_remote_get_projects_overview(
         .map_err(|e| format!("Invalid remote projects response: {}", e))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn raybot_remote_select_project(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     target_device_id: String,
     name: String,
 ) -> Result<crate::project_workspace::ProjectsOverview, String> {
@@ -1593,9 +1599,9 @@ pub async fn raybot_remote_select_project(
         .map_err(|e| format!("Invalid remote projects response: {}", e))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn broadcast_rayamp_activity(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     target_device_ids: Vec<String>,
     is_playing: bool,
     title: String,

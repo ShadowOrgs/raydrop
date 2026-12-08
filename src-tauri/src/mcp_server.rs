@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use tauri::{AppHandle, Emitter};
+use crate::runtime::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -486,12 +486,14 @@ pub async fn execute_mcp_tool(
     args: &Value,
 ) -> Result<String, String> {
     match name {
+        #[cfg(feature = "desktop")]
         "media_search_ytmusic" => {
             let query = args["query"].as_str().unwrap_or("").trim();
             let filter = args["filter"].as_str().unwrap_or("all");
             let items = crate::media_player::search_ytmusic(query, filter).await?;
             serde_json::to_string_pretty(&items).map_err(|e| e.to_string())
         }
+        #[cfg(feature = "desktop")]
         "media_play_ytmusic" => {
             let prefer_video = args["prefer_video"].as_bool().unwrap_or(false);
             let mut video_id = args["video_id"].as_str().unwrap_or("").trim().to_string();
@@ -549,6 +551,7 @@ pub async fn execute_mcp_tool(
             })
             .to_string())
         }
+        #[cfg(feature = "desktop")]
         "media_download_ytmusic" => {
             let fmt = args["format"].as_str().unwrap_or("mp3");
             let mut video_id = args["video_id"].as_str().unwrap_or("").trim().to_string();
@@ -582,6 +585,7 @@ pub async fn execute_mcp_tool(
             .await?;
             serde_json::to_string_pretty(&res).map_err(|e| e.to_string())
         }
+        #[cfg(feature = "desktop")]
         "media_control" => {
             let action = args["action"].as_str().unwrap_or("toggle");
             let _ = app.emit(
@@ -593,6 +597,7 @@ pub async fn execute_mcp_tool(
             );
             Ok(json!({ "status": "ok", "action": action }).to_string())
         }
+        #[cfg(feature = "desktop")]
         "media_get_status" => {
             let st = state
                 .media_player
@@ -610,6 +615,7 @@ pub async fn execute_mcp_tool(
             let pl = state.db.create_media_playlist(pname)?;
             serde_json::to_string_pretty(&pl).map_err(|e| e.to_string())
         }
+        #[cfg(feature = "desktop")]
         "playlist_add_ytmusic" => {
             let pid = args["playlist_id"].as_str().unwrap_or("").trim();
             let query = args["query"].as_str().unwrap_or("").trim();
@@ -1273,6 +1279,7 @@ pub async fn execute_mcp_tool(
             }))
             .map_err(|e| e.to_string())
         }
+        #[cfg(feature = "desktop")]
         "media_queue_list" => {
             let st = state
                 .media_player
@@ -1304,6 +1311,7 @@ pub async fn execute_mcp_tool(
             }))
             .map_err(|e| e.to_string())
         }
+        #[cfg(feature = "desktop")]
         "media_queue_add" => {
             let prefer_video = args["prefer_video"].as_bool().unwrap_or(false);
             let play_if_idle = args["play_if_idle"].as_bool().unwrap_or(true);
@@ -1378,6 +1386,7 @@ pub async fn execute_mcp_tool(
             })
             .to_string())
         }
+        #[cfg(feature = "desktop")]
         "media_queue_play_index" => {
             let idx = args["index"]
                 .as_u64()
@@ -1391,6 +1400,7 @@ pub async fn execute_mcp_tool(
             );
             Ok(json!({ "status": "ok", "index": idx }).to_string())
         }
+        #[cfg(feature = "desktop")]
         "media_queue_clear" => {
             let _ = app.emit(
                 "media_player_remote_action",
@@ -1570,7 +1580,7 @@ pub fn restart_mcp_server(
         *guard = Some(stop.clone());
 
         let state_bg = state.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             run_mcp_http_loop(app, state_bg, port, auth_token, stop).await;
         });
     }

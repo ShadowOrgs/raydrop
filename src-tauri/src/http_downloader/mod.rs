@@ -130,14 +130,14 @@ impl HttpDownloadManager {
         let tasks = self.tasks.clone();
         let max_c = self.max_concurrent_downloads.clone();
         let client = self.client.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             Self::check_and_start_next_queued(tasks, max_c, client).await;
         });
     }
 
     pub fn set_save_dir(&self, dir: PathBuf) {
         let save_dir = self.default_save_dir.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             *save_dir.write().await = dir;
         });
     }
@@ -490,13 +490,15 @@ impl HttpDownloadManager {
 
         let target_file_path = save_dir.join(&filename);
 
-        // Remove any old task targeting the exact same filepath that was cancelled/error
+        // Remove any old task targeting the exact same filepath that was cancelled/error/completed
         {
             let mut tasks = self.tasks.write().await;
             let mut to_remove = Vec::new();
             for (tid, t) in tasks.iter() {
                 let st = t.status.read().await.clone();
-                if t.save_path == target_file_path && (st == "cancelled" || st == "error") {
+                if t.save_path == target_file_path
+                    && (st == "cancelled" || st == "error" || st == "completed")
+                {
                     to_remove.push(tid.clone());
                 }
             }
@@ -615,14 +617,14 @@ impl HttpDownloadManager {
             let client_clone = self.client.clone();
             let tasks_clone = self.tasks.clone();
             let max_c = self.max_concurrent_downloads.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::runtime::spawn(async move {
                 Self::execute_download(active_clone, client_clone.clone(), segments_count, tasks_clone.clone(), max_c.clone()).await;
                 Self::check_and_start_next_queued(tasks_clone, max_c, client_clone).await;
             });
 
             // Spawn speed calculation background ticker for this task
             let active_speed = active.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::runtime::spawn(async move {
                 Self::track_speed(active_speed).await;
             });
         }
@@ -683,7 +685,7 @@ impl HttpDownloadManager {
                 let task_referrer = task.referrer.clone();
                 let task_cookies = task.cookies.clone();
 
-                let handle = tauri::async_runtime::spawn(async move {
+                let handle = crate::runtime::spawn(async move {
                     Self::download_chunk(
                         client,
                         url,
@@ -736,7 +738,7 @@ impl HttpDownloadManager {
             Self::download_single_stream(task, client.clone()).await;
         }
 
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             Self::check_and_start_next_queued(tasks_map, max_concurrent, client).await;
         });
     }
@@ -1045,12 +1047,12 @@ impl HttpDownloadManager {
                     let tasks_c = tasks.clone();
                     let max_c = max_concurrent_downloads.clone();
 
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         Self::execute_download(t_exec, c_exec, segs, tasks_c, max_c).await;
                     });
 
                     let t_spd = next_t.clone();
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         Self::track_speed(t_spd).await;
                     });
                 }
@@ -1073,7 +1075,7 @@ impl HttpDownloadManager {
         let tasks_clone = self.tasks.clone();
         let max_c = self.max_concurrent_downloads.clone();
         let client_clone = self.client.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             Self::check_and_start_next_queued(tasks_clone, max_c, client_clone).await;
         });
 
@@ -1100,12 +1102,12 @@ impl HttpDownloadManager {
         let tasks_clone = self.tasks.clone();
         let max_c = self.max_concurrent_downloads.clone();
 
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             Self::execute_download(t_clone, client_clone, seg_len, tasks_clone, max_c).await;
         });
 
         let t_speed = t.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             Self::track_speed(t_speed).await;
         });
 
@@ -1155,12 +1157,12 @@ impl HttpDownloadManager {
         let tasks_clone = self.tasks.clone();
         let max_c = self.max_concurrent_downloads.clone();
 
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             Self::execute_download(t_clone, client_clone, seg_len, tasks_clone, max_c).await;
         });
 
         let t_speed = t.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             Self::track_speed(t_speed).await;
         });
 
@@ -1232,18 +1234,27 @@ impl HttpDownloadManager {
             let tasks_clone = self.tasks.clone();
             let max_c = self.max_concurrent_downloads.clone();
             let client_clone = self.client.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::runtime::spawn(async move {
                 Self::check_and_start_next_queued(tasks_clone, max_c, client_clone).await;
             });
 
             if delete_file && t.save_path.exists() {
                 let save_path = t.save_path.clone();
-                if std::fs::remove_file(&save_path).is_err() {
+                let tasks_check = self.tasks.clone();
+                let path_in_use = {
+                    let guard = tasks_check.read().await;
+                    guard.values().any(|other| other.save_path == save_path)
+                };
+                if !path_in_use && std::fs::remove_file(&save_path).is_err() {
                     // If still briefly held by chunk workers closing handles on Windows, retry asynchronously
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         for _ in 0..10 {
                             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                            if !save_path.exists() || std::fs::remove_file(&save_path).is_ok() {
+                            let still_reused = {
+                                let guard = tasks_check.read().await;
+                                guard.values().any(|other| other.save_path == save_path)
+                            };
+                            if still_reused || !save_path.exists() || std::fs::remove_file(&save_path).is_ok() {
                                 break;
                             }
                         }

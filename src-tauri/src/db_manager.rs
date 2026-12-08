@@ -11,7 +11,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use crate::runtime::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbGroup {
@@ -164,12 +164,12 @@ fn write_managed_php_ini(settings: &DbPhpSettings) {
     let _ = std::fs::write(dir.join("php.ini"), ini.as_bytes());
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_get_php_settings(state: State<'_, Arc<AppState>>) -> DbPhpSettings {
     load_php_settings(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_save_php_settings(
     state: State<'_, Arc<AppState>>,
     settings: DbPhpSettings,
@@ -444,7 +444,7 @@ fn list_groups(db: &Database) -> Result<Vec<DbGroup>, String> {
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
-fn list_connections(db: &Database) -> Result<Vec<DbConnection>, String> {
+pub fn list_connections(db: &Database) -> Result<Vec<DbConnection>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
@@ -474,7 +474,7 @@ fn list_connections(db: &Database) -> Result<Vec<DbConnection>, String> {
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
-fn list_schedules(db: &Database) -> Result<Vec<DbBackupSchedule>, String> {
+pub fn list_schedules(db: &Database) -> Result<Vec<DbBackupSchedule>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
@@ -500,7 +500,7 @@ fn list_schedules(db: &Database) -> Result<Vec<DbBackupSchedule>, String> {
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
-fn list_history(db: &Database) -> Result<Vec<DbBackupRecord>, String> {
+pub fn list_history(db: &Database) -> Result<Vec<DbBackupRecord>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
@@ -524,7 +524,7 @@ fn list_history(db: &Database) -> Result<Vec<DbBackupRecord>, String> {
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_list_overview(state: State<'_, Arc<AppState>>) -> Result<DbOverview, String> {
     Ok(DbOverview {
         groups: list_groups(&state.db)?,
@@ -535,7 +535,7 @@ pub fn dbm_list_overview(state: State<'_, Arc<AppState>>) -> Result<DbOverview, 
     })
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_save_group(
     state: State<'_, Arc<AppState>>,
     id: Option<String>,
@@ -565,7 +565,7 @@ pub fn dbm_save_group(
     })
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_delete_group(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     let count: i64 = conn
@@ -602,11 +602,15 @@ pub struct SaveDbConnInput {
     pub backup_dir: Option<String>,
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_save_connection(
     state: State<'_, Arc<AppState>>,
     input: SaveDbConnInput,
 ) -> Result<DbConnection, String> {
+    save_connection_db(&state.db, input)
+}
+
+pub fn save_connection_db(db: &Database, input: SaveDbConnInput) -> Result<DbConnection, String> {
     if input.name.trim().is_empty() {
         return Err("Connection name is required".to_string());
     }
@@ -632,9 +636,9 @@ pub fn dbm_save_connection(
     let backup_dir = input
         .backup_dir
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| default_backup_dir_for_db(&state.db).to_string_lossy().to_string());
+        .unwrap_or_else(|| default_backup_dir_for_db(db).to_string_lossy().to_string());
 
-    let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO db_connections (id, group_id, name, db_type, host, port, username, password, database_name, ssh_server_id, admin_tool, backup_dir, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
@@ -669,10 +673,10 @@ pub fn dbm_save_connection(
     .map_err(|e| e.to_string())?;
 
     drop(conn);
-    get_connection_by_id(&state.db, &cid)
+    get_connection_by_id(db, &cid)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_delete_connection(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM db_backup_schedules WHERE connection_id = ?1", params![id])
@@ -753,7 +757,7 @@ function adminer_object() {
 include __DIR__ . '/adminer.php';
 "#;
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn dbm_install_tool(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -869,7 +873,7 @@ pub async fn dbm_install_tool(
     Ok(status)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn dbm_launch_admin(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -1030,7 +1034,7 @@ pub async fn dbm_launch_admin(
     Ok(info)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_stop_admin(state: State<'_, Arc<AppState>>, connection_id: String) -> Result<(), String> {
     let mut admins = state.db_manager.admins.lock().map_err(|e| e.to_string())?;
     if let Some(mut proc) = admins.remove(&connection_id) {
@@ -1244,7 +1248,7 @@ pub async fn run_backup_for_connection(
     Ok(rec)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn dbm_backup_now(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -1337,16 +1341,25 @@ fn count_existing_tables(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn dbm_restore_backup(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
     file_path: String,
     _allow_non_empty: Option<bool>,
 ) -> Result<String, String> {
-    let conn = get_connection_by_id(&state.db, &connection_id)?;
-    let tools = detect_tools_status(&state.db_manager);
-    let (eff_host, eff_port, tunnel_handle) = maybe_open_ssh_tunnel(&state.db, &conn).await?;
+    restore_backup_for_connection(&state.db, &state.db_manager, &connection_id, &file_path).await
+}
+
+pub async fn restore_backup_for_connection(
+    db: &Database,
+    db_mgr: &DbManagerState,
+    connection_id: &str,
+    file_path: &str,
+) -> Result<String, String> {
+    let conn = get_connection_by_id(db, connection_id)?;
+    let tools = detect_tools_status(db_mgr);
+    let (eff_host, eff_port, tunnel_handle) = maybe_open_ssh_tunnel(db, &conn).await?;
 
     let existing_tables = count_existing_tables(&conn, &eff_host, eff_port, &tools)?;
     if existing_tables > 0 {
@@ -1437,9 +1450,29 @@ pub async fn dbm_restore_backup(
     res
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_save_schedule(
     state: State<'_, Arc<AppState>>,
+    id: Option<String>,
+    connection_id: String,
+    interval_minutes: i64,
+    cron_expr: Option<String>,
+    keep_last: i64,
+    enabled: bool,
+) -> Result<DbBackupSchedule, String> {
+    save_schedule_db(
+        &state.db,
+        id,
+        connection_id,
+        interval_minutes,
+        cron_expr,
+        keep_last,
+        enabled,
+    )
+}
+
+pub fn save_schedule_db(
+    db: &Database,
     id: Option<String>,
     connection_id: String,
     interval_minutes: i64,
@@ -1452,7 +1485,7 @@ pub fn dbm_save_schedule(
         .unwrap_or_else(|| format!("dbs_{}", uuid::Uuid::new_v4().simple()));
     let cron = cron_expr.unwrap_or_default().trim().to_string();
     let now = now_unix_secs() as i64;
-    let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO db_backup_schedules (id, connection_id, interval_minutes, cron_expr, keep_last, enabled, last_run_at, last_status, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, '', ?7)
@@ -1478,7 +1511,7 @@ pub fn dbm_save_schedule(
     })
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dbm_delete_schedule(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM db_backup_schedules WHERE id = ?1", params![id])
@@ -1486,7 +1519,7 @@ pub fn dbm_delete_schedule(state: State<'_, Arc<AppState>>, id: String) -> Resul
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn dbm_check_health(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -1748,7 +1781,7 @@ fn latest_cron_occurrence(now_utc: i64, local_offset_secs: i64, expr: &str) -> O
 }
 
 pub fn start_db_backup_scheduler(app: AppHandle, state: Arc<AppState>) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(20));
         loop {
             interval.tick().await;
@@ -1783,7 +1816,7 @@ pub fn start_db_backup_scheduler(app: AppHandle, state: Arc<AppState>) {
                 let state_clone = state.clone();
                 let sched_id = sched.id.clone();
                 let conn_id = sched.connection_id.clone();
-                tauri::async_runtime::spawn(async move {
+                crate::runtime::spawn(async move {
                     let tools = detect_tools_status(&state_clone.db_manager);
                     let res = run_backup_for_connection(&state_clone.db, &tools, &conn_id).await;
                     let status_str = match &res {

@@ -37,6 +37,7 @@ Unlike traditional file-sharing or cloud meeting services that upload your perso
 **Your files, voice data, screen streams, and metadata NEVER touch the cloud.**
 
 ### 🌟 What Makes Raydrop Unique?
+- 🖥️ **Headless Linux Server & CLI (`raydrop serve`):** Run Raydrop 24/7 on any Linux VPS (`amd64` / `arm64`) with zero GUI/WebKit dependencies—hosting always-on LLM Bridge, MCP Server, WhatsApp CS Bot (terminal QR login), Telegram Bot, Uptime Monitor, DB Backup Scheduler, Folder Sync, and P2P Node via a single `curl | bash` installer & `systemd` service.
 - 🔌 **OpenAI-Compatible Multi-CLI LLM Bridge & P2P Relay:** Expose local coding-agent CLIs (Antigravity `agy`, Claude Code, Codex, Gemini CLI, OpenCode) as standard OpenAI-compatible `/v1/chat/completions` & `/v1/models` endpoints on dynamic ports (`48811–48815`), with Tailscale IP detection, Public/Private access toggle, live peer bridge discovery, and encrypted P2P WAN/LAN relay.
 - 🧩 **AI-Assisted MCP Library & Popular Presets:** Paste any MCP URL, GitHub repo, CLI command, or JSON config—Raydrop probes the endpoint, detects API key/auth requirements, tests live `tools/list`, installs directly to 8+ coding agents (`Antigravity`, `Claude Code`, `Cursor`, `Gemini CLI`, `Codex`, `Windsurf`, `OpenCode`, `Cline`) and enables them inside RayBot & Telegram Bot. Includes 15+ popular presets (MySQL, PostgreSQL, SQLite, Supabase, Context7, Playwright, GitHub, Figma, Notion, Brave Search, Firecrawl).
 - 🧠 **AI Skills Library (Universal Coding-Agent Skills Manager):** Discover, scan, import (GitHub, local folder, ZIP), auto-sync entire GitHub skill repositories (`anthropics/skills`, `vercel-labs/agent-skills`, `obra/superpowers`), and safely install `SKILL.md` packages globally or per-project across 10+ coding agents—with static security heuristics, backup & rollback, and pre-existing skill auto-discovery.
@@ -312,6 +313,90 @@ Pre-built native packages for **Windows**, **macOS**, **Linux**, and **Android**
 | **Android** | `.apk` | ARM64 (`arm64-v8a`) | Native Android APK for phones and tablets. Direct high-speed local Wi-Fi transfer, mobile bottom navigation, and universal clipboard. | [Download APK](https://github.com/asepindrak/raydrop/releases/download/v1.2.23/Raydrop-arm64-v8a.apk) |
 
 👉 **[View All Release Assets on GitHub Releases](https://github.com/asepindrak/raydrop/releases/latest)** &bull; **[Visit Raydrop Website (raydrop.web.id)](https://raydrop.web.id)**
+
+---
+
+## 🖥️ Headless Linux Server & CLI (`raydrop-cli`)
+
+Run Raydrop **24/7 on a Linux VPS or home server** without X11, Wayland, or WebKitGTK. The headless CLI binary (`raydrop`) runs the P2P node, **LLM Bridge**, **MCP Server**, **WhatsApp CS Bot** (with terminal QR login), **Telegram Bot**, **Uptime Monitor**, **DB Backup Scheduler**, and **Folder Sync**.
+
+### 1. One-Line Installation (Linux `amd64` / `arm64`)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/install.sh | bash
+```
+
+To automatically register and start a **`systemd` background service** (`raydrop.service`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/install.sh | bash -s -- --with-service
+```
+
+Optional flags:
+- `--version v1.2.120` — install a specific GitHub Release tag
+- `--with-service` — create, enable, and start `/etc/systemd/system/raydrop.service`
+
+> **Note for WhatsApp Bot:** Install **Node.js 18+ / 20+ LTS** on your server if you plan to run WhatsApp CS/Owner automation (`wa-bridge` is bundled automatically under `/usr/local/share/raydrop/wa-bridge`).
+
+### 2. Quick Setup & Commands
+
+```bash
+# Check Peer ID, Local IP, Account, LLM Bridge, MCP, Bots, and Monitors
+raydrop status
+
+# Login to your Raydrop account interactively (prompts Email, Password, Device Name one by one)
+raydrop login
+raydrop logout
+
+# Pair WhatsApp Bot (renders QR code directly in your SSH terminal)
+raydrop wa login
+raydrop wa config --enable true --owners 6281234567890 --dm-mode all
+
+# Configure & verify Telegram Bot
+raydrop tg setup --token <BOT_TOKEN> --enable true --chat-ids 123456789
+
+# Configure MCP Server, enable/configure LLM Bridge provider & check status
+raydrop llm mcp --enable true --port 48765 --token <SECRET_TOKEN>
+raydrop llm provider agy --enable true --port 48811
+raydrop llm status
+
+# Manage Uptime Monitors
+raydrop monitor add --name "Production API" --url https://example.com/health --interval-minutes 5
+raydrop monitor list
+
+# Database Management (Add, Schedule, Backup, Restore, Health)
+raydrop db add --name "Prod MySQL" --db-type mysql --host 127.0.0.1 --port 3306 --user root --password secret --database app_db
+raydrop db schedule-add --connection-id <connection_id> --interval-minutes 1440 --keep-last 7
+raydrop db list
+raydrop db tools
+raydrop db health <connection_id>
+raydrop db backup <connection_id>
+raydrop db restore <connection_id> /path/to/backup.sql.gz
+raydrop db history
+raydrop db schedules
+
+# Peer identity, list & discoverability
+raydrop peer info
+raydrop peer list
+raydrop peer alias "VPS-Jakarta-01"
+raydrop peer discoverable true
+
+# Send files or folders over P2P & inspect transfer history
+raydrop send ./backup.tar.gz ./dist --to "My-Desktop"
+raydrop transfers
+
+# Start the headless server daemon in the foreground (with optional --auto-accept & --download-dir)
+raydrop serve --auto-accept --download-dir /var/lib/raydrop/downloads
+
+# Self-update CLI to the latest GitHub Release
+raydrop update
+```
+
+### 3. Build Headless CLI from Source
+
+```bash
+cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --features cli --bin raydrop-cli
+```
 
 ---
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use crate::runtime::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingDevopsShare {
@@ -81,7 +81,7 @@ async fn send_devops_signal(
                 false
             };
             if sent_via_relay {
-                tauri::async_runtime::spawn(async move {
+                crate::runtime::spawn(async move {
                     let _ = send_lan.await;
                 });
             } else {
@@ -272,7 +272,7 @@ pub fn handle_devops_share_signal(
                 "item_name": item_name,
                 "from_alias": my_alias,
             });
-            tauri::async_runtime::spawn(async move {
+            crate::runtime::spawn(async move {
                 let _ = send_devops_signal(&st_c, &target, &sid, ack).await;
             });
         }
@@ -290,7 +290,7 @@ pub fn handle_devops_share_signal(
     true
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn devops_share_config(
     state: State<'_, Arc<AppState>>,
     target_device_id: String,
@@ -416,7 +416,7 @@ pub async fn devops_share_config(
     Ok(share_id)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn devops_respond_share(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,

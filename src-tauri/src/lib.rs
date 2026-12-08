@@ -1,34 +1,47 @@
 pub mod ai_agent;
+#[cfg(feature = "desktop")]
 pub mod browser_bridge;
+#[cfg(feature = "desktop")]
 pub mod commands;
+#[cfg(not(feature = "desktop"))]
+pub use crate::runtime::commands_compat as commands;
 pub mod crypto;
 pub mod db;
 pub mod db_manager;
 pub mod devops_share;
 pub mod folder_sync;
 pub mod http_downloader;
+#[cfg(feature = "desktop")]
 pub mod image_tools;
 pub mod llm_bridge;
 pub mod mcp_library;
 pub mod mcp_server;
+#[cfg(feature = "desktop")]
 pub mod media_converter;
+#[cfg(feature = "desktop")]
 pub mod media_player;
 pub mod network;
 pub mod os;
 pub mod project_workspace;
+#[cfg(feature = "desktop")]
 pub mod remote_audio;
+#[cfg(feature = "desktop")]
 pub mod remote_capture;
 pub mod remote_fs;
+#[cfg(feature = "desktop")]
 pub mod remote_input;
+pub mod runtime;
 pub mod skills;
 pub mod ssh_manager;
 pub mod state;
 pub mod system_monitor;
 pub mod telegram_bot;
 pub mod torrent;
+#[cfg(feature = "desktop")]
 pub mod tray_badge;
 pub mod uptime_monitor;
 pub mod whatsapp_bot;
+#[cfg(feature = "desktop")]
 pub mod win_service;
 
 use crate::db::storage::Database;
@@ -39,16 +52,18 @@ use crate::state::AppState;
 use std::collections::HashMap;
 use std::net::TcpListener as StdTcpListener;
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
-#[cfg(desktop)]
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+#[cfg(feature = "desktop")]
 #[allow(unused_imports)]
 use tauri::{Emitter, Manager, WindowEvent};
 #[allow(unused_imports)]
 use tracing::info;
 
+#[cfg(feature = "desktop")]
 fn extract_send_paths(args: &[String]) -> Vec<String> {
     let mut paths = Vec::new();
     let mut after_send = false;
@@ -64,6 +79,7 @@ fn extract_send_paths(args: &[String]) -> Vec<String> {
     paths
 }
 
+#[cfg(feature = "desktop")]
 fn extract_convert_paths(args: &[String]) -> Vec<String> {
     let mut paths = Vec::new();
     let mut after_convert = false;
@@ -79,6 +95,7 @@ fn extract_convert_paths(args: &[String]) -> Vec<String> {
     paths
 }
 
+#[cfg(feature = "desktop")]
 fn extract_magnet_url(args: &[String]) -> Option<String> {
     for arg in args {
         let trimmed = arg.trim();
@@ -89,13 +106,73 @@ fn extract_magnet_url(args: &[String]) -> Option<String> {
     None
 }
 
-fn allocate_dynamic_port() -> u16 {
+pub fn allocate_dynamic_port() -> u16 {
     StdTcpListener::bind("0.0.0.0:0")
         .and_then(|s| s.local_addr())
         .map(|a| a.port())
         .unwrap_or(53317)
 }
 
+pub fn create_headless_app_state() -> Result<Arc<AppState>, String> {
+    let (db, identity, settings) =
+        Database::init().map_err(|e| format!("Failed to initialize Raydrop SQLite database: {e}"))?;
+
+    let local_ip = local_ip_address::local_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string());
+    let listen_port = allocate_dynamic_port();
+
+    let torrent_mgr = Arc::new(crate::torrent::TorrentManager::new(
+        std::path::PathBuf::from(&settings.download_dir),
+    ));
+
+    let http_mgr = Arc::new(crate::http_downloader::HttpDownloadManager::new(
+        std::path::PathBuf::from(&settings.download_dir),
+        settings.auto_categorize,
+        settings.max_concurrent_downloads,
+    ));
+
+    let folder_sync_mgr = Arc::new(crate::folder_sync::FolderSyncManager::new());
+
+    Ok(Arc::new(AppState {
+        db: Arc::new(db),
+        identity,
+        settings: Mutex::new(settings),
+        local_ip,
+        listen_port,
+        wan_reflexive_addr: Mutex::new(None),
+        signaling_connected: AtomicBool::new(false),
+        signaling_tx: Mutex::new(None),
+        quic_endpoint: Mutex::new(None),
+        mesh_connections: Mutex::new(HashMap::new()),
+        relay_streams: Mutex::new(HashMap::new()),
+        pending_requests: Mutex::new(HashMap::new()),
+        active_cancellations: Mutex::new(HashMap::new()),
+        pending_wan_candidates: Mutex::new(HashMap::new()),
+        queued_cli_files: Mutex::new(Vec::new()),
+        queued_convert_files: Mutex::new(Vec::new()),
+        active_web_share: Mutex::new(None),
+        torrent_manager: torrent_mgr,
+        pending_magnet_link: Mutex::new(None),
+        http_downloader: http_mgr,
+        folder_sync_watcher: folder_sync_mgr,
+        pending_fs_requests: Mutex::new(HashMap::new()),
+        pending_raybot_remote: Mutex::new(HashMap::new()),
+        #[cfg(feature = "desktop")]
+        second_screen: Arc::new(crate::network::second_screen::SecondScreenState::new()),
+        #[cfg(feature = "desktop")]
+        media_player: Arc::new(Mutex::new(crate::media_player::MediaPlayerState::default())),
+        mcp_server: Arc::new(crate::mcp_server::McpServerManager::default()),
+        telegram_bot: Arc::new(crate::telegram_bot::TelegramBotManager::default()),
+        whatsapp_bot: Arc::new(crate::whatsapp_bot::WhatsAppBotManager::default()),
+        llm_bridge: Arc::new(crate::llm_bridge::LlmBridgeManager::default()),
+        ssh_manager: Arc::new(crate::ssh_manager::SshManager::default()),
+        db_manager: Arc::new(crate::db_manager::DbManagerState::default()),
+        devops_share: Arc::new(crate::devops_share::DevopsShareManager::default()),
+    }))
+}
+
+#[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]
@@ -128,6 +205,10 @@ pub fn run() {
     let initial_convert_paths = extract_convert_paths(&initial_args);
     let initial_magnet = extract_magnet_url(&initial_args);
     let is_system_agent = initial_args.iter().any(|a| a == "--system-agent");
+    #[cfg(target_os = "windows")]
+    if !is_system_agent {
+        crate::win_service::mark_user_desktop_active();
+    }
     let start_minimized = is_system_agent
         || (initial_args.iter().any(|a| a == "--minimized")
             && initial_send_paths.is_empty()

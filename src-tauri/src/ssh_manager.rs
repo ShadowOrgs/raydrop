@@ -6,7 +6,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use crate::runtime::{AppHandle, Emitter, State};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,7 +150,7 @@ pub fn get_server_by_id(db: &Database, id: &str) -> Result<SshServer, String> {
     .map_err(|e| format!("SSH server '{}' not found: {}", id, e))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_list_workspace(state: State<'_, Arc<AppState>>) -> Result<SshWorkspace, String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     let mut g_stmt = conn
@@ -200,7 +200,7 @@ pub fn ssh_list_workspace(state: State<'_, Arc<AppState>>) -> Result<SshWorkspac
     Ok(SshWorkspace { groups, servers })
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_save_group(
     state: State<'_, Arc<AppState>>,
     id: Option<String>,
@@ -233,7 +233,7 @@ pub fn ssh_save_group(
     })
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_delete_group(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     let count: i64 = conn
@@ -268,7 +268,7 @@ pub struct SaveSshServerInput {
     pub notes: Option<String>,
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_save_server(
     state: State<'_, Arc<AppState>>,
     input: SaveSshServerInput,
@@ -322,7 +322,7 @@ pub fn ssh_save_server(
     get_server_by_id(&state.db, &sid)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_test_connection(input: SaveSshServerInput) -> Result<String, String> {
     if input.host.trim().is_empty() || input.username.trim().is_empty() {
         return Err("Host and username are required".to_string());
@@ -348,7 +348,7 @@ pub async fn ssh_test_connection(input: SaveSshServerInput) -> Result<String, St
     Ok(format!("Connected to {}@{}:{}", srv.username, srv.host, srv.port))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_delete_server(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM ssh_servers WHERE id = ?1", params![id])
@@ -356,7 +356,7 @@ pub fn ssh_delete_server(state: State<'_, Arc<AppState>>, id: String) -> Result<
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_connect(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -402,7 +402,7 @@ pub async fn ssh_connect(
     let app_bg = app.clone();
     let sid_bg = session_id.clone();
 
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let _keep_session = session;
         let _ = app_bg.emit(
             "ssh_status",
@@ -473,7 +473,7 @@ pub async fn ssh_connect(
     Ok(session_id)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_send_input(
     state: State<'_, Arc<AppState>>,
     session_id: String,
@@ -490,7 +490,7 @@ pub fn ssh_send_input(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_resize(
     state: State<'_, Arc<AppState>>,
     session_id: String,
@@ -504,7 +504,7 @@ pub fn ssh_resize(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_disconnect(state: State<'_, Arc<AppState>>, session_id: String) -> Result<(), String> {
     let tx_opt = {
         let mut map = state.ssh_manager.sessions.lock().map_err(|e| e.to_string())?;
@@ -516,7 +516,7 @@ pub fn ssh_disconnect(state: State<'_, Arc<AppState>>, session_id: String) -> Re
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_check_server_health(
     state: State<'_, Arc<AppState>>,
     server_id: String,

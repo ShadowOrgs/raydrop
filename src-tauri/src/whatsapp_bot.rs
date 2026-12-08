@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::runtime::{AppHandle, Emitter, Manager, State};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
@@ -340,7 +340,7 @@ fn find_node_executable(fresh_path: &str) -> Option<String> {
     }
 }
 
-fn ensure_wa_bridge_worker(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
+pub fn ensure_wa_bridge_worker(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
     if state.whatsapp_bot.stdin_tx.lock().unwrap().is_some() {
         return Ok(());
     }
@@ -516,7 +516,7 @@ fn ensure_wa_bridge_worker(app: &AppHandle, state: &Arc<AppState>) -> Result<(),
                     let app_m = app_c.clone();
                     let st_m = st_c.clone();
                     let payload = val.clone();
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         handle_incoming_wa_message(app_m, st_m, payload).await;
                     });
                 }
@@ -538,7 +538,7 @@ fn ensure_wa_bridge_worker(app: &AppHandle, state: &Arc<AppState>) -> Result<(),
     Ok(())
 }
 
-fn send_worker_cmd(state: &Arc<AppState>, payload: Value) -> bool {
+pub fn send_worker_cmd(state: &Arc<AppState>, payload: Value) -> bool {
     if let Ok(guard) = state.whatsapp_bot.stdin_tx.lock() {
         if let Some(tx) = guard.as_ref() {
             return tx.send(payload.to_string()).is_ok();
@@ -1117,7 +1117,7 @@ pub fn auto_start_whatsapp_bot_if_enabled(app: AppHandle, state: Arc<AppState>) 
     }
     let app_c = app.clone();
     let st_c = state.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         if let Err(e) = ensure_wa_bridge_worker(&app_c, &st_c) {
             st_c.whatsapp_bot.push_log(format!("Auto-start skipped: {}", e));
             return;
@@ -1131,17 +1131,17 @@ pub fn auto_start_whatsapp_bot_if_enabled(app: AppHandle, state: Arc<AppState>) 
 // Tauri Commands
 // ============================================================================
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_get_status(state: State<'_, Arc<AppState>>) -> WhatsAppBotStatus {
     state.whatsapp_bot.status.lock().unwrap().clone()
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_get_config(state: State<'_, Arc<AppState>>) -> WhatsAppBotConfig {
     load_wa_config(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_save_config(
     state: State<'_, Arc<AppState>>,
     config: WhatsAppBotConfig,
@@ -1155,7 +1155,20 @@ pub fn wa_save_config(
     Ok(config)
 }
 
-#[tauri::command]
+pub async fn connect_wa_bot(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+) -> Result<WhatsAppBotStatus, String> {
+    let st = state.clone();
+    let app_c = app.clone();
+    tokio::task::spawn_blocking(move || ensure_wa_bridge_worker(&app_c, &st))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))??;
+    send_worker_cmd(state, serde_json::json!({ "action": "connect" }));
+    Ok(state.whatsapp_bot.status.lock().unwrap().clone())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn wa_connect(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -1169,19 +1182,19 @@ pub async fn wa_connect(
     Ok(state.whatsapp_bot.status.lock().unwrap().clone())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_disconnect(state: State<'_, Arc<AppState>>) -> WhatsAppBotStatus {
     send_worker_cmd(state.inner(), json!({ "action": "disconnect" }));
     state.whatsapp_bot.status.lock().unwrap().clone()
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_logout(state: State<'_, Arc<AppState>>) -> WhatsAppBotStatus {
     send_worker_cmd(state.inner(), json!({ "action": "logout" }));
     state.whatsapp_bot.status.lock().unwrap().clone()
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn wa_list_groups(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<Value>, String> {
@@ -1208,12 +1221,12 @@ pub async fn wa_list_groups(
         .map_err(|_| "Group fetch channel closed.".to_string())?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_list_knowledge(state: State<'_, Arc<AppState>>) -> Result<Vec<WaKnowledgeDoc>, String> {
     list_knowledge_docs(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_add_knowledge(
     state: State<'_, Arc<AppState>>,
     title: String,
@@ -1225,7 +1238,7 @@ pub fn wa_add_knowledge(
     list_knowledge_docs(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn wa_add_knowledge_file(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -1300,7 +1313,7 @@ pub async fn wa_add_knowledge_file(
     .map_err(|e| format!("Task join error: {e}"))?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_delete_knowledge(
     state: State<'_, Arc<AppState>>,
     id: String,
@@ -1315,12 +1328,12 @@ pub fn wa_delete_knowledge(
     list_knowledge_docs(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_list_commands(state: State<'_, Arc<AppState>>) -> Result<Vec<WaCommand>, String> {
     list_wa_commands_db(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_save_command(
     state: State<'_, Arc<AppState>>,
     id: Option<String>,
@@ -1364,7 +1377,7 @@ pub fn wa_save_command(
     list_wa_commands_db(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_delete_command(
     state: State<'_, Arc<AppState>>,
     id: String,
@@ -1377,7 +1390,7 @@ pub fn wa_delete_command(
     list_wa_commands_db(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn wa_get_logs(state: State<'_, Arc<AppState>>) -> Vec<String> {
     state
         .whatsapp_bot

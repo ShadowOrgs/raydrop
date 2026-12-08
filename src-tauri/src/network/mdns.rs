@@ -3,7 +3,7 @@ use crate::state::AppState;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use crate::runtime::{AppHandle, Emitter};
 use tracing::{info, warn};
 
 const SERVICE_TYPE: &str = "_raydrop._tcp.local.";

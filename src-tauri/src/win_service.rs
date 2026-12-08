@@ -122,6 +122,8 @@ mod win32 {
         pub fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: Dword) -> Dword;
         pub fn TerminateProcess(h_process: Handle, u_exit_code: u32) -> Bool;
         pub fn GetExitCodeProcess(h_process: Handle, lp_exit_code: *mut Dword) -> Bool;
+        pub fn CreateMutexW(lp_mutex_attributes: *const c_void, b_initial_owner: Bool, lp_name: *const u16) -> Handle;
+        pub fn OpenMutexW(dw_desired_access: Dword, b_inherit_handle: Bool, lp_name: *const u16) -> Handle;
     }
 
     #[link(name = "user32")]
@@ -140,13 +142,8 @@ mod win32 {
     }
 }
 
-/// Returns true if the current process is `--system-agent` OR if Windows is currently
-/// showing the secure `Winlogon` desktop (Lock / PIN / UAC screen), where browser
-/// `getDisplayMedia()` only produces black frames.
-pub fn is_winlogon_or_system_agent() -> bool {
-    if std::env::args().any(|a| a == "--system-agent") {
-        return true;
-    }
+/// Returns true if Windows is currently showing the secure `Winlogon` desktop (Lock / PIN / UAC).
+pub fn is_winlogon_desktop_active() -> bool {
     #[cfg(target_os = "windows")]
     unsafe {
         let h_desk = win32::OpenInputDesktop(0, 0, 0x0001); // DESKTOP_READOBJECTS
@@ -172,6 +169,44 @@ pub fn is_winlogon_or_system_agent() -> bool {
         }
     }
     false
+}
+
+/// Marks the current User Desktop session as active via a named kernel Mutex.
+/// Automatically released by Windows if the process exits or is terminated.
+pub fn mark_user_desktop_active() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let name = to_wide("Local\\RaydropUserDesktopActive");
+        let h = win32::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if h != 0 {
+            std::mem::forget(h);
+        }
+    }
+}
+
+/// Returns true if the interactive User Desktop Raydrop instance is currently running.
+pub fn is_user_desktop_active() -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        const SYNCHRONIZE: win32::Dword = 0x0010_0000;
+        let name = to_wide("Local\\RaydropUserDesktopActive");
+        let h = win32::OpenMutexW(SYNCHRONIZE, 0, name.as_ptr());
+        if h != 0 {
+            let _ = win32::CloseHandle(h);
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true if the current process is `--system-agent` OR if Windows is currently
+/// showing the secure `Winlogon` desktop (Lock / PIN / UAC screen), where browser
+/// `getDisplayMedia()` only produces black frames.
+pub fn is_winlogon_or_system_agent() -> bool {
+    if std::env::args().any(|a| a == "--system-agent") {
+        return true;
+    }
+    is_winlogon_desktop_active()
 }
 
 /// Switches the calling thread's desktop to the currently active input desktop
@@ -343,17 +378,30 @@ unsafe extern "system" fn service_main(_argc: win32::Dword, _argv: *mut *mut u16
     );
 
     let mut current_agent: Option<(u32, win32::Handle)> = None;
+    let exe_path = std::env::current_exe().ok();
+    let mut last_exe_mtime = exe_path
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok());
 
     while !SERVICE_STOP_FLAG.load(std::sync::atomic::Ordering::SeqCst) {
+        // Detect if raydrop.exe on disk was updated (e.g. MSI upgrade) and restart --system-agent cleanly
+        let current_mtime = exe_path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        let exe_updated = current_mtime.is_some() && current_mtime != last_exe_mtime;
+
         let active_session = win32::WTSGetActiveConsoleSessionId();
         if active_session != 0xFFFFFFFF {
             let need_spawn = match current_agent {
                 None => true,
                 Some((sid, h_proc)) => {
-                    if sid != active_session {
+                    if sid != active_session || exe_updated {
                         let _ = win32::TerminateProcess(h_proc, 0);
                         let _ = win32::CloseHandle(h_proc);
                         current_agent = None;
+                        last_exe_mtime = current_mtime;
                         true
                     } else {
                         let mut code: win32::Dword = 0;
@@ -412,17 +460,23 @@ pub fn run_windows_service() {
 pub fn sync_config_to_system_service_dir() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        if std::env::args().any(|a| a == "--system-agent") {
+            return Ok(());
+        }
         let user_dir = crate::db::storage::resolve_app_data_dir()?;
-        let user_db = user_dir.join("storage.db");
         let svc_data_dir = std::path::PathBuf::from(r"C:\ProgramData\Raydrop\Data");
         let svc_wv_dir = std::path::PathBuf::from(r"C:\ProgramData\Raydrop\WebView2");
         std::fs::create_dir_all(&svc_data_dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&svc_wv_dir).map_err(|e| e.to_string())?;
 
-        if user_db.exists() {
-            let dst_db = svc_data_dir.join("storage.db");
-            std::fs::copy(&user_db, &dst_db)
-                .map_err(|e| format!("Failed to sync storage.db to service dir: {e}"))?;
+        if let Ok(entries) = std::fs::read_dir(&user_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == "storage.db" || (name.starts_with("storage_user_") && name.ends_with(".db")) {
+                    let dst = svc_data_dir.join(&name);
+                    let _ = std::fs::copy(entry.path(), &dst);
+                }
+            }
         }
         Ok(())
     }
@@ -466,17 +520,18 @@ pub fn install_service_elevated() -> Result<String, String> {
         let _ = sync_config_to_system_service_dir();
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let exe_escaped = exe.to_string_lossy().replace('\'', "''");
-        let user_db = crate::db::storage::resolve_app_data_dir()
-            .map(|d| d.join("storage.db"))
-            .unwrap_or_default();
-        let user_db_escaped = user_db.to_string_lossy().replace('\'', "''");
+        let user_dir = crate::db::storage::resolve_app_data_dir().unwrap_or_default();
+        let user_dir_escaped = user_dir.to_string_lossy().replace('\'', "''");
 
         let script_content = format!(
             "$ErrorActionPreference = 'SilentlyContinue'\r\n\
              New-Item -ItemType Directory -Force -Path 'C:\\ProgramData\\Raydrop\\Data' | Out-Null\r\n\
              New-Item -ItemType Directory -Force -Path 'C:\\ProgramData\\Raydrop\\WebView2' | Out-Null\r\n\
-             if (Test-Path '{user_db}') {{\r\n\
-               Copy-Item -Force '{user_db}' 'C:\\ProgramData\\Raydrop\\Data\\storage.db'\r\n\
+             & icacls 'C:\\ProgramData\\Raydrop\\Data' /grant '*S-1-5-32-545:(OI)(CI)F' /T | Out-Null\r\n\
+             if (Test-Path '{user_dir}') {{\r\n\
+               Get-ChildItem -Path '{user_dir}' -Filter 'storage*.db' | ForEach-Object {{\r\n\
+                 Copy-Item -Force $_.FullName (Join-Path 'C:\\ProgramData\\Raydrop\\Data' $_.Name)\r\n\
+               }}\r\n\
              }}\r\n\
              Stop-Service -Name 'RaydropService' -Force\r\n\
              & sc.exe delete RaydropService | Out-Null\r\n\
@@ -485,7 +540,7 @@ pub fn install_service_elevated() -> Result<String, String> {
              $binPath = '\"{exe}\" --service'\r\n\
              New-Service -Name 'RaydropService' -BinaryPathName $binPath -DisplayName 'Raydrop Unattended Remote Service' -StartupType Automatic -Description 'Enables pre-login Windows Lock/PIN screen remote desktop access for Raydrop.' | Out-Null\r\n\
              Start-Service -Name 'RaydropService'\r\n",
-            user_db = user_db_escaped,
+            user_dir = user_dir_escaped,
             exe = exe_escaped
         );
 

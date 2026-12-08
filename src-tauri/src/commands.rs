@@ -139,6 +139,10 @@ pub fn save_cloud_session(
         let _ = tx.send(reg_msg);
     }
 
+    state.db.checkpoint_wal();
+    #[cfg(target_os = "windows")]
+    let _ = crate::win_service::sync_config_to_system_service_dir();
+
     Ok(s.clone())
 }
 
@@ -155,6 +159,9 @@ pub fn logout_cloud_session(state: State<'_, Arc<AppState>>) -> Result<AppSettin
     s.user_email = None;
     s.user_name = None;
     s.auth_token = None;
+    state.db.checkpoint_wal();
+    #[cfg(target_os = "windows")]
+    let _ = crate::win_service::sync_config_to_system_service_dir();
     Ok(s.clone())
 }
 
@@ -708,10 +715,13 @@ pub async fn get_transfer_history(
 }
 
 #[tauri::command]
-pub fn delete_transfer_record(
+pub async fn delete_transfer_record(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<(), String> {
+    if let Some(raw_http_id) = id.strip_prefix("http_") {
+        let _ = state.http_downloader.delete_task(raw_http_id, false).await;
+    }
     state.db.delete_transfer_record(&id)
 }
 
@@ -3814,7 +3824,9 @@ pub async fn delete_http_download(
     id: String,
     delete_file: bool,
 ) -> Result<(), String> {
-    state.http_downloader.delete_task(&id, delete_file).await
+    let res = state.http_downloader.delete_task(&id, delete_file).await;
+    let _ = state.db.delete_transfer_record(&format!("http_{}", id));
+    res
 }
 
 #[tauri::command]
@@ -4164,6 +4176,9 @@ pub async fn save_remote_desktop_settings(
     state.db.set_setting("remote_desktop_enabled", if enabled { "true" } else { "false" })?;
     state.db.set_setting("remote_desktop_pin", clean_pin)?;
     state.db.set_setting("remote_desktop_unattended", if unattended { "true" } else { "false" })?;
+    state.db.checkpoint_wal();
+    #[cfg(target_os = "windows")]
+    let _ = crate::win_service::sync_config_to_system_service_dir();
     Ok(())
 }
 

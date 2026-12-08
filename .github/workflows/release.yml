@@ -10,13 +10,91 @@ permissions:
   contents: write
 
 jobs:
+  publish-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and Publish Windows Installer First
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Raydrop v__VERSION__'
+          releaseBody: |
+            <p align="center">
+              <img src="https://raw.githubusercontent.com/asepindrak/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
+            </p>
+
+            <h2 align="center">Raydrop v__VERSION__ Release</h2>
+
+            <p align="center">
+              <strong>Universal P2P File Transfer (LAN + Direct WAN)</strong><br />
+              Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage.
+            </p>
+
+            ---
+
+            ### 📦 Available Downloads
+
+            | Operating System | Package | Architecture | Description |
+            | :--- | :---: | :---: | :--- |
+            | **Windows** | `.msi` | x64 (64-bit) | `Raydrop___VERSION___x64_en-US.msi` — Official Windows installer with Explorer context menu |
+            | **macOS** | `.dmg` | Universal | `Raydrop___VERSION___universal.dmg` — Native Universal DMG for Apple Silicon (M1–M4) & Intel |
+            | **Linux (Debian / Ubuntu)** | `.deb` | x64 (amd64) | `Raydrop___VERSION___amd64.deb` — Debian/Ubuntu package with desktop menu integration |
+            | **Linux (Universal)** | `.AppImage` | x64 (amd64) | `Raydrop___VERSION___amd64.AppImage` — Portable standalone binary for all Linux distros |
+            | **Android** | `.apk` | ARM64 (`arm64-v8a`) | `Raydrop-arm64-v8a.apk` — Native Android APK for phones and tablets |
+
+            ---
+
+            ### 🚀 Features & Highlights
+            - **Snipping-Tool Image Editor, RayAmp Now-Playing & Remote RayBot:** Edit Copy History images (Pen, Highlighter, Eraser, Shapes, Blur, Text, Crop), Discord-style `Listening to ...` broadcast, Remote RayBot device switcher, Share Contact, global toast notifications, complete bottom menu, LLM Bridge layout fix, Mobile UI/APK fixes, and Remote Desktop WebRTC reconnect fix.
+            - **Startup Freeze & WebView2 CPU Hotfix:** Stopped the 60fps RayAmp visualizer loop when idle/hidden, moved `llm_bridge::init_from_db` off the Tokio async worker into `spawn_blocking`, disabled UI torrent/HTTP broadcast loops inside `--system-agent`, and relaxed frontend polling to `10s`.
+            - **RayBot Persistent Coding Workspace & Cross-Project Relations:** Configurable projects root (default `~`), persistent SQLite project registry & relation graph, Chat UI workspace bar, and 13 scoped `project_*` / `code_*` MCP tools for Chat UI & Telegram Bot.
+            - **Direct RayBot Skills, MCP & Language Tutor Skill:** Install Skills & MCP servers directly onto RayBot across any LLM provider, plus a built-in `language-tutor` skill with dynamic CEFR syllabus and persistent per-language SQLite progress.
+            - **LLM Bridge CLI Execution Modes & Extra Flags:** Per-provider execution modes (`YOLO`, `Auto-Edit`, `Safe` with read-only prompt guard) across `agy`, `claude`, `codex`, `gemini`, and `opencode`/custom CLIs, plus custom extra flags.
+            - **Image Bridge, Local Vision & ComfyUI + Waifu Persona:** Host-side image storage & local path forwarding to CLIs, automatic Local LLM vision routing, ComfyUI image generation in RayBot Chat UI & Telegram Bot, and a **Waifu Companion** persona style.
+            - **All-in-One Web Debugger & Analyzer (Chrome Extension + Desktop):** On-demand web debugging (0% overhead when idle) with **Run Full Audit** (UI/Responsive overflow scan, Web Vitals, Security Headers, Endpoint Ping), **Start/Stop Live Flow Debug**, Overall & Category Score Gauges, SVG Latency/Payload Charts, Rust HTTP Speedtest, and actionable fix recommendations.
+            - **Universal Web Share Over Internet (Public Relay Tunnel):** Zero-app browser downloads anywhere in the world via dynamic QR code or web link (`https://stun.raydrop.web.id/share/...`).
+            - **1-Click Copy QR Code Image & Social Share:** Direct bitmap copying to clipboard ready to paste into WhatsApp, Telegram, Discord, and 1-tap social share buttons.
+            - **In-Chat Clipboard Image Formatting:** Interactive visual cards in chat with 1-click native bitmap copy, file download, and full-resolution lightbox preview modal.
+            - **Responsive UI Dashboard:** Streamlined top transfer hub with eliminated overflow and elastic drop zone.
+            - **Seamless Universal Clipboard Sync:** Automatically writes directly to the recipient's system clipboard without manual copying. Full support for **Clipboard Images** and Screenshots.
+            - **Android P2P Transfer & Magic-Bytes Engine:** Accurate file extension and naming detection directly from Android media pickers.
+            - **Zero-Server P2P High-Speed File Transfer:** Direct LAN mDNS & WAN NAT hole-punching with zero cloud file storage.
+            - **Parallel Multi-Segment Acceleration:** Up to 6 simultaneous streaming workers for rapid chunk delivery.
+            - **End-to-End Cryptographic Security:** ChaCha20-Poly1305 AEAD chunk encryption, BLAKE3 integrity verification, and ephemeral X25519 forward secrecy.
+            - **Resumable Transfers (`.raypart`):** Seamless O(1) auto-resume from interrupted connections.
+            - **Integrated E2EE Chat & File Sharing:** In-chat file attachments and synchronized transfers.
+          releaseDraft: false
+          prerelease: false
+          args: '--bundles msi'
+
   publish-tauri:
+    needs: publish-windows
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: 'windows-latest'
-            args: '--bundles msi'
           - platform: 'ubuntu-22.04'
             args: '--bundles deb,appimage'
           - platform: 'macos-latest'
@@ -111,4 +189,59 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  publish-cli:
+    needs: publish-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: 'ubuntu-22.04'
+            arch: 'amd64'
+          - runner: 'ubuntu-24.04-arm'
+            arch: 'arm64'
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Build headless raydrop-cli (${{ matrix.arch }})
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --features cli --bin raydrop-cli
+
+      - name: Package raydrop-cli-linux-${{ matrix.arch }}.tar.gz
+        run: |
+          mkdir -p dist-cli/wa-bridge
+          cp src-tauri/target/release/raydrop-cli dist-cli/raydrop
+          chmod +x dist-cli/raydrop
+          cp wa-bridge/index.mjs wa-bridge/parse-doc.mjs wa-bridge/package.json wa-bridge/package-lock.json dist-cli/wa-bridge/
+          tar -czf "raydrop-cli-linux-${{ matrix.arch }}.tar.gz" -C dist-cli .
+
+      - name: Upload CLI tarball to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [ -z "$TAG" ] || [ "$TAG" = "main" ]; then
+            TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
+          fi
+          gh release upload "$TAG" "raydrop-cli-linux-${{ matrix.arch }}.tar.gz" --clobber
+
+  publish-android:
+    needs: publish-windows
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
 

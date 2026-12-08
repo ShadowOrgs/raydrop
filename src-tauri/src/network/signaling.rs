@@ -5,13 +5,13 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use crate::runtime::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{info, warn};
 
 pub fn start_signaling_daemon(app: AppHandle, state: Arc<AppState>) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         loop {
             if !state.is_discoverable() {
                 if state.signaling_connected.swap(false, Ordering::Relaxed) {
@@ -53,7 +53,7 @@ pub fn start_signaling_daemon(app: AppHandle, state: Arc<AppState>) {
 
                     // Re-emit status after brief delay to ensure frontend webview catches it even on cold boot
                     let app_delayed = app.clone();
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         tokio::time::sleep(Duration::from_millis(1500)).await;
                         let _ = app_delayed.emit("signaling_status_changed", true);
                     });
@@ -411,7 +411,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                                 let _ = app.emit("contacts_updated", ());
                                 let st = state.clone();
                                 let pid = from_device_id.clone();
-                                tauri::async_runtime::spawn(async move {
+                                crate::runtime::spawn(async move {
                                     let _ = crate::network::transport::warm_direct_mesh_peer(&st, &pid).await;
                                 });
                             }
@@ -490,7 +490,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                                             let app_c = app.clone();
                                             let state_c = state.clone();
                                             let sid_owned = sid.to_string();
-                                            tauri::async_runtime::spawn(async move {
+                                            crate::runtime::spawn(async move {
                                                 let _ = crate::network::transport::resume_peer_transfer(
                                                     app_c,
                                                     state_c,
@@ -637,6 +637,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                 let _ = state.db.insert_chat_message(&chat_msg);
                 if let Ok(counts) = state.db.get_unread_chat_counts() {
                     let total: u32 = counts.values().sum();
+                    #[cfg(feature = "desktop")]
                     crate::tray_badge::update_tray_unread_badge(app, total);
                 }
 
@@ -749,7 +750,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                         let state_c = state.clone();
                         let from_dev = from_device_id.clone();
                         let rid = req_id.clone();
-                        tauri::async_runtime::spawn(async move {
+                        crate::runtime::spawn(async move {
                             let resp = crate::remote_fs::handle_host_fs_request(&app_c, &state_c, req_val).await;
                             let resp_str = resp.to_string();
                             let hex_resp = hex::encode(resp_str.as_bytes());
@@ -870,7 +871,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                                 .cloned()
                                 .and_then(|v| serde_json::from_value(v).ok())
                                 .unwrap_or_default();
-                            tauri::async_runtime::spawn(async move {
+                            crate::runtime::spawn(async move {
                                 let res = crate::ai_agent::execute_remote_raybot_prompt(
                                     &app_clone,
                                     &state_clone,
@@ -1041,7 +1042,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                 );
                 let app_c = app.clone();
                 let state_c = state.clone();
-                tauri::async_runtime::spawn(async move {
+                crate::runtime::spawn(async move {
                     let dummy_addr: std::net::SocketAddr = "0.0.0.0:0".parse().unwrap();
                     if let Err(e) = crate::network::transport::handle_incoming_stream(
                         app_c,
@@ -1088,7 +1089,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
 
             let state_c = state.clone();
             let app_c = app.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::runtime::spawn(async move {
                 crate::network::web_share::handle_relay_download_request(
                     app_c,
                     state_c,
@@ -1159,6 +1160,7 @@ pub fn handle_emergency_power_signal(
         "Executing out-of-band emergency power '{}' requested by own device {}",
         action, from_device_id
     );
+    #[cfg(feature = "desktop")]
     if let Err(e) = crate::remote_input::execute_power_action(&action) {
         warn!("Emergency power '{}' failed: {}", action, e);
     }

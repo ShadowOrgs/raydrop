@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use crate::runtime::{AppHandle, Emitter};
 
 pub struct FolderSyncManager {
     watchers: Arc<Mutex<HashMap<String, RecommendedWatcher>>>,
@@ -92,7 +92,7 @@ impl FolderSyncManager {
                     let target_id = target_dev.clone();
                     let p_str = path_for_sync.clone();
 
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         // Debounce sleep to let file saves / copying settle
                         tokio::time::sleep(Duration::from_millis(3000)).await;
 

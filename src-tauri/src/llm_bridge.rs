@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::runtime::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -239,7 +239,7 @@ fn expand_windows_env_vars(input: &str) -> String {
 /// Build a fresh PATH string from OS environment / Windows Registry + common CLI install dirs
 /// so CLIs installed while Raydrop is running are discovered immediately without restarting.
 pub fn get_fresh_system_path() -> String {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "desktop"))]
     {
         use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
         use winreg::RegKey;
@@ -302,7 +302,7 @@ pub fn get_fresh_system_path() -> String {
         }
         dirs.join(";")
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(all(target_os = "windows", feature = "desktop")))]
     {
         let mut dirs: Vec<String> = Vec::new();
         let mut push_dir = |p: String| {
@@ -560,6 +560,65 @@ impl LlmBridgeManager {
         guard.clone()
     }
 
+    /// Load provider list merged with saved DB settings without starting HTTP servers (for CLI status).
+    pub fn load_providers_snapshot(&self, db: &Database) -> Vec<LlmBridgeProvider> {
+        let mut list = default_providers();
+        if let Ok(Some(raw)) = db.get_setting(SETTINGS_KEY) {
+            if let Ok(saved) = serde_json::from_str::<Vec<LlmBridgeProvider>>(&raw) {
+                for s in saved {
+                    if let Some(p) = list.iter_mut().find(|item| item.id == s.id) {
+                        p.enabled = s.enabled;
+                        p.port = s.port;
+                        if !s.api_key.trim().is_empty() {
+                            p.api_key = s.api_key;
+                        }
+                        if !s.default_model.trim().is_empty() {
+                            p.default_model = s.default_model;
+                        }
+                        p.is_public = s.is_public;
+                        p.execution_mode = s.execution_mode;
+                        p.extra_args = s.extra_args;
+                    } else if s.id.starts_with("custom_") {
+                        list.push(s);
+                    }
+                }
+            }
+        }
+        let running_ids: Vec<String> = self.servers.lock().unwrap().keys().cloned().collect();
+        for p in list.iter_mut() {
+            p.cli_installed = check_cli_installed(&p.cli_command);
+            p.running = running_ids.contains(&p.id);
+        }
+        list
+    }
+
+    pub fn update_provider_in_db(
+        &self,
+        db: &Arc<Database>,
+        id: &str,
+        enabled: Option<bool>,
+        port: Option<u16>,
+    ) -> Result<LlmBridgeProvider, String> {
+        let mut list = self.load_providers_snapshot(db);
+        let idx = list
+            .iter()
+            .position(|p| p.id.eq_ignore_ascii_case(id.trim()))
+            .ok_or_else(|| format!("Provider '{id}' not found"))?;
+        if let Some(e) = enabled {
+            list[idx].enabled = e;
+        }
+        if let Some(pt) = port {
+            list[idx].port = pt;
+        }
+        let updated = list[idx].clone();
+        {
+            let mut guard = self.providers.lock().unwrap();
+            *guard = list;
+        }
+        self.persist_to_db(db);
+        Ok(updated)
+    }
+
     pub fn stop_provider_server(&self, provider_id: &str) {
         if let Some(tx) = self.servers.lock().unwrap().remove(provider_id) {
             let _ = tx.send(());
@@ -595,7 +654,7 @@ impl LlmBridgeManager {
         let port = provider.port;
         let state_mgr = app.clone();
 
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             let bound = bind_dynamic_tcp_listener("0.0.0.0", port).await;
 
             let (listener, active_port) = match bound {
@@ -642,7 +701,7 @@ impl LlmBridgeManager {
                             Ok((mut socket, _)) => {
                                 let app_c = state_mgr.clone();
                                 let pid = provider_id.clone();
-                                tauri::async_runtime::spawn(async move {
+                                crate::runtime::spawn(async move {
                                     let _ = handle_openai_client(&mut socket, app_c, pid).await;
                                 });
                             }
@@ -1425,7 +1484,7 @@ pub struct LocalAiServiceInfo {
     pub models: Vec<String>,
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn detect_local_ai_services() -> Result<Vec<LocalAiServiceInfo>, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_millis(1200))
@@ -1946,7 +2005,7 @@ fn discover_cli_models(provider: &LlmBridgeProvider) -> Vec<String> {
 // Tauri Commands for LLM Bridge Page
 // ============================================================================
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_llm_bridge_status(
     state: State<'_, Arc<crate::state::AppState>>,
 ) -> Result<Vec<LlmBridgeProvider>, String> {
@@ -1972,7 +2031,7 @@ pub struct UpdateLlmBridgeProviderInput {
     pub extra_args: Option<String>,
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn update_llm_bridge_provider(
     app: AppHandle,
     state: State<'_, Arc<crate::state::AppState>>,
@@ -2073,7 +2132,7 @@ fn run_windows_powershell_script(script: &str, fresh_path: &str) -> std::io::Res
         .output()
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn install_llm_bridge_cli(
     app: AppHandle,
     state: State<'_, Arc<crate::state::AppState>>,
@@ -2182,7 +2241,7 @@ pub async fn install_llm_bridge_cli(
     .map_err(|e| format!("Task join error: {e}"))?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn refresh_llm_bridge_models(
     state: State<'_, Arc<crate::state::AppState>>,
     provider_id: String,
@@ -2212,7 +2271,7 @@ pub async fn refresh_llm_bridge_models(
     .map_err(|e| format!("Task join error: {e}"))?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn test_llm_bridge_provider(
     state: State<'_, Arc<crate::state::AppState>>,
     provider_id: String,
@@ -2267,7 +2326,7 @@ pub fn detect_tailscale_ip() -> Option<String> {
     None
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_llm_bridge_network_info(
     state: State<'_, Arc<crate::state::AppState>>,
 ) -> Result<Value, String> {
@@ -2392,7 +2451,7 @@ pub fn handle_llm_bridge_relay_signal(
         let from_id = from_device_id.to_string();
         let sid = session_id.to_string();
 
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             let contact_opt = st.db.get_contact(&from_id).ok().flatten();
             let is_own = contact_opt.as_ref().map(|c| c.is_own_device).unwrap_or(false);
             let is_trusted_private = contact_opt
@@ -2467,7 +2526,7 @@ pub fn handle_llm_bridge_relay_signal(
         let app_c = app.clone();
         let sid = session_id.to_string();
 
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             let prov_opt = st
                 .llm_bridge
                 .providers
@@ -2589,7 +2648,7 @@ pub fn handle_llm_bridge_relay_signal(
         let from_id = from_device_id.to_string();
         let sid = session_id.to_string();
 
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             let prov_opt = st
                 .llm_bridge
                 .providers
@@ -2694,7 +2753,7 @@ pub fn handle_llm_bridge_relay_signal(
     false
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn discover_peer_llm_bridges(
     state: State<'_, Arc<crate::state::AppState>>,
     peer_device_id: String,
@@ -2740,7 +2799,7 @@ pub async fn discover_peer_llm_bridges(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_peer_llm_proxies(
     state: State<'_, Arc<crate::state::AppState>>,
 ) -> Result<Vec<LlmPeerProxyInfo>, String> {
@@ -2748,7 +2807,7 @@ pub async fn get_peer_llm_proxies(
     Ok(guard.clone())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn stop_peer_llm_proxy(
     state: State<'_, Arc<crate::state::AppState>>,
     proxy_id: String,
@@ -2765,7 +2824,7 @@ pub async fn stop_peer_llm_proxy(
     Ok(state.llm_bridge.peer_proxies.lock().unwrap().clone())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn start_peer_llm_proxy(
     app: AppHandle,
     state: State<'_, Arc<crate::state::AppState>>,
@@ -2816,7 +2875,7 @@ pub async fn start_peer_llm_proxy(
     let st_c = state.inner().clone();
     let _pid_c = proxy_id.clone();
 
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         loop {
             tokio::select! {
                 _ = &mut rx => break,
@@ -2827,7 +2886,7 @@ pub async fn start_peer_llm_proxy(
                         let target_dev = peer_device_id.clone();
                         let target_prov = provider_id.clone();
                         let fallback_key = remote_api_key.trim().to_string();
-                        tauri::async_runtime::spawn(async move {
+                        crate::runtime::spawn(async move {
                             let _ = handle_peer_proxy_client(
                                 &mut socket,
                                 &app_req,

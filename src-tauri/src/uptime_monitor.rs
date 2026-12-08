@@ -3,7 +3,7 @@ use crate::state::AppState;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use crate::runtime::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UptimeGroup {
@@ -49,7 +49,7 @@ pub struct UptimeOverview {
     pub recent_checks: Vec<UptimeCheckRecord>,
 }
 
-fn load_monitors(db: &Database) -> Result<Vec<UptimeMonitor>, String> {
+pub fn load_monitors(db: &Database) -> Result<Vec<UptimeMonitor>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
@@ -80,7 +80,25 @@ fn load_monitors(db: &Database) -> Result<Vec<UptimeMonitor>, String> {
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
-#[tauri::command]
+pub fn add_http_monitor(
+    db: &Database,
+    name: &str,
+    url: &str,
+    interval_minutes: i64,
+) -> Result<String, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = crate::db::storage::now_unix_secs() as i64;
+    conn.execute(
+        "INSERT INTO uptime_monitors (id, group_id, name, monitor_type, target, interval_minutes, timeout_secs, expected_status, enabled, current_status, last_latency_ms, last_checked_at, created_at)
+         VALUES (?1, 'default', ?2, 'http', ?3, ?4, 10, 200, 1, 'pending', 0, 0, ?5)",
+        rusqlite::params![id, name, url, interval_minutes, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn uptime_list_overview(state: State<'_, Arc<AppState>>) -> Result<UptimeOverview, String> {
     let groups = {
         let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
@@ -130,7 +148,7 @@ pub fn uptime_list_overview(state: State<'_, Arc<AppState>>) -> Result<UptimeOve
     })
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn uptime_save_group(
     state: State<'_, Arc<AppState>>,
     id: Option<String>,
@@ -160,7 +178,7 @@ pub fn uptime_save_group(
     })
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn uptime_delete_group(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     let count: i64 = conn
@@ -189,7 +207,7 @@ pub fn uptime_delete_group(state: State<'_, Arc<AppState>>, id: String) -> Resul
     drop(conn);
     let st = state.inner().clone();
     let device_id = state.identity.device_id.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         if let Some((share_id, base_url)) = removed_share {
             if let Ok(client) = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
@@ -224,7 +242,7 @@ pub struct SaveUptimeMonitorInput {
     pub enabled: Option<bool>,
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn uptime_save_monitor(
     state: State<'_, Arc<AppState>>,
     input: SaveUptimeMonitorInput,
@@ -278,13 +296,13 @@ pub fn uptime_save_monitor(
         .find(|m| m.id == mid)
         .ok_or_else(|| "Monitor not found".to_string())?;
     let st = state.inner().clone();
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         sync_active_uptime_shares(&st).await;
     });
     Ok(saved)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn uptime_delete_monitor(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM uptime_checks WHERE monitor_id = ?1", params![id])
@@ -293,7 +311,7 @@ pub fn uptime_delete_monitor(state: State<'_, Arc<AppState>>, id: String) -> Res
         .map_err(|e| e.to_string())?;
     drop(conn);
     let st = state.inner().clone();
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         sync_active_uptime_shares(&st).await;
     });
     Ok(())
@@ -434,7 +452,7 @@ pub async fn run_single_uptime_check(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn uptime_check_now(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -571,7 +589,7 @@ async fn sync_active_uptime_shares(state: &AppState) {
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn uptime_publish_status_page(
     state: State<'_, Arc<AppState>>,
     group_id: Option<String>,
@@ -605,7 +623,7 @@ pub async fn uptime_publish_status_page(
     Ok(url)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn uptime_unpublish_status_page(
     state: State<'_, Arc<AppState>>,
     group_id: Option<String>,
@@ -652,7 +670,7 @@ pub async fn uptime_unpublish_status_page(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn uptime_export_status_html(state: State<'_, Arc<AppState>>) -> Result<String, String> {
     let monitors = load_monitors(&state.db)?;
     let mut rows = String::new();
@@ -679,7 +697,7 @@ pub fn uptime_export_status_html(state: State<'_, Arc<AppState>>) -> Result<Stri
 }
 
 pub fn start_uptime_monitor_loop(app: AppHandle, state: Arc<AppState>) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
         let mut first_sync = true;
         loop {

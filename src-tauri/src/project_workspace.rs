@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use tauri::State;
+use crate::runtime::State;
 
 pub const PROJECTS_ROOT_SETTING_KEY: &str = "raybot_projects_root_dir";
 
@@ -533,12 +533,12 @@ pub fn build_projects_prompt_context(db: &Database) -> String {
     out
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn raybot_get_projects_overview(state: State<'_, Arc<AppState>>) -> Result<ProjectsOverview, String> {
     get_projects_overview(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn raybot_set_projects_root(
     state: State<'_, Arc<AppState>>,
     root_dir: String,
@@ -546,12 +546,12 @@ pub fn raybot_set_projects_root(
     set_projects_root(&state.db, &root_dir)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn raybot_scan_projects(state: State<'_, Arc<AppState>>) -> Result<ProjectsOverview, String> {
     scan_projects_in_root(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn raybot_select_project(
     state: State<'_, Arc<AppState>>,
     name: String,
@@ -560,7 +560,7 @@ pub fn raybot_select_project(
     get_projects_overview(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn raybot_add_project_relation(
     state: State<'_, Arc<AppState>>,
     source_project: String,

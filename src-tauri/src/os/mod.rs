@@ -1,9 +1,10 @@
 pub mod linux_nautilus;
 pub mod mac_finder;
+#[cfg(feature = "desktop")]
 pub mod win_registry;
 
 pub fn register_context_menu() -> Result<String, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "desktop"))]
     {
         return win_registry::register_windows_context_menu();
     }
@@ -20,7 +21,7 @@ pub fn register_context_menu() -> Result<String, String> {
 }
 
 pub fn set_autostart(_enabled: bool) -> Result<String, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "desktop"))]
     {
         return win_registry::set_windows_autostart(_enabled);
     }
@@ -37,22 +38,22 @@ pub fn set_autostart(_enabled: bool) -> Result<String, String> {
 }
 
 pub fn get_win11_direct_menu_status() -> bool {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "desktop"))]
     {
         win_registry::is_win11_classic_menu_enabled()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(all(target_os = "windows", feature = "desktop")))]
     {
         false
     }
 }
 
 pub fn set_win11_direct_menu(enabled: bool) -> Result<bool, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "desktop"))]
     {
         win_registry::set_win11_classic_menu(enabled)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(all(target_os = "windows", feature = "desktop")))]
     {
         let _ = enabled;
         Ok(false)
@@ -60,7 +61,14 @@ pub fn set_win11_direct_menu(enabled: bool) -> Result<bool, String> {
 }
 
 pub fn register_magnet_protocol() -> Result<String, String> {
-    win_registry::register_magnet_protocol_handler()
+    #[cfg(feature = "desktop")]
+    {
+        win_registry::register_magnet_protocol_handler()
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        Ok("Skipped in CLI mode".to_string())
+    }
 }
 
 /// Returns the available free disk space in bytes for the drive/filesystem containing `path`.

@@ -1759,35 +1759,35 @@ pub fn uninstall_mcp_from_agent(
 // Tauri Commands
 // ============================================================================
 
-#[tauri::command]
-pub async fn mcp_library_list(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<McpLibraryItem>, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn mcp_library_list(state: crate::runtime::State<'_, Arc<AppState>>) -> Result<Vec<McpLibraryItem>, String> {
     list_mcp_library_items(&state.db)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mcp_library_supported_agents() -> Result<Vec<McpSupportedAgent>, String> {
     Ok(get_supported_mcp_agents())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mcp_library_inspect(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     input: String,
 ) -> Result<McpInspectResult, String> {
     inspect_mcp_source(&state.db, &input).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mcp_library_save(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     item: McpLibraryItem,
 ) -> Result<McpLibraryItem, String> {
     upsert_mcp_library_item(&state.db, &item)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mcp_library_delete(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<(), String> {
     let supported = get_supported_mcp_agents();
@@ -1797,9 +1797,9 @@ pub async fn mcp_library_delete(
     delete_mcp_library_item(&state.db, &id)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mcp_library_test(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     item: McpLibraryItem,
 ) -> Result<McpTestResult, String> {
     let exists_in_db = get_mcp_library_item(&state.db, &item.id)?.is_some();
@@ -1834,9 +1834,9 @@ pub async fn mcp_library_test(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mcp_library_toggle_bot(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     id: String,
     enabled: bool,
 ) -> Result<McpLibraryItem, String> {
@@ -1853,18 +1853,18 @@ pub async fn mcp_library_toggle_bot(
     upsert_mcp_library_item(&state.db, &item)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mcp_library_install_agent(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     mcp_id: String,
     agent_id: String,
 ) -> Result<McpAgentInstallInfo, String> {
     install_mcp_to_agent(&state.db, &mcp_id, &agent_id)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mcp_library_uninstall_agent(
-    state: tauri::State<'_, Arc<AppState>>,
+    state: crate::runtime::State<'_, Arc<AppState>>,
     mcp_id: String,
     agent_id: String,
 ) -> Result<(), String> {
@@ -1922,7 +1922,7 @@ fn env_field(key: &str, label: &str, placeholder: &str, required: bool) -> McpAu
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mcp_library_popular_presets() -> Result<Vec<McpPopularPreset>, String> {
     Ok(vec![
         McpPopularPreset {

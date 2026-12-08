@@ -12,7 +12,8 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager};
+use crate::runtime::{AppHandle, Emitter, Manager};
+#[cfg(feature = "desktop")]
 use tauri_plugin_notification::NotificationExt;
 use tokio::fs::{File, OpenOptions};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
@@ -30,10 +31,16 @@ const PARALLEL_THRESHOLD_BYTES: u64 = 4 * 1024 * 1024; // 4 MB threshold for par
 pub const MAX_RELAY_TRANSFER_BYTES: u64 = 100 * 1024 * 1024 * 1024; // 100 GB safety guard for VPS bandwidth
 
 pub fn notify_os(app: &AppHandle, title: &str, body: &str) {
+    #[cfg(feature = "desktop")]
     let _ = app.notification().builder()
         .title(title)
         .body(body)
         .show();
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = app;
+        info!("[notify] {}: {}", title, body);
+    }
 }
 
 pub fn show_incoming_chat_notification(
@@ -146,25 +153,32 @@ pub fn process_incoming_clipboard_if_trusted(
 /// Forcefully pops up and focuses the main Raydrop window on the Win32 main UI thread,
 /// even if the app was minimized in the System Tray or behind another foreground application.
 pub fn popup_and_focus_main_window(app: &AppHandle) {
-    let app_handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(w) = app_handle.get_webview_window("main") {
-            let _ = w.show();
-            let _ = w.set_focus();
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
-                let _ = w.set_always_on_top(true);
-                let _ = w.unminimize();
-                let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
-                let w_clone = w.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(1800)).await;
-                    let _ = w_clone.set_always_on_top(false);
-                    let _ = w_clone.set_focus();
-                });
+    #[cfg(feature = "desktop")]
+    {
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(w) = app_handle.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.set_focus();
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    let _ = w.set_always_on_top(true);
+                    let _ = w.unminimize();
+                    let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+                    let w_clone = w.clone();
+                    crate::runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(1800)).await;
+                        let _ = w_clone.set_always_on_top(false);
+                        let _ = w_clone.set_focus();
+                    });
+                }
             }
-        }
-    });
+        });
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = app;
+    }
 }
 
 /// Computes the full BLAKE3 digest of a file on disk asynchronously.
@@ -507,7 +521,7 @@ pub fn start_transport_listeners(app: AppHandle, state: Arc<AppState>) {
     // 1. Start Direct TCP Listener (LAN high-speed transport)
     let app_tcp = app.clone();
     let state_tcp = state.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let bind_addr = format!("0.0.0.0:{}", state_tcp.listen_port);
         match TcpListener::bind(&bind_addr).await {
             Ok(listener) => {
@@ -516,7 +530,7 @@ pub fn start_transport_listeners(app: AppHandle, state: Arc<AppState>) {
                     let _ = stream.set_nodelay(true);
                     let app_c = app_tcp.clone();
                     let state_c = state_tcp.clone();
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         let (reader, writer) = tokio::io::split(stream);
                         if let Err(e) = handle_incoming_stream(
                             app_c,
@@ -538,7 +552,7 @@ pub fn start_transport_listeners(app: AppHandle, state: Arc<AppState>) {
     });
 
     // 2. Start QUIC over UDP Listener (WAN NAT hole-punched & LAN QUIC transport)
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         match build_quic_endpoints(state.listen_port) {
             Ok(endpoint) => {
                 *state.quic_endpoint.lock().unwrap() = Some(endpoint.clone());
@@ -549,13 +563,13 @@ pub fn start_transport_listeners(app: AppHandle, state: Arc<AppState>) {
                 while let Some(incoming) = endpoint.accept().await {
                     let app_c = app.clone();
                     let state_c = state.clone();
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         if let Ok(conn) = incoming.await {
                             let peer_addr = conn.remote_address();
                             while let Ok((send_stream, recv_stream)) = conn.accept_bi().await {
                                 let app_s = app_c.clone();
                                 let state_s = state_c.clone();
-                                tauri::async_runtime::spawn(async move {
+                                crate::runtime::spawn(async move {
                                     if let Err(e) = handle_incoming_stream(
                                         app_s,
                                         state_s,
@@ -580,7 +594,7 @@ pub fn start_transport_listeners(app: AppHandle, state: Arc<AppState>) {
 
     // 3. Start Raydrop Direct Mesh Daemon (maintains warm QUIC P2P tunnels for same-account & approved WAN peers)
     let state_mesh = state_for_mesh;
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         start_direct_mesh_daemon(state_mesh).await;
     });
 }
@@ -610,7 +624,7 @@ async fn start_direct_mesh_daemon(state: Arc<AppState>) {
             }
             let st = state.clone();
             let peer_id = c.device_id.clone();
-            tauri::async_runtime::spawn(async move {
+            crate::runtime::spawn(async move {
                 let _ = warm_direct_mesh_peer(&st, &peer_id).await;
             });
         }
@@ -712,7 +726,7 @@ pub(crate) fn create_ws_relay_stream(
     let (mut bridge_read, mut bridge_write) = tokio::io::split(bridge_stream);
 
     // Pump inbound bytes received from signaling WebSocket into the local duplex reader
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         while let Some(bytes) = in_rx.recv().await {
             if bytes.is_empty() {
                 let _ = bridge_write.shutdown().await;
@@ -731,7 +745,7 @@ pub(crate) fn create_ws_relay_stream(
     let my_id = state.identity.device_id.clone();
     let target_id = peer_device_id;
 
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let mut buf = vec![0u8; 128 * 1024];
         loop {
             match bridge_read.read(&mut buf).await {
@@ -1052,6 +1066,7 @@ where
                         let _ = state.db.insert_chat_message(&chat_msg);
                         if let Ok(counts) = state.db.get_unread_chat_counts() {
                             let total: u32 = counts.values().sum();
+                            #[cfg(feature = "desktop")]
                             crate::tray_badge::update_tray_unread_badge(&app, total);
                         }
 
@@ -1412,13 +1427,11 @@ where
                 };
                 let _ = write_json_packet(&mut writer, &reject_resp).await;
 
-                use tauri_plugin_notification::NotificationExt;
-                let _ = app
-                    .notification()
-                    .builder()
-                    .title("Raydrop: Insufficient Disk Space")
-                    .body(format!("Cannot accept files: {err_msg}"))
-                    .show();
+                notify_os(
+                    &app,
+                    "Raydrop: Insufficient Disk Space",
+                    &format!("Cannot accept files: {err_msg}"),
+                );
 
                 let record = TransferRecord {
                     id: hello.session_id,
@@ -1924,6 +1937,16 @@ fn extract_clean_filename(raw: &str, bytes: &[u8], next_id: u32) -> String {
     format!("{prefix}_{now_ts}_{next_id}.{ext}")
 }
 
+#[cfg(not(feature = "desktop"))]
+fn resolve_android_content_uri(
+    _app: &AppHandle,
+    _uri_str: &str,
+    _next_id: u32,
+) -> Result<PathBuf, String> {
+    Err("content:// URI is not supported in headless CLI mode".to_string())
+}
+
+#[cfg(feature = "desktop")]
 fn resolve_android_content_uri(
     app: &AppHandle,
     uri_str: &str,
@@ -2198,7 +2221,7 @@ async fn start_or_resume_transfer(
     let state_c = state.clone();
     let sid_c = session_id.clone();
 
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         // Automatic Reconnect & Resume Loop (up to 15 attempts if Wi-Fi drops mid-transfer)
         let max_attempts = 15usize;
         for attempt in 1..=max_attempts {
@@ -2796,7 +2819,7 @@ where
                 .min(entry.size_bytes);
 
             let path_for_hash = path.clone();
-            let hash_task = tauri::async_runtime::spawn(async move {
+            let hash_task = crate::runtime::spawn(async move {
                 compute_file_blake3(&path_for_hash).await
             });
 
@@ -2821,7 +2844,7 @@ where
                     let tx_w = frame_tx.clone();
                     let file_size = entry.size_bytes;
 
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         let mut file = match File::open(&path_w).await {
                             Ok(f) => f,
                             Err(e) => {

@@ -54,7 +54,9 @@ pub struct AppState {
     pub pending_fs_requests: Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>,
     pub pending_raybot_remote:
         Mutex<HashMap<String, oneshot::Sender<Result<(String, Vec<crate::ai_agent::RaybotAttachment>), String>>>>,
+    #[cfg(feature = "desktop")]
     pub second_screen: Arc<crate::network::second_screen::SecondScreenState>,
+    #[cfg(feature = "desktop")]
     pub media_player: Arc<Mutex<crate::media_player::MediaPlayerState>>,
     pub mcp_server: Arc<crate::mcp_server::McpServerManager>,
     pub telegram_bot: Arc<crate::telegram_bot::TelegramBotManager>,
@@ -67,6 +69,15 @@ pub struct AppState {
 
 impl AppState {
     pub fn is_discoverable(&self) -> bool {
+        #[cfg(all(target_os = "windows", feature = "desktop"))]
+        if std::env::args().any(|a| a == "--system-agent")
+            && crate::win_service::is_user_desktop_active()
+            && !crate::win_service::is_winlogon_desktop_active()
+        {
+            // Yield signaling/Remote Desktop to the active User Desktop instance
+            // unless Windows switches to the Lock/Winlogon secure desktop.
+            return false;
+        }
         self.settings
             .lock()
             .map(|s| s.discoverable)
