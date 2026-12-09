@@ -363,6 +363,18 @@ unsafe fn spawn_agent_in_session(session_id: u32) -> Option<win32::Handle> {
 }
 
 #[cfg(target_os = "windows")]
+fn is_msiexec_running() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq msiexec.exe", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("msiexec.exe"))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
 unsafe extern "system" fn service_main(_argc: win32::Dword, _argv: *mut *mut u16) {
     let svc_name = to_wide("RaydropService");
     SERVICE_STATUS_HANDLE = win32::RegisterServiceCtrlHandlerW(svc_name.as_ptr(), service_ctrl_handler);
@@ -377,14 +389,24 @@ unsafe extern "system" fn service_main(_argc: win32::Dword, _argv: *mut *mut u16
         0,
     );
 
-    let mut current_agent: Option<(u32, win32::Handle)> = None;
+    let mut current_agent: Option<(u32, win32::Handle, std::time::Instant)> = None;
     let exe_path = std::env::current_exe().ok();
     let mut last_exe_mtime = exe_path
         .as_ref()
         .and_then(|p| std::fs::metadata(p).ok())
         .and_then(|m| m.modified().ok());
+    let mut rapid_exits: u32 = 0;
 
     while !SERVICE_STOP_FLAG.load(std::sync::atomic::Ordering::SeqCst) {
+        if is_msiexec_running() {
+            if let Some((_, h_proc, _)) = current_agent.take() {
+                let _ = win32::TerminateProcess(h_proc, 0);
+                let _ = win32::CloseHandle(h_proc);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3000));
+            continue;
+        }
+
         // Detect if raydrop.exe on disk was updated (e.g. MSI upgrade) and restart --system-agent cleanly
         let current_mtime = exe_path
             .as_ref()
@@ -396,12 +418,13 @@ unsafe extern "system" fn service_main(_argc: win32::Dword, _argv: *mut *mut u16
         if active_session != 0xFFFFFFFF {
             let need_spawn = match current_agent {
                 None => true,
-                Some((sid, h_proc)) => {
+                Some((sid, h_proc, spawned_at)) => {
                     if sid != active_session || exe_updated {
                         let _ = win32::TerminateProcess(h_proc, 0);
                         let _ = win32::CloseHandle(h_proc);
                         current_agent = None;
                         last_exe_mtime = current_mtime;
+                        rapid_exits = 0;
                         true
                     } else {
                         let mut code: win32::Dword = 0;
@@ -410,8 +433,14 @@ unsafe extern "system" fn service_main(_argc: win32::Dword, _argv: *mut *mut u16
                             // STILL_ACTIVE == 259
                             let _ = win32::CloseHandle(h_proc);
                             current_agent = None;
+                            if spawned_at.elapsed() < std::time::Duration::from_secs(5) {
+                                rapid_exits += 1;
+                            } else {
+                                rapid_exits = 0;
+                            }
                             true
                         } else {
+                            rapid_exits = 0;
                             false
                         }
                     }
@@ -419,8 +448,12 @@ unsafe extern "system" fn service_main(_argc: win32::Dword, _argv: *mut *mut u16
             };
 
             if need_spawn {
+                if rapid_exits >= 3 {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    rapid_exits = 0;
+                }
                 if let Some(h_proc) = spawn_agent_in_session(active_session) {
-                    current_agent = Some((active_session, h_proc));
+                    current_agent = Some((active_session, h_proc, std::time::Instant::now()));
                 }
             }
         }
@@ -428,7 +461,7 @@ unsafe extern "system" fn service_main(_argc: win32::Dword, _argv: *mut *mut u16
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
 
-    if let Some((_, h_proc)) = current_agent {
+    if let Some((_, h_proc, _)) = current_agent {
         let _ = win32::TerminateProcess(h_proc, 0);
         let _ = win32::CloseHandle(h_proc);
     }

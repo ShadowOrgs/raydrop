@@ -435,6 +435,7 @@
   $: defaultPersonaTrigger =
     personaName.trim().toLowerCase() === "raybot" ? "Ray" : personaName.trim() || "Ray";
   $: activeWakeTrigger = (customWakeTrigger.trim() || defaultPersonaTrigger).trim();
+  $: primaryWakeDisplay = activeWakeTrigger.split(",")[0].trim() || defaultPersonaTrigger;
   $: isWakeVerifiedForCurrent =
     verifiedWakeFor.trim().toLowerCase() === activeWakeTrigger.toLowerCase();
 
@@ -444,6 +445,9 @@
   let setupMatched = false;
   let setupLastHeard = "";
   let setupError = "";
+  let setupSamples: string[] = [];
+  const MIN_ENROLL_SAMPLES = 3;
+  const MAX_ENROLL_SAMPLES = 5;
 
   let heyRayMode: "webspeech" | "whisper" = "webspeech";
   let heyRayStatus: "off" | "standby" | "armed" | "processing" | "speaking" | "paused_meeting" = "off";
@@ -467,30 +471,125 @@
     return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
-  function buildWakeRegex(triggerRaw: string): RegExp {
+  function normalizePhonetic(raw: string): string {
+    return raw
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, "")
+      .replace(/ph/g, "f")
+      .replace(/ey/g, "ei")
+      .replace(/ay/g, "ai")
+      .replace(/ou/g, "o")
+      .replace(/oo/g, "u")
+      .replace(/y/g, "i")
+      .replace(/c/g, "k")
+      .replace(/(.)\1+/g, "$1")
+      .trim();
+  }
+
+  function levenshteinDist(a: string, b: string): number {
+    if (a === b) return 0;
+    const al = a.length;
+    const bl = b.length;
+    if (al === 0) return bl;
+    if (bl === 0) return al;
+    const dp: number[] = Array.from({ length: bl + 1 }, (_, j) => j);
+    for (let i = 1; i <= al; i++) {
+      let prev = dp[0];
+      dp[0] = i;
+      for (let j = 1; j <= bl; j++) {
+        const tmp = dp[j];
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+        prev = tmp;
+      }
+    }
+    return dp[bl];
+  }
+
+  function expandWakeTriggers(triggerRaw: string): string[] {
     const tokens = triggerRaw
       .split(",")
-      .map((t) => t.trim())
+      .map((t) => t.trim().toLowerCase().replace(/^[.,!?;:\s]+|[.,!?;:\s]+$/g, ""))
       .filter(Boolean);
     const expanded = new Set<string>();
     for (const tok of tokens) {
-      expanded.add(tok.toLowerCase());
-      if (["ray", "raybot"].includes(tok.toLowerCase())) {
+      expanded.add(tok);
+      if (["ray", "raybot"].includes(tok)) {
         for (const a of ["ray", "rei", "rey", "rai", "re", "raybot", "raibot"]) {
           expanded.add(a);
         }
       }
     }
-    if (expanded.size === 0) {
-      expanded.add("ray");
+    if (expanded.size === 0) expanded.add("ray");
+    return Array.from(expanded);
+  }
+
+  function matchWakePhrase(cleanTranscript: string, triggerRaw: string): { matched: boolean; command: string } {
+    const clean = cleanTranscript.trim();
+    if (!clean) return { matched: false, command: "" };
+
+    const triggers = expandWakeTriggers(triggerRaw);
+    const greetingPattern = "(?:hey|hei|hai|he|ok|oke|yo)";
+
+    // 1. Exact greeting + trigger anywhere
+    const alts = triggers.map((t) => escapeRegex(t).replace(/\s+/g, "\\s+")).join("|");
+    const exactRegex = new RegExp(`(?:^|\\b)${greetingPattern}\\s*,?\\s*(?:${alts})\\b[\\s,.:;!?-]*(.*)$`, "i");
+    const exactMatch = clean.match(exactRegex);
+    if (exactMatch) {
+      return { matched: true, command: (exactMatch[1] || "").trim() };
     }
-    const alts = Array.from(expanded)
-      .map((t) => escapeRegex(t).replace(/\s+/g, "\\s+"))
-      .join("|");
-    return new RegExp(
-      `(?:^|\\b)(?:hey|hei|hai|he|ok|oke|yo)\\s*,?\\s*(?:${alts})\\b[\\s,.:;!?-]*(.*)$`,
-      "i",
-    );
+
+    // 2. Learned alias or merged word at start of utterance (e.g. "Dirimu...", "Hai Rimu...")
+    const words = clean.split(/\s+/);
+    const cleanNoPunct = clean.toLowerCase().replace(/^[.,!?;:\s]+/, "");
+    // Sort longest first so multi-word learned aliases match before single-word
+    const sortedTriggers = [...triggers].sort((a, b) => b.length - a.length);
+    for (const trig of sortedTriggers) {
+      const trigEsc = escapeRegex(trig).replace(/\s+/g, "\\s+");
+      const startRe = new RegExp(`^${trigEsc}(?:$|[\\s,.:;!?-]+(.*)$)`, "i");
+      const sm = cleanNoPunct.match(startRe);
+      if (sm) {
+        return { matched: true, command: (sm[1] || "").trim() };
+      }
+    }
+
+    // 3. Phonetic / Fuzzy match on greeting + word OR merged first word (e.g. "dirimu" -> "rimu")
+    if (words.length >= 1) {
+      const w0Raw = words[0].toLowerCase().replace(/[^a-z0-9]/g, "");
+      const w0Norm = normalizePhonetic(w0Raw);
+
+      // 3a. "hey <fuzzy_trigger>"
+      if (words.length >= 2 && /^(?:hey|hei|hai|he|ok|oke|yo)$/i.test(w0Raw)) {
+        const w1Raw = words[1].toLowerCase().replace(/[^a-z0-9]/g, "");
+        const w1Norm = normalizePhonetic(w1Raw);
+        for (const trig of sortedTriggers) {
+          if (trig.includes(" ")) continue;
+          const tNorm = normalizePhonetic(trig);
+          const maxDist = tNorm.length <= 4 ? 1 : 2;
+          if (levenshteinDist(w1Norm, tNorm) <= maxDist || levenshteinDist(w1Raw, trig) <= maxDist) {
+            return { matched: true, command: words.slice(2).join(" ").trim() };
+          }
+        }
+      }
+
+      // 3b. Merged word at start (e.g. "Hey Rimu" -> "Dirimu" / "Harimu" / "Herimu")
+      for (const trig of sortedTriggers) {
+        if (trig.includes(" ") || trig.length < 3) continue;
+        const tNorm = normalizePhonetic(trig);
+        if (w0Norm.endsWith(tNorm) && w0Norm.length > tNorm.length && w0Norm.length <= tNorm.length + 3) {
+          const prefix = w0Norm.slice(0, w0Norm.length - tNorm.length);
+          if (["di", "he", "ha", "hi", "de", "se", "ri"].includes(prefix) || prefix.length <= 2) {
+            return { matched: true, command: words.slice(1).join(" ").trim() };
+          }
+        }
+        // Fuzzy match on learned >=4 char trigger at word 0
+        if (tNorm.length >= 4 && levenshteinDist(w0Norm, tNorm) <= 1) {
+          return { matched: true, command: words.slice(1).join(" ").trim() };
+        }
+      }
+    }
+
+    return { matched: false, command: "" };
   }
 
   function playWakeChime() {
@@ -621,22 +720,40 @@
 
     if (isVoiceSetupOpen && setupListening) {
       setupLastHeard = clean;
-      const setupRegex = buildWakeRegex(setupTriggerInput || activeWakeTrigger);
-      if (setupRegex.test(clean)) {
-        setupMatched = true;
-        setupError = "";
+      const samplePhrase = clean
+        .replace(/^[.,!?;:\s]+|[.,!?;:\s]+$/g, "")
+        .split(/\s+/)
+        .slice(0, 3)
+        .join(" ")
+        .toLowerCase();
+      if (samplePhrase && setupSamples.length < MAX_ENROLL_SAMPLES) {
+        setupSamples = [...setupSamples, samplePhrase];
+        const existing = setupTriggerInput
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+        if (!existing.some((t) => t.toLowerCase() === samplePhrase)) {
+          setupTriggerInput = [...existing, samplePhrase].join(", ");
+        }
         playWakeChime();
+        if (setupSamples.length >= MIN_ENROLL_SAMPLES) {
+          setupMatched = true;
+          setupError = "";
+        }
+        if (setupSamples.length >= MAX_ENROLL_SAMPLES) {
+          setupListening = false;
+          stopHeyRayEngine();
+        }
       }
       return;
     }
 
     heyRayLastHeard = clean;
-    const wakeRegex = buildWakeRegex(activeWakeTrigger);
-    const match = clean.match(wakeRegex);
+    const wakeMatch = matchWakePhrase(clean, activeWakeTrigger);
     let commandToSend = "";
 
-    if (match) {
-      const afterWake = (match[1] || "").trim();
+    if (wakeMatch.matched) {
+      const afterWake = wakeMatch.command;
       playWakeChime();
       if (!afterWake) {
         wakeArmedUntil = Date.now() + 10_000;
@@ -772,9 +889,13 @@
           });
           if (!b64) return;
           try {
+            const promptHint = setupTriggerInput
+              ? `Hey ${setupTriggerInput.split(",")[0].trim()}, ${setupTriggerInput}`
+              : `Hey ${activeWakeTrigger}`;
             const transcript = await invoke<string>("raybot_transcribe_audio_base64", {
               audioBase64: b64,
               ext: "webm",
+              prompt: promptHint,
             });
             if (transcript && transcript.trim()) {
               await handleWakeTranscript(transcript);
@@ -953,6 +1074,7 @@
     setupMatched = false;
     setupLastHeard = "";
     setupError = "";
+    setupSamples = [];
     setupListening = false;
     isVoiceSetupOpen = true;
   }
@@ -974,10 +1096,20 @@
       return;
     }
     setupError = "";
-    setupMatched = false;
     setupLastHeard = "";
+    if (setupSamples.length >= MAX_ENROLL_SAMPLES) {
+      setupSamples = [];
+      setupMatched = false;
+    }
     setupListening = true;
     startHeyRayEngine(true);
+  }
+
+  function resetVoiceSetupSamples() {
+    setupSamples = [];
+    setupMatched = false;
+    setupLastHeard = "";
+    setupTriggerInput = defaultPersonaTrigger;
   }
 
   function saveAndEnableVerifiedVoice() {
@@ -1710,12 +1842,12 @@
                   ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50'
                   : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/45'
               : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-700'}"
-            title="Aktifkan atau Setup panggilan suara hands-free: 'Hey {activeWakeTrigger}'"
+            title="Aktifkan atau Setup panggilan suara hands-free: 'Hey {primaryWakeDisplay}'"
           >
             <Radio class="w-3.5 h-3.5 {heyRayEnabled ? 'animate-pulse' : ''}" />
             <span>
               {#if !heyRayEnabled}
-                Hey {activeWakeTrigger}
+                Hey {primaryWakeDisplay}
               {:else if heyRayStatus === "armed"}
                 Mendengarkan...
               {:else if heyRayStatus === "processing"}
@@ -1725,7 +1857,7 @@
               {:else if heyRayStatus === "paused_meeting"}
                 Dijeda (Meeting)
               {:else}
-                Hey {activeWakeTrigger}: ON
+                Hey {primaryWakeDisplay}: ON
               {/if}
             </span>
           </button>
@@ -1832,7 +1964,7 @@
             {:else if heyRayStatus === "armed"}
               <strong>Mendengarkan perintah...</strong> Ucapkan pertanyaan atau perintah MCP Anda.
             {:else}
-              Ucapkan <strong>"Hey {activeWakeTrigger}"</strong> diikuti perintah (Web Speech gratis, 0 token API).
+              Ucapkan <strong>"Hey {primaryWakeDisplay}"</strong> diikuti perintah (Web Speech gratis, 0 token API).
             {/if}
           </span>
         </div>
@@ -2192,20 +2324,18 @@
       </div>
 
       <p class="text-xs text-slate-300 leading-relaxed">
-        Panggilan suara otomatis mengikuti nama persona (<strong>{personaName}</strong>). Ucapkan
-        <span class="font-semibold text-emerald-300">"Hey {setupTriggerInput || activeWakeTrigger}"</span>
-        untuk memverifikasi trigger sebelum disimpan.
+        Ucapkan panggilan Anda (misal <span class="font-semibold text-emerald-300">"Hey {personaName}"</span>)
+        <strong>minimal 3x</strong> (maksimal 5x untuk akurasi terbaik). Setiap teks yang terdeteksi oleh STT otomatis disimpan sebagai trigger.
       </p>
 
       <div class="space-y-1.5">
         <label class="text-[11px] font-semibold text-slate-300 block">
-          Nama Trigger (bisa pisah koma untuk ejaan alternatif, misal: <span class="font-mono text-cyan-300">Rimu, Remu</span>)
+          Daftar Trigger Aktif (otomatis bertambah dari latihan suara, pisah koma)
         </label>
         <input
           type="text"
           bind:value={setupTriggerInput}
-          on:input={() => (setupMatched = false)}
-          placeholder="Contoh: Rimu"
+          placeholder="Contoh: Rimu, dirimu, harimu"
           class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-cyan-500"
         />
       </div>
@@ -2256,31 +2386,67 @@
 
       <div class="p-3.5 rounded-xl bg-slate-950/90 border {setupMatched
         ? 'border-emerald-500/50 bg-emerald-500/10'
-        : 'border-slate-800'} space-y-2">
+        : 'border-slate-800'} space-y-2.5">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold {setupMatched ? 'text-emerald-300' : 'text-slate-300'}">
-            {#if setupMatched}
-              Cocok! Trigger "Hey {setupTriggerInput.split(',')[0].trim()}" terverifikasi.
-            {:else if setupListening}
-              Mendengarkan... ucapkan "Hey {setupTriggerInput.split(',')[0].trim()}..."
-            {:else}
-              Klik tombol di bawah lalu ucapkan "Hey {setupTriggerInput.split(',')[0].trim()}"
+          <div class="min-w-0">
+            <span class="text-xs font-semibold block {setupMatched ? 'text-emerald-300' : 'text-slate-300'}">
+              {#if setupSamples.length >= MAX_ENROLL_SAMPLES}
+                5/5 Selesai! Semua variasi suara sudah tersimpan.
+              {:else if setupMatched}
+                {setupSamples.length}/5 Terkumpul (Siap disimpan, atau tambah hingga 5x)
+              {:else if setupListening}
+                Mendengarkan ({setupSamples.length}/3 minimal)... ucapkan "Hey {personaName}"
+              {:else}
+                Latih Suara ({setupSamples.length}/3 minimal, maks 5x)
+              {/if}
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            {#if setupSamples.length > 0}
+              <button
+                type="button"
+                on:click={resetVoiceSetupSamples}
+                class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-300 cursor-pointer"
+              >
+                Reset
+              </button>
             {/if}
-          </span>
-          <button
-            type="button"
-            on:click={startVoiceSetupTest}
-            class="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition {setupListening
-              ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
-              : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'}"
-          >
-            {setupListening ? "Tes Ulang" : "Uji Suara"}
-          </button>
+            <button
+              type="button"
+              on:click={startVoiceSetupTest}
+              class="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition {setupListening
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'}"
+            >
+              {setupListening ? "Aktif..." : setupSamples.length >= MAX_ENROLL_SAMPLES ? "Latih Ulang" : "Mulai Latihan"}
+            </button>
+          </div>
         </div>
+
+        <!-- 5-step progress bars -->
+        <div class="grid grid-cols-5 gap-1.5">
+          {#each [0, 1, 2, 3, 4] as idx}
+            <div class="h-1.5 rounded-full transition-all {idx < setupSamples.length
+              ? idx < 3
+                ? 'bg-emerald-400'
+                : 'bg-cyan-400'
+              : 'bg-slate-800'}"></div>
+          {/each}
+        </div>
+
+        {#if setupSamples.length > 0}
+          <div class="flex flex-wrap gap-1.5 pt-0.5">
+            {#each setupSamples as smp, i}
+              <span class="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-mono text-emerald-300">
+                #{i + 1}: "{smp}"
+              </span>
+            {/each}
+          </div>
+        {/if}
 
         {#if setupLastHeard}
           <p class="text-[11px] text-slate-400">
-            Terdeteksi: <span class="text-slate-200 font-medium">"{setupLastHeard}"</span>
+            Terdeteksi terakhir: <span class="text-slate-200 font-medium">"{setupLastHeard}"</span>
           </p>
         {/if}
         {#if setupError}

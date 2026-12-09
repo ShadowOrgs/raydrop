@@ -1682,6 +1682,7 @@ function setupClientDataChannel(dc: RTCDataChannel) {
     if (pingInterval) clearInterval(pingInterval);
     let prevStatsBytes = 0;
     let prevStatsTime = 0;
+    let prevFramesDecoded = 0;
     pingInterval = setInterval(async () => {
       if (dc.readyState === 'open') {
         dc.send(JSON.stringify({ t: 'ping', time: Date.now() }));
@@ -1691,17 +1692,24 @@ function setupClientDataChannel(dc: RTCDataChannel) {
           const stats = await activePeerConnection.getStats();
           stats.forEach((report) => {
             if (report.type === 'inbound-rtp' && report.kind === 'video') {
-              if (typeof report.framesPerSecond === 'number') {
-                remoteStreamFps.set(Math.round(report.framesPerSecond));
-              }
               const bytes = Number(report.bytesReceived || 0);
               const ts = Number(report.timestamp || Date.now());
-              if (prevStatsTime > 0 && ts > prevStatsTime && bytes >= prevStatsBytes) {
-                const mbps = ((bytes - prevStatsBytes) * 8) / ((ts - prevStatsTime) / 1000) / 1_000_000;
-                remoteStreamMbps.set(Math.round(mbps * 10) / 10);
+              const decoded = Number((report as any).framesDecoded || 0);
+              const reportedFps = typeof report.framesPerSecond === 'number' ? Math.round(report.framesPerSecond) : 0;
+              if (prevStatsTime > 0 && ts > prevStatsTime) {
+                const dtSec = (ts - prevStatsTime) / 1000;
+                const decodedFps = decoded >= prevFramesDecoded ? Math.round((decoded - prevFramesDecoded) / dtSec) : 0;
+                remoteStreamFps.set(Math.max(reportedFps, decodedFps));
+                if (bytes >= prevStatsBytes) {
+                  const mbps = ((bytes - prevStatsBytes) * 8) / dtSec / 1_000_000;
+                  remoteStreamMbps.set(Math.round(mbps * 10) / 10);
+                }
+              } else if (reportedFps > 0) {
+                remoteStreamFps.set(reportedFps);
               }
               prevStatsBytes = bytes;
               prevStatsTime = ts;
+              prevFramesDecoded = decoded;
             }
           });
         } catch (_) {}

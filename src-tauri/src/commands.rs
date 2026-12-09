@@ -1397,9 +1397,9 @@ pub async fn download_and_install_update(
                     "$ErrorActionPreference = 'SilentlyContinue'\r\n\
                      Stop-Service -Name 'RaydropService' -Force\r\n\
                      taskkill /F /IM raydrop.exe | Out-Null\r\n\
-                     Start-Sleep -Milliseconds 600\r\n\
+                     Start-Sleep -Milliseconds 700\r\n\
                      $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i', '\"{msi}\"' -Wait -PassThru\r\n\
-                     if (Get-Service -Name 'RaydropService') {{ Start-Service -Name 'RaydropService' }}\r\n",
+                     if ($p -and $p.ExitCode -eq 0 -and (Get-Service -Name 'RaydropService')) {{ Start-Service -Name 'RaydropService' }}\r\n",
                     msi = escaped_msi
                 );
                 let ps_path = std::env::temp_dir().join("raydrop_upgrade_with_service.ps1");
@@ -1415,8 +1415,9 @@ pub async fn download_and_install_update(
                     .spawn()
                     .map_err(|e| format!("Failed to launch elevated MSI upgrader: {e}"))?;
             } else {
-                // Terminate any other lingering Raydrop instances (except ourselves) so MSI upgrade never leaves double instances
-                {
+                // Terminate any other lingering Raydrop instances (except ourselves) so MSI upgrade never leaves double instances.
+                // If an elevated instance could not be killed unelevated, fall back to RunAs wrapper.
+                let still_has_other = {
                     use std::os::windows::process::CommandExt;
                     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                     let my_pid = std::process::id();
@@ -1425,13 +1426,44 @@ pub async fn download_and_install_update(
                         .args(["/F", "/FI", &filter, "/IM", "raydrop.exe"])
                         .creation_flags(CREATE_NO_WINDOW)
                         .output();
-                }
+                    std::process::Command::new("tasklist")
+                        .args(["/FI", "IMAGENAME eq raydrop.exe", "/FI", &filter, "/NH"])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("raydrop.exe"))
+                        .unwrap_or(false)
+                };
 
-                std::process::Command::new("msiexec.exe")
-                    .arg("/i")
-                    .arg(&path_str)
-                    .spawn()
-                    .map_err(|e| format!("Failed to launch MSI installer: {e}"))?;
+                if still_has_other {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let escaped_msi = path_str.replace('\'', "''");
+                    let script = format!(
+                        "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+                         taskkill /F /IM raydrop.exe | Out-Null\r\n\
+                         Start-Sleep -Milliseconds 600\r\n\
+                         Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i', '\"{msi}\"' -Wait\r\n",
+                        msi = escaped_msi
+                    );
+                    let ps_path = std::env::temp_dir().join("raydrop_upgrade_elevated.ps1");
+                    let _ = std::fs::write(&ps_path, script);
+                    let ps_escaped = ps_path.to_string_lossy().replace('\'', "''");
+                    let launch = format!(
+                        "Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','{}' -Verb RunAs",
+                        ps_escaped
+                    );
+                    std::process::Command::new("powershell.exe")
+                        .args(["-NoProfile", "-NonInteractive", "-Command", &launch])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .spawn()
+                        .map_err(|e| format!("Failed to launch elevated MSI installer: {e}"))?;
+                } else {
+                    std::process::Command::new("msiexec.exe")
+                        .arg("/i")
+                        .arg(&path_str)
+                        .spawn()
+                        .map_err(|e| format!("Failed to launch MSI installer: {e}"))?;
+                }
             }
 
             let app_exit = app.clone();
@@ -5544,5 +5576,367 @@ pub async fn convert_media_files(
         output_dir,
     )
     .await
+}
+
+fn cpe_guess_kind_and_mime(name: &str) -> (&'static str, &'static str) {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        ("image", "image/png")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        ("image", "image/jpeg")
+    } else if lower.ends_with(".webp") {
+        ("image", "image/webp")
+    } else if lower.ends_with(".gif") {
+        ("image", "image/gif")
+    } else if lower.ends_with(".bmp") {
+        ("image", "image/bmp")
+    } else if lower.ends_with(".mp4") {
+        ("video", "video/mp4")
+    } else if lower.ends_with(".webm") {
+        ("video", "video/webm")
+    } else if lower.ends_with(".mov") {
+        ("video", "video/quicktime")
+    } else if lower.ends_with(".mkv") {
+        ("video", "video/x-matroska")
+    } else if lower.ends_with(".avi") {
+        ("video", "video/x-msvideo")
+    } else if lower.ends_with(".pdf") {
+        ("file", "application/pdf")
+    } else if lower.ends_with(".zip") {
+        ("file", "application/zip")
+    } else {
+        ("file", "application/octet-stream")
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_clipboard_first_file() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+        fn OpenClipboard(hwnd: isize) -> i32;
+        fn GetClipboardData(format: u32) -> isize;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn DragQueryFileW(hdrop: isize, i_file: u32, lpsz_file: *mut u16, cch: u32) -> u32;
+    }
+    const CF_HDROP: u32 = 15;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_HDROP) == 0 || OpenClipboard(0) == 0 {
+            return None;
+        }
+        let mut found: Option<std::path::PathBuf> = None;
+        let hdrop = GetClipboardData(CF_HDROP);
+        if hdrop != 0 {
+            let count = DragQueryFileW(hdrop, 0xFFFFFFFF, std::ptr::null_mut(), 0);
+            if count > 0 {
+                let len = DragQueryFileW(hdrop, 0, std::ptr::null_mut(), 0);
+                if len > 0 && len <= 4096 {
+                    let mut buf = vec![0u16; (len + 1) as usize];
+                    let copied = DragQueryFileW(hdrop, 0, buf.as_mut_ptr(), len + 1);
+                    if copied > 0 {
+                        let p = std::path::PathBuf::from(std::ffi::OsString::from_wide(
+                            &buf[..copied as usize],
+                        ));
+                        if p.is_file() {
+                            found = Some(p);
+                        }
+                    }
+                }
+            }
+        }
+        CloseClipboard();
+        found
+    }
+}
+
+#[tauri::command]
+pub async fn clipboard_read_rich() -> Result<serde_json::Value, String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        #[cfg(target_os = "windows")]
+        if let Some(file_path) = read_windows_clipboard_first_file() {
+            let file_name = file_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            let size_bytes = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
+            let (kind, mime) = cpe_guess_kind_and_mime(&file_name);
+            let mut data_url: Option<String> = None;
+            if kind == "image" && size_bytes <= 20_000_000 {
+                if let Ok(img) = image::open(&file_path) {
+                    data_url = encode_dynamic_image_to_data_url(img);
+                }
+            }
+            return Ok(serde_json::json!({
+                "kind": kind,
+                "file_path": file_path.to_string_lossy().to_string(),
+                "file_name": file_name,
+                "mime": mime,
+                "size_bytes": size_bytes,
+                "data_url": data_url,
+            }));
+        }
+
+        let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
+        if let Ok(img) = cb.get_image() {
+            use image::ImageBuffer;
+            let w = img.width as u32;
+            let h = img.height as u32;
+            if let Some(buf) =
+                ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, img.bytes.into_owned())
+            {
+                if let Some(data_url) =
+                    encode_dynamic_image_to_data_url(image::DynamicImage::ImageRgba8(buf))
+                {
+                    return Ok(serde_json::json!({
+                        "kind": "image",
+                        "file_name": format!("clipboard_{w}x{h}.png"),
+                        "mime": "image/png",
+                        "size_bytes": data_url.len(),
+                        "data_url": data_url,
+                    }));
+                }
+            }
+        }
+        if let Ok(text) = cb.get_text() {
+            return Ok(serde_json::json!({
+                "kind": "text",
+                "text": text,
+            }));
+        }
+        return Ok(serde_json::json!({ "kind": "empty" }));
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    Ok(serde_json::json!({ "kind": "empty" }))
+}
+
+#[tauri::command]
+pub async fn clipboard_save_workspace_media(
+    filename: String,
+    base64_data: String,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine as _;
+
+    let clean_b64 = base64_data.split(',').last().unwrap_or(&base64_data).trim();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(clean_b64)
+        .map_err(|e| format!("Invalid base64 data: {e}"))?;
+    let safe_name: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_name = if safe_name.trim_matches('_').is_empty() {
+        "media.bin".to_string()
+    } else {
+        safe_name
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let base_dir = directories::BaseDirs::new()
+        .map(|b| b.data_local_dir().join("Raydrop").join("clipboard_workspace"))
+        .unwrap_or_else(|| std::env::temp_dir().join("raydrop_clipboard_workspace"));
+    std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
+    let out_path = base_dir.join(format!("{ts}_{safe_name}"));
+    std::fs::write(&out_path, &bytes).map_err(|e| e.to_string())?;
+
+    Ok(serde_json::json!({
+        "local_path": out_path.to_string_lossy().to_string(),
+        "size_bytes": bytes.len(),
+    }))
+}
+
+#[tauri::command]
+pub async fn clipboard_read_file_base64(
+    file_path: String,
+    max_bytes: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine as _;
+
+    let p = std::path::PathBuf::from(&file_path);
+    let meta = std::fs::metadata(&p).map_err(|e| format!("File not found: {e}"))?;
+    let limit = max_bytes.unwrap_or(20 * 1024 * 1024);
+    if meta.len() > limit {
+        return Err(format!(
+            "File terlalu besar ({:.1} MB, maks {:.1} MB untuk workspace sync).",
+            meta.len() as f64 / (1024.0 * 1024.0),
+            limit as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+    let file_name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let (kind, mime) = cpe_guess_kind_and_mime(&file_name);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+
+    Ok(serde_json::json!({
+        "file_name": file_name,
+        "kind": kind,
+        "mime": mime,
+        "size_bytes": bytes.len(),
+        "base64": b64,
+    }))
+}
+
+#[tauri::command]
+pub async fn clipboard_download_to_downloads(
+    filename: String,
+    local_path: Option<String>,
+    base64_data: Option<String>,
+) -> Result<String, String> {
+    use base64::Engine as _;
+
+    let bytes = if let Some(lp) = local_path.filter(|s| !s.trim().is_empty()) {
+        std::fs::read(&lp).map_err(|e| format!("Failed to read source file: {e}"))?
+    } else if let Some(b64) = base64_data.filter(|s| !s.trim().is_empty()) {
+        let clean = b64.split(',').last().unwrap_or(&b64).trim();
+        base64::engine::general_purpose::STANDARD
+            .decode(clean)
+            .map_err(|e| format!("Invalid base64: {e}"))?
+    } else {
+        return Err("No file data available to download.".to_string());
+    };
+
+    let dl_dir = directories::UserDirs::new()
+        .and_then(|u| u.download_dir().map(|d| d.join("RAYDROP")))
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&dl_dir).map_err(|e| e.to_string())?;
+
+    let safe_name: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_name = if safe_name.trim().is_empty() {
+        "raydrop_clipboard_item".to_string()
+    } else {
+        safe_name
+    };
+    let mut target = dl_dir.join(&safe_name);
+    if target.exists() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        target = dl_dir.join(format!("{ts}_{safe_name}"));
+    }
+    std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn clipboard_copy_file_to_os(file_path: String) -> Result<(), String> {
+    let (kind, _) = cpe_guess_kind_and_mime(&file_path);
+    if kind == "image" {
+        if let Ok(img) = image::open(&file_path) {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                let img_data = arboard::ImageData {
+                    width: w as usize,
+                    height: h as usize,
+                    bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+                };
+                if cb.set_image(img_data).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[repr(C)]
+        struct DropFiles {
+            p_files: u32,
+            pt_x: i32,
+            pt_y: i32,
+            f_nc: i32,
+            f_wide: i32,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> isize;
+            fn GlobalLock(h_mem: isize) -> *mut u8;
+            fn GlobalUnlock(h_mem: isize) -> i32;
+            fn GlobalFree(h_mem: isize) -> isize;
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: isize) -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(u_format: u32, h_mem: isize) -> isize;
+            fn CloseClipboard() -> i32;
+        }
+        const CF_HDROP: u32 = 15;
+        const GMEM_MOVEABLE: u32 = 0x0002;
+        const GMEM_ZEROINIT: u32 = 0x0040;
+
+        let wide: Vec<u16> = std::ffi::OsStr::new(&file_path)
+            .encode_wide()
+            .chain([0u16, 0u16])
+            .collect();
+        let header_size = std::mem::size_of::<DropFiles>();
+        let total_bytes = header_size + wide.len() * 2;
+        unsafe {
+            let h_mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes);
+            if h_mem == 0 {
+                return Err("GlobalAlloc failed".to_string());
+            }
+            let ptr = GlobalLock(h_mem);
+            if ptr.is_null() {
+                GlobalFree(h_mem);
+                return Err("GlobalLock failed".to_string());
+            }
+            let df = DropFiles {
+                p_files: header_size as u32,
+                pt_x: 0,
+                pt_y: 0,
+                f_nc: 0,
+                f_wide: 1,
+            };
+            std::ptr::copy_nonoverlapping(&df as *const DropFiles as *const u8, ptr, header_size);
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr() as *const u8,
+                ptr.add(header_size),
+                wide.len() * 2,
+            );
+            GlobalUnlock(h_mem);
+            if OpenClipboard(0) == 0 {
+                GlobalFree(h_mem);
+                return Err("OpenClipboard failed".to_string());
+            }
+            EmptyClipboard();
+            if SetClipboardData(CF_HDROP, h_mem) == 0 {
+                CloseClipboard();
+                GlobalFree(h_mem);
+                return Err("SetClipboardData failed".to_string());
+            }
+            CloseClipboard();
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    write_clipboard_content(&file_path)
 }
 

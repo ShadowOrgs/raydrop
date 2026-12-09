@@ -428,6 +428,39 @@ fn init_database(db_path: &str) -> Connection {
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_public_audio_kind ON public_audio_packs(kind, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS clipboard_workspaces (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            owner_user_id TEXT NOT NULL,
+            is_personal INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY(owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS clipboard_workspace_members (
+            workspace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            added_at INTEGER NOT NULL,
+            PRIMARY KEY (workspace_id, user_id),
+            FOREIGN KEY(workspace_id) REFERENCES clipboard_workspaces(id) ON DELETE CASCADE,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS clipboard_text_items (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            author_name TEXT NOT NULL DEFAULT 'User',
+            device_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            FOREIGN KEY(workspace_id) REFERENCES clipboard_workspaces(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_clip_ws_items ON clipboard_text_items(workspace_id, created_at DESC);
         ",
     );
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN app_version TEXT", []);
@@ -446,6 +479,39 @@ fn init_database(db_path: &str) -> Connection {
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_public_audio_kind ON public_audio_packs(kind, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS clipboard_workspaces (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            owner_user_id TEXT NOT NULL,
+            is_personal INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY(owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS clipboard_workspace_members (
+            workspace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            added_at INTEGER NOT NULL,
+            PRIMARY KEY (workspace_id, user_id),
+            FOREIGN KEY(workspace_id) REFERENCES clipboard_workspaces(id) ON DELETE CASCADE,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS clipboard_text_items (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            author_name TEXT NOT NULL DEFAULT 'User',
+            device_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            FOREIGN KEY(workspace_id) REFERENCES clipboard_workspaces(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_clip_ws_items ON clipboard_text_items(workspace_id, created_at DESC);
         ",
     );
 
@@ -559,6 +625,32 @@ async fn main() {
         .route(
             "/api/audio-library/:pack_id",
             get(get_public_audio_pack_handler).delete(delete_public_audio_pack_handler),
+        )
+        .route(
+            "/api/clipboard/workspaces",
+            get(list_clipboard_workspaces_handler).post(create_clipboard_workspace_handler),
+        )
+        .route(
+            "/api/clipboard/workspaces/:ws_id",
+            delete(delete_clipboard_workspace_handler),
+        )
+        .route(
+            "/api/clipboard/workspaces/:ws_id/invite",
+            post(invite_clipboard_workspace_member_handler),
+        )
+        .route(
+            "/api/clipboard/workspaces/:ws_id/members/:member_user_id",
+            delete(remove_clipboard_workspace_member_handler),
+        )
+        .route(
+            "/api/clipboard/workspaces/:ws_id/items",
+            get(list_clipboard_text_items_handler)
+                .post(upsert_clipboard_text_item_handler)
+                .layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
+            "/api/clipboard/workspaces/:ws_id/items/:item_id",
+            delete(delete_clipboard_text_item_handler),
         )
         .route(
             "/llm/:device_id/:provider_id/v1/*rest",
@@ -2528,5 +2620,587 @@ async fn delete_public_audio_pack_handler(
         )
             .into_response();
     }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+fn ensure_personal_clipboard_workspace(conn: &Connection, user_id: &str) {
+    let personal_id = format!("ws_personal_{user_id}");
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM clipboard_workspaces WHERE owner_user_id = ?1 AND is_personal = 1",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if exists == 0 {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO clipboard_workspaces (id, name, owner_user_id, is_personal, created_at)
+             VALUES (?1, 'Personal clipboard', ?2, 1, ?3)",
+            params![personal_id, user_id, now],
+        );
+    }
+}
+
+fn user_can_access_clipboard_workspace(conn: &Connection, ws_id: &str, user_id: &str) -> bool {
+    let cnt: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM clipboard_workspaces w
+             LEFT JOIN clipboard_workspace_members m ON m.workspace_id = w.id AND m.user_id = ?2
+             WHERE w.id = ?1 AND (w.owner_user_id = ?2 OR m.user_id IS NOT NULL)",
+            params![ws_id, user_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    cnt > 0
+}
+
+fn build_workspace_members_json(
+    state: &ServerState,
+    conn: &Connection,
+    ws_id: &str,
+    owner_user_id: &str,
+) -> Vec<serde_json::Value> {
+    let mut member_ids: Vec<(String, String)> = vec![(owner_user_id.to_string(), "owner".to_string())];
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT user_id, role FROM clipboard_workspace_members WHERE workspace_id = ?1 ORDER BY added_at ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![ws_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for (uid, role) in rows.flatten() {
+                if uid != owner_user_id {
+                    member_ids.push((uid, role));
+                }
+            }
+        }
+    }
+
+    let mut result = Vec::new();
+    for (uid, role) in member_ids {
+        if let Ok((email, name)) = conn.query_row(
+            "SELECT email, name FROM users WHERE id = ?1",
+            params![uid],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        ) {
+            let mut online_devices: Vec<String> = Vec::new();
+            let mut all_devices: Vec<String> = Vec::new();
+            if let Ok(mut dstmt) =
+                conn.prepare("SELECT device_id FROM devices WHERE user_id = ?1")
+            {
+                if let Ok(drows) = dstmt.query_map(params![uid], |r| r.get::<_, String>(0)) {
+                    for did in drows.flatten() {
+                        all_devices.push(did.clone());
+                        if state.peers.contains_key(&did) {
+                            online_devices.push(did);
+                        }
+                    }
+                }
+            }
+            result.push(json!({
+                "user_id": uid,
+                "email": email,
+                "name": name,
+                "role": role,
+                "online_device_ids": online_devices,
+                "all_device_ids": all_devices,
+            }));
+        }
+    }
+    result
+}
+
+async fn list_clipboard_workspaces_handler(
+    headers: HeaderMap,
+    State(state): State<ServerState>,
+) -> impl IntoResponse {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing Authorization Bearer token" })),
+        )
+            .into_response();
+    };
+    let conn = state.db.lock().unwrap();
+    let Some(user) = authenticate_token(&conn, &token) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Session expired or invalid token" })),
+        )
+            .into_response();
+    };
+
+    ensure_personal_clipboard_workspace(&conn, &user.id);
+
+    let mut workspaces = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT w.id, w.name, w.owner_user_id, w.is_personal, w.created_at
+         FROM clipboard_workspaces w
+         LEFT JOIN clipboard_workspace_members m ON m.workspace_id = w.id AND m.user_id = ?1
+         WHERE w.owner_user_id = ?1 OR m.user_id IS NOT NULL
+         ORDER BY w.is_personal DESC, w.created_at ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![user.id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)? != 0,
+                r.get::<_, i64>(4)?,
+            ))
+        }) {
+            for (id, name, owner_id, is_personal, created_at) in rows.flatten() {
+                let members = build_workspace_members_json(&state, &conn, &id, &owner_id);
+                workspaces.push(json!({
+                    "id": id,
+                    "name": name,
+                    "owner_user_id": owner_id,
+                    "is_personal": is_personal,
+                    "created_at": created_at,
+                    "members": members,
+                }));
+            }
+        }
+    }
+
+    (StatusCode::OK, Json(json!({ "workspaces": workspaces }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct CreateClipboardWorkspaceBody {
+    name: String,
+}
+
+async fn create_clipboard_workspace_handler(
+    headers: HeaderMap,
+    State(state): State<ServerState>,
+    Json(body): Json<CreateClipboardWorkspaceBody>,
+) -> impl IntoResponse {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing Authorization Bearer token" })),
+        )
+            .into_response();
+    };
+    let name: String = body.name.trim().chars().take(64).collect();
+    if name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Workspace name is required" })),
+        )
+            .into_response();
+    }
+    let conn = state.db.lock().unwrap();
+    let Some(user) = authenticate_token(&conn, &token) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Session expired or invalid token" })),
+        )
+            .into_response();
+    };
+
+    let id = format!("ws_{}", Uuid::new_v4().simple());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if let Err(e) = conn.execute(
+        "INSERT INTO clipboard_workspaces (id, name, owner_user_id, is_personal, created_at)
+         VALUES (?1, ?2, ?3, 0, ?4)",
+        params![id, name, user.id, now],
+    ) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("DB error: {e}") })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "workspace": {
+                "id": id,
+                "name": name,
+                "owner_user_id": user.id,
+                "is_personal": false,
+                "created_at": now,
+                "members": build_workspace_members_json(&state, &conn, &id, &user.id),
+            }
+        })),
+    )
+        .into_response()
+}
+
+async fn delete_clipboard_workspace_handler(
+    headers: HeaderMap,
+    State(state): State<ServerState>,
+    Path(ws_id): Path<String>,
+) -> impl IntoResponse {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing Authorization Bearer token" })),
+        )
+            .into_response();
+    };
+    let conn = state.db.lock().unwrap();
+    let Some(user) = authenticate_token(&conn, &token) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Session expired or invalid token" })),
+        )
+            .into_response();
+    };
+
+    let changed = conn
+        .execute(
+            "DELETE FROM clipboard_workspaces WHERE id = ?1 AND owner_user_id = ?2 AND is_personal = 0",
+            params![ws_id, user.id],
+        )
+        .unwrap_or(0);
+    if changed == 0 {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Cannot delete personal workspace or unauthorized" })),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct InviteClipboardMemberBody {
+    email: String,
+}
+
+async fn invite_clipboard_workspace_member_handler(
+    headers: HeaderMap,
+    State(state): State<ServerState>,
+    Path(ws_id): Path<String>,
+    Json(body): Json<InviteClipboardMemberBody>,
+) -> impl IntoResponse {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing Authorization Bearer token" })),
+        )
+            .into_response();
+    };
+    let email = body.email.trim().to_lowercase();
+    if email.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Email user wajib diisi" })),
+        )
+            .into_response();
+    }
+
+    let conn = state.db.lock().unwrap();
+    let Some(user) = authenticate_token(&conn, &token) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Session expired or invalid token" })),
+        )
+            .into_response();
+    };
+
+    let is_owner: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM clipboard_workspaces WHERE id = ?1 AND owner_user_id = ?2 AND is_personal = 0",
+            params![ws_id, user.id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if is_owner == 0 {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Hanya pemilik shared workspace yang dapat mengundang user." })),
+        )
+            .into_response();
+    }
+
+    let target: Option<(String, String)> = conn
+        .query_row(
+            "SELECT id, name FROM users WHERE LOWER(email) = ?1",
+            params![email],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .unwrap_or(None);
+
+    let Some((target_uid, target_name)) = target else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Akun Raydrop dengan email tersebut tidak ditemukan." })),
+        )
+            .into_response();
+    };
+
+    if target_uid == user.id {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Anda sudah menjadi pemilik workspace ini." })),
+        )
+            .into_response();
+    }
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO clipboard_workspace_members (workspace_id, user_id, role, added_at)
+         VALUES (?1, ?2, 'member', ?3)",
+        params![ws_id, target_uid, now],
+    );
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "invited_user": { "user_id": target_uid, "email": email, "name": target_name }
+        })),
+    )
+        .into_response()
+}
+
+async fn remove_clipboard_workspace_member_handler(
+    headers: HeaderMap,
+    State(state): State<ServerState>,
+    Path((ws_id, member_user_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing Authorization Bearer token" })),
+        )
+            .into_response();
+    };
+    let conn = state.db.lock().unwrap();
+    let Some(user) = authenticate_token(&conn, &token) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Session expired or invalid token" })),
+        )
+            .into_response();
+    };
+
+    let owner_id: Option<String> = conn
+        .query_row(
+            "SELECT owner_user_id FROM clipboard_workspaces WHERE id = ?1",
+            params![ws_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap_or(None);
+
+    let Some(oid) = owner_id else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Workspace not found" })),
+        )
+            .into_response();
+    };
+
+    if oid != user.id && member_user_id != user.id {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+
+    let _ = conn.execute(
+        "DELETE FROM clipboard_workspace_members WHERE workspace_id = ?1 AND user_id = ?2",
+        params![ws_id, member_user_id],
+    );
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+async fn list_clipboard_text_items_handler(
+    headers: HeaderMap,
+    State(state): State<ServerState>,
+    Path(ws_id): Path<String>,
+) -> impl IntoResponse {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing Authorization Bearer token" })),
+        )
+            .into_response();
+    };
+    let conn = state.db.lock().unwrap();
+    let Some(user) = authenticate_token(&conn, &token) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Session expired or invalid token" })),
+        )
+            .into_response();
+    };
+
+    if !user_can_access_clipboard_workspace(&conn, &ws_id, &user.id) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "No access to this workspace" })),
+        )
+            .into_response();
+    }
+
+    let mut items = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, workspace_id, user_id, author_name, device_id, title, content, created_at, updated_at
+         FROM clipboard_text_items
+         WHERE workspace_id = ?1
+         ORDER BY updated_at DESC, created_at DESC
+         LIMIT 150",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![ws_id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "workspace_id": r.get::<_, String>(1)?,
+                "user_id": r.get::<_, String>(2)?,
+                "author_name": r.get::<_, String>(3)?,
+                "device_id": r.get::<_, String>(4)?,
+                "title": r.get::<_, String>(5)?,
+                "content": r.get::<_, String>(6)?,
+                "created_at": r.get::<_, i64>(7)?,
+                "updated_at": r.get::<_, i64>(8)?,
+            }))
+        }) {
+            for item in rows.flatten() {
+                items.push(item);
+            }
+        }
+    }
+
+    (StatusCode::OK, Json(json!({ "items": items }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct UpsertClipboardTextBody {
+    id: Option<String>,
+    title: Option<String>,
+    content: String,
+    author_name: Option<String>,
+    device_id: Option<String>,
+    created_at: Option<i64>,
+}
+
+async fn upsert_clipboard_text_item_handler(
+    headers: HeaderMap,
+    State(state): State<ServerState>,
+    Path(ws_id): Path<String>,
+    Json(body): Json<UpsertClipboardTextBody>,
+) -> impl IntoResponse {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing Authorization Bearer token" })),
+        )
+            .into_response();
+    };
+    if body.content.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Text content cannot be empty" })),
+        )
+            .into_response();
+    }
+
+    let conn = state.db.lock().unwrap();
+    let Some(user) = authenticate_token(&conn, &token) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Session expired or invalid token" })),
+        )
+            .into_response();
+    };
+
+    if !user_can_access_clipboard_workspace(&conn, &ws_id, &user.id) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "No access to this workspace" })),
+        )
+            .into_response();
+    }
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let item_id = body
+        .id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("cpt_{}", Uuid::new_v4().simple()));
+    let title: String = body.title.unwrap_or_default().trim().chars().take(120).collect();
+    let author: String = body
+        .author_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| user.name.clone())
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
+    let device_id = body.device_id.unwrap_or_default().trim().to_string();
+    let created_at = body.created_at.unwrap_or(now);
+
+    if let Err(e) = conn.execute(
+        "INSERT INTO clipboard_text_items (id, workspace_id, user_id, author_name, device_id, title, content, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           content = excluded.content,
+           updated_at = excluded.updated_at",
+        params![item_id, ws_id, user.id, author, device_id, title, body.content, created_at, now],
+    ) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("DB error: {e}") })),
+        )
+            .into_response();
+    }
+
+    (StatusCode::OK, Json(json!({ "ok": true, "id": item_id }))).into_response()
+}
+
+async fn delete_clipboard_text_item_handler(
+    headers: HeaderMap,
+    State(state): State<ServerState>,
+    Path((ws_id, item_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing Authorization Bearer token" })),
+        )
+            .into_response();
+    };
+    let conn = state.db.lock().unwrap();
+    let Some(user) = authenticate_token(&conn, &token) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Session expired or invalid token" })),
+        )
+            .into_response();
+    };
+
+    if !user_can_access_clipboard_workspace(&conn, &ws_id, &user.id) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "No access to this workspace" })),
+        )
+            .into_response();
+    }
+
+    let _ = conn.execute(
+        "DELETE FROM clipboard_text_items WHERE id = ?1 AND workspace_id = ?2",
+        params![item_id, ws_id],
+    );
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }

@@ -322,6 +322,14 @@ pub async fn chat_plain_llm(
 }
 
 pub async fn transcribe_audio_file(cfg: &AiMcpConfig, file_path: &str) -> Result<String, String> {
+    transcribe_audio_file_with_prompt(cfg, file_path, None).await
+}
+
+pub async fn transcribe_audio_file_with_prompt(
+    cfg: &AiMcpConfig,
+    file_path: &str,
+    prompt_hint: Option<&str>,
+) -> Result<String, String> {
     let bytes = std::fs::read(file_path).map_err(|e| format!("Failed to read audio: {e}"))?;
     let base = cfg.llm_base_url.trim_end_matches('/');
     if base.is_empty() || cfg.llm_api_key.trim().is_empty() {
@@ -343,6 +351,11 @@ pub async fn transcribe_audio_file(cfg: &AiMcpConfig, file_path: &str) -> Result
     body.extend_from_slice(
         format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n").as_bytes(),
     );
+    if let Some(p) = prompt_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{p}\r\n").as_bytes(),
+        );
+    }
     body.extend_from_slice(
         format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\nContent-Type: audio/ogg\r\n\r\n").as_bytes(),
     );
@@ -1649,6 +1662,7 @@ pub async fn raybot_transcribe_audio_base64(
     state: crate::runtime::State<'_, Arc<AppState>>,
     audio_base64: String,
     ext: Option<String>,
+    prompt: Option<String>,
 ) -> Result<String, String> {
     use base64::Engine as _;
 
@@ -1680,7 +1694,7 @@ pub async fn raybot_transcribe_audio_base64(
         final_ext
     ));
     std::fs::write(&tmp_path, &bytes).map_err(|e| format!("Failed to write temp audio: {e}"))?;
-    let res = transcribe_audio_file(&cfg, &tmp_path.to_string_lossy()).await;
+    let res = transcribe_audio_file_with_prompt(&cfg, &tmp_path.to_string_lossy(), prompt.as_deref()).await;
     let _ = std::fs::remove_file(&tmp_path);
     res
 }
