@@ -218,7 +218,11 @@ pub fn run() {
     let initial_magnet = extract_magnet_url(&initial_args);
     let is_system_agent = initial_args.iter().any(|a| a == "--system-agent");
     #[cfg(target_os = "windows")]
-    if !is_system_agent {
+    if is_system_agent {
+        let wv_dir = std::path::PathBuf::from(r"C:\ProgramData\Raydrop\WebView2System");
+        let _ = std::fs::create_dir_all(&wv_dir);
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &wv_dir);
+    } else {
         crate::win_service::mark_user_desktop_active();
     }
     let start_minimized = is_system_agent
@@ -555,6 +559,9 @@ pub fn run() {
                     let _ = main_win.set_icon(win_img);
                 }
                 if start_minimized {
+                    if is_system_agent {
+                        let _ = main_win.set_skip_taskbar(true);
+                    }
                     let _ = main_win.hide();
                 } else {
                     let _ = main_win.show();

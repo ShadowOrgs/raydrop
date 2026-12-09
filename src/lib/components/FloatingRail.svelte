@@ -7,6 +7,7 @@
     Users,
     Activity,
     ClipboardList,
+    ClipboardPaste,
     StickyNote,
     Wand2,
     Globe,
@@ -49,6 +50,7 @@
 
   const MORE_RAIL_ITEMS: RailItem[] = [
     { id: "clipboard", label: "Copy History", icon: ClipboardList },
+    { id: "copyeverywhere", label: "Copy Paste Everywhere", icon: ClipboardPaste },
     { id: "notes", label: "Notes & Lists", icon: StickyNote },
     { id: "converter", label: "File Converter", icon: Wand2 },
     { id: "webdebugger", label: "Web Debugger", icon: Globe },

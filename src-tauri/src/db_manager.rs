@@ -2632,7 +2632,7 @@ pub async fn dbm_test_connection(
             let bin = tools
                 .mysql_client
                 .as_deref()
-                .ok_or("mysql client belum terpasang. Install MySQL client/server terlebih dahulu.")?;
+                .ok_or("mysql client not installed. Please install MySQL/MariaDB client first.")?;
             let db_esc = conn.database_name.replace('\'', "''");
             let q = if conn.database_name.is_empty() {
                 "SELECT VERSION(), 1;".to_string()
@@ -2667,10 +2667,10 @@ pub async fn dbm_test_connection(
                 let db_exists = parts.get(1).and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0) > 0;
                 let latency_ms = start.elapsed().as_millis() as u64;
                 let msg = if conn.database_name.is_empty() || db_exists {
-                    format!("Koneksi berhasil! ({ver} • {latency_ms}ms)")
+                    format!("Connection successful! ({ver} • {latency_ms}ms)")
                 } else {
                     format!(
-                        "Terhubung ke {ver} ({latency_ms}ms), tapi database '{}' belum ada. Klik Create DB!",
+                        "Connected to {ver} ({latency_ms}ms), but database '{}' does not exist yet. Click Create DB!",
                         conn.database_name
                     )
                 };
@@ -2688,7 +2688,7 @@ pub async fn dbm_test_connection(
             let bin = tools
                 .psql_client
                 .as_deref()
-                .ok_or("psql client belum terpasang. Install PostgreSQL client/server terlebih dahulu.")?;
+                .ok_or("psql client not installed. Please install PostgreSQL client/server first.")?;
             let db_esc = conn.database_name.replace('\'', "''");
             let q = if conn.database_name.is_empty() {
                 "SELECT version(), 1;".to_string()
@@ -2730,10 +2730,10 @@ pub async fn dbm_test_connection(
                 let db_exists = parts.get(1).and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0) > 0;
                 let latency_ms = start.elapsed().as_millis() as u64;
                 let msg = if conn.database_name.is_empty() || db_exists {
-                    format!("Koneksi berhasil! ({ver} • {latency_ms}ms)")
+                    format!("Connection successful! ({ver} • {latency_ms}ms)")
                 } else {
                     format!(
-                        "Terhubung ke {ver} ({latency_ms}ms), tapi database '{}' belum ada. Klik Create DB!",
+                        "Connected to {ver} ({latency_ms}ms), but database '{}' does not exist yet. Click Create DB!",
                         conn.database_name
                     )
                 };
@@ -2749,16 +2749,16 @@ pub async fn dbm_test_connection(
         }
         "sqlite" => {
             if conn.database_name.is_empty() {
-                Err("Path file SQLite wajib diisi".to_string())
+                Err("SQLite file path is required".to_string())
             } else {
                 let p = std::path::PathBuf::from(&conn.database_name);
                 let exists = p.is_file();
                 let latency_ms = start.elapsed().as_millis() as u64;
                 let msg = if exists {
-                    format!("File SQLite ditemukan ({latency_ms}ms)")
+                    format!("SQLite file found ({latency_ms}ms)")
                 } else {
                     format!(
-                        "File SQLite '{}' belum ada. Klik Create DB untuk membuatnya!",
+                        "SQLite file '{}' does not exist yet. Click Create DB to create it!",
                         conn.database_name
                     )
                 };
@@ -2772,7 +2772,7 @@ pub async fn dbm_test_connection(
                 }))
             }
         }
-        other => Err(format!("Engine database tidak didukung: {other}")),
+        other => Err(format!("Unsupported database engine: {other}")),
     };
 
     drop(tunnel_handle);
@@ -2786,7 +2786,7 @@ pub async fn dbm_create_database(
 ) -> Result<String, String> {
     let conn = build_temp_conn_from_input(input);
     if conn.database_name.is_empty() {
-        return Err("Nama database wajib diisi terlebih dahulu.".to_string());
+        return Err("Database name is required.".to_string());
     }
     let tools = detect_tools_status(&state.db_manager);
     let (eff_host, eff_port, tunnel_handle) = maybe_open_ssh_tunnel(&state.db, &conn).await?;
@@ -2794,12 +2794,12 @@ pub async fn dbm_create_database(
     let result: Result<String, String> = match conn.db_type.as_str() {
         "mysql" | "mariadb" => {
             if conn.database_name.contains('`') || conn.database_name.contains(';') {
-                return Err("Nama database mengandung karakter tidak valid.".to_string());
+                return Err("Database name contains invalid characters.".to_string());
             }
             let bin = tools
                 .mysql_client
                 .as_deref()
-                .ok_or("mysql client belum terpasang. Install MySQL client/server terlebih dahulu.")?;
+                .ok_or("mysql client not installed. Please install MySQL/MariaDB client first.")?;
             let sql = format!(
                 "CREATE DATABASE IF NOT EXISTS `{}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;",
                 conn.database_name
@@ -2813,17 +2813,17 @@ pub async fn dbm_create_database(
             if !out.status.success() {
                 Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
             } else {
-                Ok(format!("Database MySQL '{}' berhasil dibuat / siap digunakan!", conn.database_name))
+                Ok(format!("MySQL database '{}' created / ready to use!", conn.database_name))
             }
         }
         "postgres" | "postgresql" => {
             if conn.database_name.contains('"') || conn.database_name.contains(';') {
-                return Err("Nama database mengandung karakter tidak valid.".to_string());
+                return Err("Database name contains invalid characters.".to_string());
             }
             let bin = tools
                 .psql_client
                 .as_deref()
-                .ok_or("psql client belum terpasang. Install PostgreSQL client/server terlebih dahulu.")?;
+                .ok_or("psql client not installed. Please install PostgreSQL client/server first.")?;
             let db_esc = conn.database_name.replace('\'', "''");
             let check_sql = format!("SELECT 1 FROM pg_database WHERE datname = '{db_esc}';");
             let mut chk = hidden_cmd(bin);
@@ -2848,7 +2848,7 @@ pub async fn dbm_create_database(
             if !chk_out.status.success() {
                 Err(String::from_utf8_lossy(&chk_out.stderr).trim().to_string())
             } else if String::from_utf8_lossy(&chk_out.stdout).trim() == "1" {
-                Ok(format!("Database PostgreSQL '{}' sudah ada dan siap digunakan!", conn.database_name))
+                Ok(format!("PostgreSQL database '{}' already exists and is ready!", conn.database_name))
             } else {
                 let create_sql = format!("CREATE DATABASE \"{}\";", conn.database_name);
                 let mut cmd = hidden_cmd(bin);
@@ -2871,7 +2871,7 @@ pub async fn dbm_create_database(
                 if !out.status.success() {
                     Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
                 } else {
-                    Ok(format!("Database PostgreSQL '{}' berhasil dibuat!", conn.database_name))
+                    Ok(format!("PostgreSQL database '{}' created successfully!", conn.database_name))
                 }
             }
         }
@@ -2883,11 +2883,11 @@ pub async fn dbm_create_database(
                 }
             }
             if !p.exists() {
-                std::fs::File::create(&p).map_err(|e| format!("Gagal membuat file SQLite: {e}"))?;
+                std::fs::File::create(&p).map_err(|e| format!("Failed to create SQLite file: {e}"))?;
             }
-            Ok(format!("Database SQLite '{}' berhasil dibuat!", conn.database_name))
+            Ok(format!("SQLite database '{}' created successfully!", conn.database_name))
         }
-        other => Err(format!("Engine database tidak didukung: {other}")),
+        other => Err(format!("Unsupported database engine: {other}")),
     };
 
     drop(tunnel_handle);

@@ -730,7 +730,7 @@
   async function createDbFromConfig(customInput?: any) {
     const payload = customInput || dbForm;
     if (!String(payload.database_name || "").trim()) {
-      const msg = "Isi Database Name terlebih dahulu.";
+      const msg = "Please enter a Database Name first.";
       if (!customInput) dbModalStatus = { ok: false, message: msg };
       notifyToast("Create DB", msg, "amber");
       return;
@@ -754,7 +754,7 @@
       if (!customInput) {
         dbModalStatus = { ok: false, message: err };
       }
-      notifyToast("Create DB Gagal", err, "rose", 6000);
+      notifyToast("Create DB Failed", err, "rose", 6000);
     } finally {
       dbCreateBusy = false;
     }
@@ -772,7 +772,7 @@
       });
       showDbModal = false;
       await loadDbOverview();
-      notifyToast("Database", "Config database berhasil disimpan", "emerald");
+      notifyToast("Database", "Database config saved", "emerald");
     } catch (e) {
       notifyToast("Error", String(e), "rose");
     }
@@ -1826,7 +1826,7 @@
               <div class="flex items-center gap-1">
                 <button
                   type="button"
-                  title="Create Database '{conn.database_name}' jika belum ada"
+                  title="Create Database '{conn.database_name}' if it does not exist"
                   disabled={dbCreateBusy}
                   on:click={() => createDbFromConfig(conn)}
                   class="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold cursor-pointer disabled:opacity-50"
@@ -2443,14 +2443,14 @@
             disabled={dbCreateBusy || !String(dbForm.database_name || "").trim()}
             on:click={() => createDbFromConfig()}
             class="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-semibold whitespace-nowrap cursor-pointer active:scale-95 disabled:opacity-40"
-            title="Buat database baru di server jika belum ada"
+            title="Create a new database on the server if it does not exist"
           >
             {dbCreateBusy ? "Creating..." : "+ Create DB"}
           </button>
         </div>
       </div>
       <div class="space-y-1">
-        <label for="db-ssh" class="text-[11px] text-slate-400 font-semibold">SSH Tunnel (Opsional)</label>
+        <label for="db-ssh" class="text-[11px] text-slate-400 font-semibold">SSH Tunnel (Optional)</label>
         <select id="db-ssh" bind:value={dbForm.ssh_server_id} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
           <option value="">Direct Connection (No SSH Tunnel)</option>
           {#each sshServers as s}<option value={s.id}>SSH Tunnel: {s.name} ({s.host})</option>{/each}
@@ -2466,7 +2466,7 @@
               on:click={() => createDbFromConfig()}
               class="mt-1.5 px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-bold text-[10px] cursor-pointer"
             >
-              Buat Database "{dbForm.database_name}" Sekarang
+              Create Database "{dbForm.database_name}" Now
             </button>
           {/if}
         </div>
@@ -2474,7 +2474,7 @@
       <div class="flex justify-end gap-2 pt-1">
         <button type="button" on:click={() => (showDbModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer active:scale-95">Cancel</button>
         <button type="button" disabled={dbTestBusy} on:click={testDbConnConfig} class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 text-cyan-300 font-semibold cursor-pointer active:scale-95 disabled:opacity-50">
-          {dbTestBusy ? "Testing..." : "Cek Koneksi"}
+          {dbTestBusy ? "Testing..." : "Test Connection"}
         </button>
         <button type="button" on:click={saveDbConn} class="px-3 py-1.5 rounded-xl bg-cyan-500 text-slate-950 font-bold cursor-pointer active:scale-95">Save</button>
       </div>

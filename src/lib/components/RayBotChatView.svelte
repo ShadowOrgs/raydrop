@@ -190,7 +190,11 @@
   let personaName = "RayBot";
   let personaAvatar = "";
   let personaModel = "";
-  let personaGender: "female" | "male" | "neutral" = "neutral";
+  const PERSONA_GENDER_KEY = "raydrop_persona_gender_v1";
+  let personaGender: "female" | "male" | "neutral" =
+    (typeof localStorage !== "undefined" &&
+      (localStorage.getItem(PERSONA_GENDER_KEY) as "female" | "male" | "neutral")) ||
+    "neutral";
   let targetDeviceId = "";
   let lastLoadedDeviceId: string | null = null;
   $: if (targetDeviceId !== lastLoadedDeviceId) {
@@ -374,6 +378,9 @@
     personaModel = cfg.llm_model || "";
     const g = (cfg.persona_gender || "neutral").toLowerCase();
     personaGender = g === "female" || g === "male" ? g : "neutral";
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(PERSONA_GENDER_KEY, personaGender);
+    }
   }
 
   let inputText = "";
@@ -446,6 +453,7 @@
   let setupLastHeard = "";
   let setupError = "";
   let setupSamples: string[] = [];
+  let setupVoiceLevels: number[] = new Array(24).fill(4);
   const MIN_ENROLL_SAMPLES = 3;
   const MAX_ENROLL_SAMPLES = 5;
 
@@ -672,10 +680,23 @@
     const maleHints = ["ardi", "andika", "male", "man"];
 
     if (gender === "female") {
-      return idVoices.find((v) => femaleHints.some((h) => v.name.toLowerCase().includes(h))) || idVoices[0];
+      // Never fall back to a male OS voice (e.g. Microsoft Andika) when female is selected
+      return (
+        idVoices.find(
+          (v) =>
+            femaleHints.some((h) => v.name.toLowerCase().includes(h)) &&
+            !maleHints.some((m) => v.name.toLowerCase().includes(m))
+        ) || null
+      );
     }
     if (gender === "male") {
-      return idVoices.find((v) => maleHints.some((h) => v.name.toLowerCase().includes(h))) || idVoices[0];
+      return (
+        idVoices.find(
+          (v) =>
+            maleHints.some((h) => v.name.toLowerCase().includes(h)) &&
+            !femaleHints.some((f) => v.name.toLowerCase().includes(f))
+        ) || null
+      );
     }
     return idVoices[0];
   }
@@ -683,6 +704,9 @@
   async function handleSetupGenderChange(e: Event) {
     const val = (e.currentTarget as HTMLSelectElement).value as "female" | "male" | "neutral";
     personaGender = val;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(PERSONA_GENDER_KEY, val);
+    }
     if (aiConfig) {
       await saveQuickAiConfig({ ...aiConfig, persona_gender: val });
     }
@@ -1042,6 +1066,15 @@
 
       wakeVadTimer = setInterval(() => {
         if (!heyRayEnabled && !(isVoiceSetupOpen && setupListening)) return;
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
+        const tracks = stream.getAudioTracks();
+        if (tracks.length === 0 || tracks.some((t) => t.readyState === "ended")) {
+          const setupMode = isVoiceSetupOpen && setupListening;
+          void startWhisperVadWakeLoop(setupMode);
+          return;
+        }
         analyser.getByteTimeDomainData(data);
         let sum = 0;
         for (let i = 0; i < data.length; i++) {
@@ -1049,6 +1082,10 @@
           sum += v * v;
         }
         const rms = Math.sqrt(sum / data.length);
+        if (isVoiceSetupOpen && setupListening) {
+          const norm = Math.min(100, Math.max(4, Math.round(rms * 550)));
+          setupVoiceLevels = [...setupVoiceLevels.slice(1), norm];
+        }
         const now = Date.now();
         const effectiveSilenceMs =
           wakeSilenceMs + (heyRayStatus === "armed" ? 500 : 0);
@@ -1299,10 +1336,32 @@
     }
   }
 
+  function healWakeEngineIfNeeded() {
+    if (!heyRayEnabled || $isInMeeting || recording || isVoiceSetupOpen) return;
+    if (wakeAudioCtx && wakeAudioCtx.state === "suspended") {
+      wakeAudioCtx.resume().catch(() => {});
+    }
+    if (heyRayMode === "whisper") {
+      const dead =
+        !wakeVadStream ||
+        wakeVadStream.getAudioTracks().length === 0 ||
+        wakeVadStream.getAudioTracks().some((t) => t.readyState === "ended");
+      if (dead || heyRayStatus === "off") {
+        startHeyRayEngine();
+      }
+    }
+  }
+
   onMount(() => {
     loadSessions(true);
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.getVoices();
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", healWakeEngineIfNeeded);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", healWakeEngineIfNeeded);
     }
     if (heyRayEnabled) {
       startHeyRayEngine();
@@ -1688,6 +1747,12 @@
   }
 
   onDestroy(() => {
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", healWakeEngineIfNeeded);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("focus", healWakeEngineIfNeeded);
+    }
     cancelVoiceRecord();
     stopHeyRayEngine();
     stopAllTtsPlayback();
@@ -1919,7 +1984,7 @@
           type="button"
           on:click={() => (mobileShowSidebar = true)}
           class="md:hidden p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 shrink-0 cursor-pointer"
-          title="Daftar Chat"
+          title="Chat List"
         >
           <MessageSquare class="w-4 h-4 text-cyan-400" />
         </button>
@@ -1973,7 +2038,7 @@
             type="button"
             on:click={openVoiceSetupModal}
             class="px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold cursor-pointer transition"
-            title="Setup & Uji Panggilan Suara ({activeWakeTrigger})"
+            title="Setup & Train Voice Wake ({activeWakeTrigger})"
           >
             Setup
           </button>
@@ -1984,7 +2049,7 @@
               class="p-1.5 rounded-lg border transition cursor-pointer {heyRayTtsEnabled
                 ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
                 : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:text-white'}"
-              title={heyRayTtsEnabled ? "Suara balasan TTS aktif (Klik untuk bisukan)" : "Suara balasan TTS nonaktif"}
+              title={heyRayTtsEnabled ? "TTS voice reply active (Click to mute)" : "TTS voice reply muted"}
             >
               {#if heyRayTtsEnabled}
                 <Volume2 class="w-3.5 h-3.5" />
@@ -2420,7 +2485,7 @@
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">
           <Radio class="w-4 h-4 text-emerald-400" />
-          <h3 class="text-sm font-bold text-white">Setup Panggilan Suara ({personaName})</h3>
+          <h3 class="text-sm font-bold text-white">Voice Wake Setup ({personaName})</h3>
         </div>
         <button
           type="button"
@@ -2432,51 +2497,54 @@
       </div>
 
       <p class="text-xs text-slate-300 leading-relaxed">
-        Ucapkan panggilan Anda (misal <span class="font-semibold text-emerald-300">"Hey {personaName}"</span>)
-        <strong>minimal 3x</strong> (maksimal 5x untuk akurasi terbaik). Setiap teks yang terdeteksi oleh STT otomatis disimpan sebagai trigger.
+        Speak your wake phrase (e.g. <span class="font-semibold text-emerald-300">"Hey {personaName}"</span>)
+        <strong>at least 3 times</strong> (up to 5x for best accuracy). Every detected STT variation is automatically saved as a trigger.
       </p>
 
       <div class="space-y-1.5">
-        <label class="text-[11px] font-semibold text-slate-300 block">
-          Daftar Trigger Aktif (otomatis bertambah dari latihan suara, pisah koma)
+        <label for="voice-setup-triggers" class="text-[11px] font-semibold text-slate-300 block">
+          Active Trigger Aliases (auto-learned from voice training, comma-separated)
         </label>
         <input
+          id="voice-setup-triggers"
           type="text"
           bind:value={setupTriggerInput}
-          placeholder="Contoh: Rimu, dirimu, harimu"
+          placeholder="e.g. Luna, hey luna, runa"
           class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-cyan-500"
         />
       </div>
 
       <div class="space-y-1.5">
-        <label class="text-[11px] font-semibold text-slate-300 block">
-          Suara &amp; Gender Persona ({personaName})
+        <label for="voice-setup-gender" class="text-[11px] font-semibold text-slate-300 block">
+          Persona Voice &amp; Gender ({personaName})
         </label>
         <div class="flex items-center gap-2">
           <select
+            id="voice-setup-gender"
             value={personaGender}
             on:change={handleSetupGenderChange}
             class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-cyan-500"
           >
-            <option value="neutral">Netral (Default)</option>
-            <option value="female">Cewek (Female)</option>
-            <option value="male">Cowok (Male)</option>
+            <option value="neutral">Neutral (Default)</option>
+            <option value="female">Female</option>
+            <option value="male">Male</option>
           </select>
           <button
             type="button"
-            on:click={() => speakWakeReply(`Halo, saya ${personaName}. Ada yang bisa saya bantu?`)}
+            on:click={() => speakWakeReply(`Hello, I am ${personaName}. How can I help you today?`)}
             class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-cyan-300 border border-slate-700 cursor-pointer shrink-0"
           >
-            Tes TTS
+            Test TTS
           </button>
         </div>
       </div>
 
       <div class="space-y-1.5">
-        <label class="text-[11px] font-semibold text-slate-300 block">
-          Batas Jeda Berpikir (Hening Sebelum Dikirim)
+        <label for="voice-setup-silence" class="text-[11px] font-semibold text-slate-300 block">
+          Thinking Pause Threshold (Silence Before Sending)
         </label>
         <select
+          id="voice-setup-silence"
           bind:value={wakeSilenceMs}
           on:change={() => {
             if (typeof localStorage !== "undefined") {
@@ -2485,10 +2553,10 @@
           }}
           class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-cyan-500"
         >
-          <option value={1500}>1.5 detik (Cepat / Kalimat Pendek)</option>
-          <option value={2500}>2.5 detik (Seimbang • Default)</option>
-          <option value={4000}>4.0 detik (Santai / Jeda Mikir)</option>
-          <option value={5500}>5.5 detik (Kalimat Panjang)</option>
+          <option value={1500}>1.5 sec (Fast / Short Commands)</option>
+          <option value={2500}>2.5 sec (Balanced • Default)</option>
+          <option value={4000}>4.0 sec (Relaxed / Thinking Pause)</option>
+          <option value={5500}>5.5 sec (Long Sentences)</option>
         </select>
       </div>
 
@@ -2499,13 +2567,13 @@
           <div class="min-w-0">
             <span class="text-xs font-semibold block {setupMatched ? 'text-emerald-300' : 'text-slate-300'}">
               {#if setupSamples.length >= MAX_ENROLL_SAMPLES}
-                5/5 Selesai! Semua variasi suara sudah tersimpan.
+                5/5 Complete! All voice variations saved.
               {:else if setupMatched}
-                {setupSamples.length}/5 Terkumpul (Siap disimpan, atau tambah hingga 5x)
+                {setupSamples.length}/5 Collected (Ready to save, or train up to 5x)
               {:else if setupListening}
-                Mendengarkan ({setupSamples.length}/3 minimal)... ucapkan "Hey {personaName}"
+                Listening ({setupSamples.length}/3 min)... say "Hey {personaName}"
               {:else}
-                Latih Suara ({setupSamples.length}/3 minimal, maks 5x)
+                Voice Training ({setupSamples.length}/3 min, max 5x)
               {/if}
             </span>
           </div>
@@ -2526,9 +2594,23 @@
                 ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
                 : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'}"
             >
-              {setupListening ? "Aktif..." : setupSamples.length >= MAX_ENROLL_SAMPLES ? "Latih Ulang" : "Mulai Latihan"}
+              {setupListening ? "Listening..." : setupSamples.length >= MAX_ENROLL_SAMPLES ? "Retrain" : "Start Training"}
             </button>
           </div>
+        </div>
+
+        <!-- Live Mic Audio Visualization Bars -->
+        <div class="h-9 rounded-lg bg-slate-900/90 border border-slate-800/90 px-2.5 flex items-center justify-center gap-1 overflow-hidden">
+          {#each setupVoiceLevels as lvl, i (i)}
+            <div
+              class="w-1 rounded-full transition-all duration-75 {setupListening
+                ? lvl > 25
+                  ? 'bg-emerald-400'
+                  : 'bg-cyan-500/70'
+                : 'bg-slate-700/60'}"
+              style="height: {setupListening ? Math.max(12, lvl) : 12}%;"
+            ></div>
+          {/each}
         </div>
 
         <!-- 5-step progress bars -->
@@ -2554,7 +2636,7 @@
 
         {#if setupLastHeard}
           <p class="text-[11px] text-slate-400">
-            Terdeteksi terakhir: <span class="text-slate-200 font-medium">"{setupLastHeard}"</span>
+            Last detected: <span class="text-slate-200 font-medium">"{setupLastHeard}"</span>
           </p>
         {/if}
         {#if setupError}
@@ -2568,7 +2650,7 @@
           on:click={closeVoiceSetupModal}
           class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 cursor-pointer"
         >
-          Batal
+          Cancel
         </button>
         <button
           type="button"
@@ -2576,7 +2658,7 @@
           on:click={saveAndEnableVerifiedVoice}
           class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-xs font-bold cursor-pointer transition"
         >
-          Simpan &amp; Aktifkan
+          Save &amp; Enable
         </button>
       </div>
     </div>
