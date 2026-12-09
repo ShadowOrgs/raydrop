@@ -511,6 +511,9 @@
   let activeSchedDb: DbConnection | null = null;
 
   let showDbModal = false;
+  let dbTestBusy = false;
+  let dbCreateBusy = false;
+  let dbModalStatus: { ok: boolean; server_ok?: boolean; db_exists?: boolean; message: string } | null = null;
   let dbForm = {
     id: "",
     group_id: "",
@@ -674,10 +677,98 @@
     }
   }
 
+  function defaultPortForDbType(t: string): number {
+    if (t === "postgres" || t === "postgresql") return 5432;
+    if (t === "sqlite") return 0;
+    return 3306;
+  }
+
+  function defaultUserForDbType(t: string): string {
+    if (t === "postgres" || t === "postgresql") return "postgres";
+    if (t === "sqlite") return "";
+    return "root";
+  }
+
+  function handleDbTypeChange(e: Event) {
+    const nextType = (e.currentTarget as HTMLSelectElement).value;
+    dbForm.db_type = nextType;
+    const curPort = Number(dbForm.port) || 0;
+    if (curPort === 0 || curPort === 3306 || curPort === 5432) {
+      dbForm.port = defaultPortForDbType(nextType);
+    }
+    const curUser = (dbForm.username || "").trim();
+    if (!curUser || curUser === "root" || curUser === "postgres") {
+      dbForm.username = defaultUserForDbType(nextType);
+    }
+  }
+
+  async function testDbConnConfig() {
+    dbTestBusy = true;
+    dbModalStatus = null;
+    try {
+      const res = await invoke<{
+        ok: boolean;
+        server_ok?: boolean;
+        db_exists?: boolean;
+        message: string;
+      }>("dbm_test_connection", {
+        input: {
+          ...dbForm,
+          id: dbForm.id || null,
+          port: Number(dbForm.port) || defaultPortForDbType(dbForm.db_type),
+          username: (dbForm.username || "").trim() || defaultUserForDbType(dbForm.db_type),
+        },
+      });
+      dbModalStatus = res;
+    } catch (e) {
+      dbModalStatus = { ok: false, message: String(e) };
+    } finally {
+      dbTestBusy = false;
+    }
+  }
+
+  async function createDbFromConfig(customInput?: any) {
+    const payload = customInput || dbForm;
+    if (!String(payload.database_name || "").trim()) {
+      const msg = "Isi Database Name terlebih dahulu.";
+      if (!customInput) dbModalStatus = { ok: false, message: msg };
+      notifyToast("Create DB", msg, "amber");
+      return;
+    }
+    dbCreateBusy = true;
+    try {
+      const msg = await invoke<string>("dbm_create_database", {
+        input: {
+          ...payload,
+          id: payload.id || null,
+          port: Number(payload.port) || defaultPortForDbType(payload.db_type),
+          username: (payload.username || "").trim() || defaultUserForDbType(payload.db_type),
+        },
+      });
+      if (!customInput) {
+        dbModalStatus = { ok: true, server_ok: true, db_exists: true, message: msg };
+      }
+      notifyToast("Create DB", msg, "emerald");
+    } catch (e) {
+      const err = String(e);
+      if (!customInput) {
+        dbModalStatus = { ok: false, message: err };
+      }
+      notifyToast("Create DB Gagal", err, "rose", 6000);
+    } finally {
+      dbCreateBusy = false;
+    }
+  }
+
   async function saveDbConn() {
     try {
       await invoke("dbm_save_connection", {
-        input: { ...dbForm, id: dbForm.id || null, port: Number(dbForm.port) || 3306 },
+        input: {
+          ...dbForm,
+          id: dbForm.id || null,
+          port: Number(dbForm.port) || defaultPortForDbType(dbForm.db_type),
+          username: (dbForm.username || "").trim() || defaultUserForDbType(dbForm.db_type),
+        },
       });
       showDbModal = false;
       await loadDbOverview();
@@ -1564,6 +1655,7 @@
                 admin_tool: "adminer",
                 backup_dir: "",
               };
+              dbModalStatus = null;
               showDbModal = true;
             }}
             class="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition active:scale-95"
@@ -1734,6 +1826,15 @@
               <div class="flex items-center gap-1">
                 <button
                   type="button"
+                  title="Create Database '{conn.database_name}' jika belum ada"
+                  disabled={dbCreateBusy}
+                  on:click={() => createDbFromConfig(conn)}
+                  class="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Create DB
+                </button>
+                <button
+                  type="button"
                   title="Share config ke user/device lain"
                   on:click={() =>
                     openShareConfigModal(
@@ -1750,6 +1851,7 @@
                   type="button"
                   on:click={() => {
                     dbForm = { ...conn };
+                    dbModalStatus = null;
                     showDbModal = true;
                   }}
                   class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
@@ -2297,7 +2399,7 @@
       <div class="grid grid-cols-2 gap-2">
         <div class="space-y-1">
           <label for="db-type" class="text-[11px] text-slate-400 font-semibold">Database Engine</label>
-          <select id="db-type" bind:value={dbForm.db_type} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+          <select id="db-type" value={dbForm.db_type} on:change={handleDbTypeChange} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
             <option value="mysql">MySQL / MariaDB</option>
             <option value="postgres">PostgreSQL</option>
             <option value="sqlite">SQLite</option>
@@ -2319,13 +2421,13 @@
         </div>
         <div class="space-y-1">
           <label for="db-port" class="text-[11px] text-slate-400 font-semibold">Port</label>
-          <input id="db-port" type="number" bind:value={dbForm.port} placeholder="3306" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+          <input id="db-port" type="number" bind:value={dbForm.port} placeholder={String(defaultPortForDbType(dbForm.db_type))} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
         </div>
       </div>
       <div class="grid grid-cols-2 gap-2">
         <div class="space-y-1">
           <label for="db-user" class="text-[11px] text-slate-400 font-semibold">Username</label>
-          <input id="db-user" type="text" bind:value={dbForm.username} placeholder="root" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+          <input id="db-user" type="text" bind:value={dbForm.username} placeholder={defaultUserForDbType(dbForm.db_type) || "username"} class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
         </div>
         <div class="space-y-1">
           <label for="db-pass" class="text-[11px] text-slate-400 font-semibold">Password</label>
@@ -2334,7 +2436,18 @@
       </div>
       <div class="space-y-1">
         <label for="db-dbname" class="text-[11px] text-slate-400 font-semibold">Database Name / SQLite Path</label>
-        <input id="db-dbname" type="text" bind:value={dbForm.database_name} placeholder="e.g. app_prod" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+        <div class="flex gap-2">
+          <input id="db-dbname" type="text" bind:value={dbForm.database_name} placeholder="e.g. app_prod" class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+          <button
+            type="button"
+            disabled={dbCreateBusy || !String(dbForm.database_name || "").trim()}
+            on:click={() => createDbFromConfig()}
+            class="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-semibold whitespace-nowrap cursor-pointer active:scale-95 disabled:opacity-40"
+            title="Buat database baru di server jika belum ada"
+          >
+            {dbCreateBusy ? "Creating..." : "+ Create DB"}
+          </button>
+        </div>
       </div>
       <div class="space-y-1">
         <label for="db-ssh" class="text-[11px] text-slate-400 font-semibold">SSH Tunnel (Opsional)</label>
@@ -2343,8 +2456,26 @@
           {#each sshServers as s}<option value={s.id}>SSH Tunnel: {s.name} ({s.host})</option>{/each}
         </select>
       </div>
+      {#if dbModalStatus}
+        <div class="p-2.5 rounded-xl border text-[11px] {dbModalStatus.ok ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200' : dbModalStatus.server_ok && !dbModalStatus.db_exists ? 'bg-amber-500/10 border-amber-500/40 text-amber-200' : 'bg-rose-500/10 border-rose-500/40 text-rose-200'}">
+          <p>{dbModalStatus.message}</p>
+          {#if dbModalStatus.server_ok && !dbModalStatus.db_exists && String(dbForm.database_name || "").trim()}
+            <button
+              type="button"
+              disabled={dbCreateBusy}
+              on:click={() => createDbFromConfig()}
+              class="mt-1.5 px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-bold text-[10px] cursor-pointer"
+            >
+              Buat Database "{dbForm.database_name}" Sekarang
+            </button>
+          {/if}
+        </div>
+      {/if}
       <div class="flex justify-end gap-2 pt-1">
         <button type="button" on:click={() => (showDbModal = false)} class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 cursor-pointer active:scale-95">Cancel</button>
+        <button type="button" disabled={dbTestBusy} on:click={testDbConnConfig} class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 text-cyan-300 font-semibold cursor-pointer active:scale-95 disabled:opacity-50">
+          {dbTestBusy ? "Testing..." : "Cek Koneksi"}
+        </button>
         <button type="button" on:click={saveDbConn} class="px-3 py-1.5 rounded-xl bg-cyan-500 text-slate-950 font-bold cursor-pointer active:scale-95">Save</button>
       </div>
     </div>

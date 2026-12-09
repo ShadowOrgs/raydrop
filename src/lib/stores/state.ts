@@ -58,6 +58,7 @@ export type MainTab =
   | 'contacts'
   | 'dashboard'
   | 'clipboard'
+  | 'copyeverywhere'
   | 'notes'
   | 'converter'
   | 'webdebugger'
@@ -73,3 +74,4 @@ export const activeMainTab = writable<MainTab>('transfers');
 export const activeChatPeerId = writable<string | null>(null);
 export const myRankExp = writable<number>(0);
 export const isDraggingFiles = writable<boolean>(false);
+export const cpeDroppedFiles = writable<string[]>([]);

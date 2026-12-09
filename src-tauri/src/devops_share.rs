@@ -141,9 +141,9 @@ fn save_shared_devops_item(db: &Database, item_type: &str, item: &Value) -> Resu
             let new_id = format!("upm_{}", uuid::Uuid::new_v4().simple());
             let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Shared Monitor");
             let monitor_type = item.get("monitor_type").and_then(|v| v.as_str()).unwrap_or("http");
-            let target = item.get("target").and_then(|v| v.as_str()).unwrap_or("");
-            let interval_minutes = item.get("interval_minutes").and_then(|v| v.as_i64()).unwrap_or(5);
-            let timeout_secs = item.get("timeout_secs").and_then(|v| v.as_i64()).unwrap_or(10);
+            let target = item.get("target").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let interval_minutes = item.get("interval_minutes").and_then(|v| v.as_i64()).unwrap_or(5).max(1);
+            let timeout_secs = item.get("timeout_secs").and_then(|v| v.as_i64()).unwrap_or(10).clamp(2, 60);
             let expected_status = item.get("expected_status").and_then(|v| v.as_i64()).unwrap_or(200);
             let enabled = if item.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true) { 1 } else { 0 };
             conn.execute(

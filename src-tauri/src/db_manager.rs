@@ -674,8 +674,16 @@ pub fn save_connection_db(db: &Database, input: SaveDbConnInput) -> Result<DbCon
     };
     let group_id = input.group_id.unwrap_or_default();
     let host = input.host.unwrap_or_else(|| "127.0.0.1".to_string());
-    let port = input.port.unwrap_or(default_port);
-    let username = input.username.unwrap_or_else(|| "root".to_string());
+    let port = input.port.filter(|p| *p > 0).unwrap_or(default_port);
+    let default_user = match db_type.as_str() {
+        "postgres" | "postgresql" => "postgres",
+        "sqlite" => "",
+        _ => "root",
+    };
+    let username = input
+        .username
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| default_user.to_string());
     let password = input.password.unwrap_or_default();
     let database_name = input.database_name.unwrap_or_default();
     let ssh_server_id = input.ssh_server_id.unwrap_or_default();
@@ -2572,4 +2580,316 @@ pub fn shutdown_local_db_servers(state: &DbManagerState) {
             }
         }
     }
+}
+
+fn build_temp_conn_from_input(input: SaveDbConnInput) -> DbConnection {
+    let db_type = input.db_type.trim().to_lowercase();
+    let default_port = match db_type.as_str() {
+        "postgres" | "postgresql" => 5432,
+        "sqlite" => 0,
+        _ => 3306,
+    };
+    let default_user = match db_type.as_str() {
+        "postgres" | "postgresql" => "postgres",
+        "sqlite" => "",
+        _ => "root",
+    };
+    DbConnection {
+        id: input.id.unwrap_or_default(),
+        group_id: input.group_id.unwrap_or_default(),
+        name: input.name,
+        db_type,
+        host: input
+            .host
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "127.0.0.1".to_string()),
+        port: input.port.filter(|p| *p > 0).unwrap_or(default_port),
+        username: input
+            .username
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_user.to_string()),
+        password: input.password.unwrap_or_default(),
+        database_name: input.database_name.unwrap_or_default().trim().to_string(),
+        ssh_server_id: input.ssh_server_id.unwrap_or_default(),
+        admin_tool: input.admin_tool.unwrap_or_else(|| "adminer".to_string()),
+        backup_dir: input.backup_dir.unwrap_or_default(),
+        created_at: 0,
+    }
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn dbm_test_connection(
+    state: State<'_, Arc<AppState>>,
+    input: SaveDbConnInput,
+) -> Result<serde_json::Value, String> {
+    let conn = build_temp_conn_from_input(input);
+    let tools = detect_tools_status(&state.db_manager);
+    let (eff_host, eff_port, tunnel_handle) = maybe_open_ssh_tunnel(&state.db, &conn).await?;
+    let start = std::time::Instant::now();
+
+    let result: Result<serde_json::Value, String> = match conn.db_type.as_str() {
+        "mysql" | "mariadb" => {
+            let bin = tools
+                .mysql_client
+                .as_deref()
+                .ok_or("mysql client belum terpasang. Install MySQL client/server terlebih dahulu.")?;
+            let db_esc = conn.database_name.replace('\'', "''");
+            let q = if conn.database_name.is_empty() {
+                "SELECT VERSION(), 1;".to_string()
+            } else {
+                format!(
+                    "SELECT VERSION(), (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = '{db_esc}');"
+                )
+            };
+            let mut cmd = hidden_cmd(bin);
+            cmd.args([
+                "-h",
+                &eff_host,
+                "-P",
+                &eff_port.to_string(),
+                "-u",
+                &conn.username,
+                "-N",
+                "-B",
+                "-e",
+                &q,
+            ]);
+            if !conn.password.is_empty() {
+                cmd.env("MYSQL_PWD", &conn.password);
+            }
+            let out = cmd.output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            } else {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let parts: Vec<&str> = text.trim().split('\t').collect();
+                let ver = parts.first().copied().unwrap_or("MySQL").trim().to_string();
+                let db_exists = parts.get(1).and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0) > 0;
+                let latency_ms = start.elapsed().as_millis() as u64;
+                let msg = if conn.database_name.is_empty() || db_exists {
+                    format!("Koneksi berhasil! ({ver} • {latency_ms}ms)")
+                } else {
+                    format!(
+                        "Terhubung ke {ver} ({latency_ms}ms), tapi database '{}' belum ada. Klik Create DB!",
+                        conn.database_name
+                    )
+                };
+                Ok(serde_json::json!({
+                    "ok": conn.database_name.is_empty() || db_exists,
+                    "server_ok": true,
+                    "db_exists": db_exists,
+                    "version": ver,
+                    "latency_ms": latency_ms,
+                    "message": msg,
+                }))
+            }
+        }
+        "postgres" | "postgresql" => {
+            let bin = tools
+                .psql_client
+                .as_deref()
+                .ok_or("psql client belum terpasang. Install PostgreSQL client/server terlebih dahulu.")?;
+            let db_esc = conn.database_name.replace('\'', "''");
+            let q = if conn.database_name.is_empty() {
+                "SELECT version(), 1;".to_string()
+            } else {
+                format!(
+                    "SELECT version(), (SELECT COUNT(*) FROM pg_database WHERE datname = '{db_esc}');"
+                )
+            };
+            let mut cmd = hidden_cmd(bin);
+            cmd.args([
+                "-h",
+                &eff_host,
+                "-p",
+                &eff_port.to_string(),
+                "-U",
+                &conn.username,
+                "-d",
+                "postgres",
+                "-t",
+                "-A",
+                "-F",
+                "|",
+                "-c",
+                &q,
+            ]);
+            if !conn.password.is_empty() {
+                cmd.env("PGPASSWORD", &conn.password);
+            }
+            let out = cmd.output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            } else {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let parts: Vec<&str> = text.trim().split('|').collect();
+                let ver = parts
+                    .first()
+                    .map(|v| v.split(',').next().unwrap_or(v).trim().to_string())
+                    .unwrap_or_else(|| "PostgreSQL".to_string());
+                let db_exists = parts.get(1).and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0) > 0;
+                let latency_ms = start.elapsed().as_millis() as u64;
+                let msg = if conn.database_name.is_empty() || db_exists {
+                    format!("Koneksi berhasil! ({ver} • {latency_ms}ms)")
+                } else {
+                    format!(
+                        "Terhubung ke {ver} ({latency_ms}ms), tapi database '{}' belum ada. Klik Create DB!",
+                        conn.database_name
+                    )
+                };
+                Ok(serde_json::json!({
+                    "ok": conn.database_name.is_empty() || db_exists,
+                    "server_ok": true,
+                    "db_exists": db_exists,
+                    "version": ver,
+                    "latency_ms": latency_ms,
+                    "message": msg,
+                }))
+            }
+        }
+        "sqlite" => {
+            if conn.database_name.is_empty() {
+                Err("Path file SQLite wajib diisi".to_string())
+            } else {
+                let p = std::path::PathBuf::from(&conn.database_name);
+                let exists = p.is_file();
+                let latency_ms = start.elapsed().as_millis() as u64;
+                let msg = if exists {
+                    format!("File SQLite ditemukan ({latency_ms}ms)")
+                } else {
+                    format!(
+                        "File SQLite '{}' belum ada. Klik Create DB untuk membuatnya!",
+                        conn.database_name
+                    )
+                };
+                Ok(serde_json::json!({
+                    "ok": exists,
+                    "server_ok": true,
+                    "db_exists": exists,
+                    "version": "SQLite",
+                    "latency_ms": latency_ms,
+                    "message": msg,
+                }))
+            }
+        }
+        other => Err(format!("Engine database tidak didukung: {other}")),
+    };
+
+    drop(tunnel_handle);
+    result
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn dbm_create_database(
+    state: State<'_, Arc<AppState>>,
+    input: SaveDbConnInput,
+) -> Result<String, String> {
+    let conn = build_temp_conn_from_input(input);
+    if conn.database_name.is_empty() {
+        return Err("Nama database wajib diisi terlebih dahulu.".to_string());
+    }
+    let tools = detect_tools_status(&state.db_manager);
+    let (eff_host, eff_port, tunnel_handle) = maybe_open_ssh_tunnel(&state.db, &conn).await?;
+
+    let result: Result<String, String> = match conn.db_type.as_str() {
+        "mysql" | "mariadb" => {
+            if conn.database_name.contains('`') || conn.database_name.contains(';') {
+                return Err("Nama database mengandung karakter tidak valid.".to_string());
+            }
+            let bin = tools
+                .mysql_client
+                .as_deref()
+                .ok_or("mysql client belum terpasang. Install MySQL client/server terlebih dahulu.")?;
+            let sql = format!(
+                "CREATE DATABASE IF NOT EXISTS `{}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;",
+                conn.database_name
+            );
+            let mut cmd = hidden_cmd(bin);
+            cmd.args(["-h", &eff_host, "-P", &eff_port.to_string(), "-u", &conn.username, "-e", &sql]);
+            if !conn.password.is_empty() {
+                cmd.env("MYSQL_PWD", &conn.password);
+            }
+            let out = cmd.output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            } else {
+                Ok(format!("Database MySQL '{}' berhasil dibuat / siap digunakan!", conn.database_name))
+            }
+        }
+        "postgres" | "postgresql" => {
+            if conn.database_name.contains('"') || conn.database_name.contains(';') {
+                return Err("Nama database mengandung karakter tidak valid.".to_string());
+            }
+            let bin = tools
+                .psql_client
+                .as_deref()
+                .ok_or("psql client belum terpasang. Install PostgreSQL client/server terlebih dahulu.")?;
+            let db_esc = conn.database_name.replace('\'', "''");
+            let check_sql = format!("SELECT 1 FROM pg_database WHERE datname = '{db_esc}';");
+            let mut chk = hidden_cmd(bin);
+            chk.args([
+                "-h",
+                &eff_host,
+                "-p",
+                &eff_port.to_string(),
+                "-U",
+                &conn.username,
+                "-d",
+                "postgres",
+                "-t",
+                "-A",
+                "-c",
+                &check_sql,
+            ]);
+            if !conn.password.is_empty() {
+                chk.env("PGPASSWORD", &conn.password);
+            }
+            let chk_out = chk.output().map_err(|e| e.to_string())?;
+            if !chk_out.status.success() {
+                Err(String::from_utf8_lossy(&chk_out.stderr).trim().to_string())
+            } else if String::from_utf8_lossy(&chk_out.stdout).trim() == "1" {
+                Ok(format!("Database PostgreSQL '{}' sudah ada dan siap digunakan!", conn.database_name))
+            } else {
+                let create_sql = format!("CREATE DATABASE \"{}\";", conn.database_name);
+                let mut cmd = hidden_cmd(bin);
+                cmd.args([
+                    "-h",
+                    &eff_host,
+                    "-p",
+                    &eff_port.to_string(),
+                    "-U",
+                    &conn.username,
+                    "-d",
+                    "postgres",
+                    "-c",
+                    &create_sql,
+                ]);
+                if !conn.password.is_empty() {
+                    cmd.env("PGPASSWORD", &conn.password);
+                }
+                let out = cmd.output().map_err(|e| e.to_string())?;
+                if !out.status.success() {
+                    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                } else {
+                    Ok(format!("Database PostgreSQL '{}' berhasil dibuat!", conn.database_name))
+                }
+            }
+        }
+        "sqlite" => {
+            let p = std::path::PathBuf::from(&conn.database_name);
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            if !p.exists() {
+                std::fs::File::create(&p).map_err(|e| format!("Gagal membuat file SQLite: {e}"))?;
+            }
+            Ok(format!("Database SQLite '{}' berhasil dibuat!", conn.database_name))
+        }
+        other => Err(format!("Engine database tidak didukung: {other}")),
+    };
+
+    drop(tunnel_handle);
+    result
 }

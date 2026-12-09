@@ -375,22 +375,43 @@ pub async fn run_single_uptime_check(
             Err(_) => ("down".to_string(), 0i64, "TCP connection timed out".to_string()),
         }
     } else {
-        let client = reqwest::Client::builder()
-            .connect_timeout(timeout)
-            .timeout(timeout)
-            .build();
-        match client {
-            Ok(c) => match c.get(mon.target.trim()).send().await {
-                Ok(resp) => {
-                    let code = resp.status().as_u16() as i64;
-                    if code == mon.expected_status || (mon.expected_status == 200 && (200..400).contains(&code)) {
-                        ("up".to_string(), code, String::new())
-                    } else {
-                        ("down".to_string(), code, format!("Unexpected HTTP {}", code))
-                    }
-                }
-                Err(e) => ("down".to_string(), 0i64, e.to_string()),
+        let raw_target = mon.target.trim();
+        let url_target = if raw_target.starts_with("http://") || raw_target.starts_with("https://") {
+            raw_target.to_string()
+        } else {
+            format!("https://{raw_target}")
+        };
+        let build_client = |no_proxy: bool| {
+            let mut b = reqwest::Client::builder()
+                .connect_timeout(timeout)
+                .timeout(timeout)
+                .danger_accept_invalid_certs(true)
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RaydropUptime/1.0");
+            if no_proxy {
+                b = b.no_proxy();
+            }
+            b.build()
+        };
+        let first_attempt = match build_client(false) {
+            Ok(c) => c.get(&url_target).send().await,
+            Err(e) => Err(e),
+        };
+        let final_attempt = match first_attempt {
+            Ok(resp) => Ok(resp),
+            Err(_) => match build_client(true) {
+                Ok(c2) => c2.get(&url_target).send().await,
+                Err(e2) => Err(e2),
             },
+        };
+        match final_attempt {
+            Ok(resp) => {
+                let code = resp.status().as_u16() as i64;
+                if code == mon.expected_status || (mon.expected_status == 200 && (200..400).contains(&code)) {
+                    ("up".to_string(), code, String::new())
+                } else {
+                    ("down".to_string(), code, format!("Unexpected HTTP {}", code))
+                }
+            }
             Err(e) => ("down".to_string(), 0i64, e.to_string()),
         }
     };

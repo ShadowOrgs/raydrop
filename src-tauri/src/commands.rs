@@ -5846,19 +5846,22 @@ pub async fn clipboard_download_to_downloads(
 
 #[tauri::command]
 pub async fn clipboard_copy_file_to_os(file_path: String) -> Result<(), String> {
-    let (kind, _) = cpe_guess_kind_and_mime(&file_path);
-    if kind == "image" {
-        if let Ok(img) = image::open(&file_path) {
-            let rgba = img.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                let img_data = arboard::ImageData {
-                    width: w as usize,
-                    height: h as usize,
-                    bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-                };
-                if cb.set_image(img_data).is_ok() {
-                    return Ok(());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let (kind, _) = cpe_guess_kind_and_mime(&file_path);
+        if kind == "image" {
+            if let Ok(img) = image::open(&file_path) {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let img_data = arboard::ImageData {
+                        width: w as usize,
+                        height: h as usize,
+                        bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+                    };
+                    if cb.set_image(img_data).is_ok() {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -5936,7 +5939,77 @@ pub async fn clipboard_copy_file_to_os(file_path: String) -> Result<(), String> 
         }
         return Ok(());
     }
-    #[cfg(not(target_os = "windows"))]
-    write_clipboard_content(&file_path)
+    #[cfg(all(not(target_os = "windows"), not(any(target_os = "android", target_os = "ios"))))]
+    return write_clipboard_content(&file_path);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = file_path;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn tts_speak_indonesian(text: String) -> Result<String, String> {
+    use base64::Engine as _;
+
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Err("Empty text".to_string());
+    }
+
+    // Split into <= 180 char chunks on word boundaries for Google TTS endpoint
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in clean.split_whitespace() {
+        if current.len() + word.len() + 1 > 175 && !current.is_empty() {
+            chunks.push(current.trim().to_string());
+            current.clear();
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_string());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut mp3_bytes: Vec<u8> = Vec::new();
+    for (idx, chunk) in chunks.into_iter().take(4).enumerate() {
+        let idx_str = idx.to_string();
+        let resp = client
+            .get("https://translate.google.com/translate_tts")
+            .query(&[
+                ("ie", "UTF-8"),
+                ("tl", "id"),
+                ("client", "tw-ob"),
+                ("idx", idx_str.as_str()),
+                ("q", chunk.as_str()),
+            ])
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            )
+            .header("Referer", "https://translate.google.com/")
+            .send()
+            .await
+            .map_err(|e| format!("TTS request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("TTS HTTP {}", resp.status()));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        mp3_bytes.extend_from_slice(&bytes);
+    }
+
+    if mp3_bytes.is_empty() {
+        return Err("Empty TTS audio".to_string());
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&mp3_bytes);
+    Ok(format!("data:audio/mpeg;base64,{b64}"))
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "raydrop",
   "private": true,
-  "version": "1.2.130",
+  "version": "1.2.131",
   "type": "module",
   "scripts": {
     "dev": "node scripts/tauri.mjs dev",

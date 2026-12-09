@@ -12,6 +12,7 @@ export interface CpeItem {
   kind: CpeItemKind;
   title: string;
   text?: string;
+  html?: string;
   file_name?: string;
   mime?: string;
   size_bytes?: number;
@@ -686,7 +687,12 @@ function signatureForImageB64(b64: string): string {
   return `img:${b64.length}:${b64.slice(0, 64)}:${b64.slice(-32)}`;
 }
 
-export async function addTextItem(text: string, existingId?: string, fromOsWatcher = false): Promise<CpeItem | null> {
+export async function addTextItem(
+  text: string,
+  existingId?: string,
+  fromOsWatcher = false,
+  html?: string
+): Promise<CpeItem | null> {
   const wsId = get(cpeActiveWorkspaceId);
   const now = Date.now();
   const s = get(appSettings);
@@ -696,6 +702,7 @@ export async function addTextItem(text: string, existingId?: string, fromOsWatch
     kind: 'text',
     title: makeTitleFromText(text),
     text,
+    html,
     author_name: getAuthorName(),
     user_id: s.user_id || undefined,
     device_id: s.device_id,

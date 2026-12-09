@@ -21,6 +21,7 @@
   import RemoteDesktopView from "./lib/components/RemoteDesktopView.svelte";
   import DashboardView from "./lib/components/DashboardView.svelte";
   import ClipboardHistoryView from "./lib/components/ClipboardHistoryView.svelte";
+  import CopyPasteEverywhereView from "./lib/components/CopyPasteEverywhereView.svelte";
   import NotesView from "./lib/components/NotesView.svelte";
   import ConverterView from "./lib/components/ConverterView.svelte";
   import WebDebuggerView from "./lib/components/WebDebuggerView.svelte";
@@ -83,6 +84,7 @@
     Laptop,
     Activity,
     ClipboardList,
+    ClipboardPaste,
     StickyNote,
     Wand2,
     LayoutGrid,
@@ -108,8 +110,10 @@
     activeMainTab,
     activeChatPeerId,
     isDraggingFiles,
+    cpeDroppedFiles,
     myRankExp,
   } from "./lib/stores/state";
+  import { initClipboardEverywhere } from "./lib/stores/clipboard_everywhere";
   import {
     fetchUnreadCounts,
     handleIncomingChatMessage,
@@ -178,6 +182,7 @@
     { id: "devices", label: "My Devices" },
     { id: "contacts", label: "Contacts" },
     { id: "clipboard", label: "Copy History" },
+    { id: "copyeverywhere", label: "Copy Everywhere" },
     { id: "notes", label: "Notes" },
     { id: "converter", label: "Converter" },
     { id: "skills", label: "AI Skills" },
@@ -811,7 +816,9 @@
               const currentTab = get(activeMainTab);
               const rSession = get(activeRemoteSession);
               const rStatus = get(remoteConnectionStatus);
-              if (
+              if (currentTab === "copyeverywhere") {
+                cpeDroppedFiles.set(droppedPaths);
+              } else if (
                 currentTab === "remote" &&
                 rStatus === "connected" &&
                 rSession?.isClient
@@ -842,6 +849,7 @@
         loadRemoteDesktopSettings(),
       ]);
       initRemoteDesktopListener();
+      initClipboardEverywhere().catch(() => {});
     } catch (err) {
       console.warn("App initialization warning:", err);
     } finally {
@@ -1203,7 +1211,26 @@
                 <div class="mt-2">
                   <div class="text-xs font-bold text-white">Copy History</div>
                   <div class="text-[10px] text-slate-300/75 truncate">
-                    Clipboard snippets
+                    Win+V local snippets
+                  </div>
+                </div>
+              </button>
+
+              <!-- Copy Paste Everywhere -->
+              <button
+                type="button"
+                on:click={() => activeMainTab.set("copyeverywhere")}
+                class="relative p-3.5 rounded-2xl bg-gradient-to-br from-blue-600/30 to-slate-900 border border-blue-500/45 text-left flex flex-col justify-between min-h-[100px] shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                <div
+                  class="w-9 h-9 rounded-xl bg-blue-500/20 border border-blue-400/40 flex items-center justify-center text-blue-300"
+                >
+                  <ClipboardPaste class="w-5 h-5" />
+                </div>
+                <div class="mt-2">
+                  <div class="text-xs font-bold text-white">Copy Everywhere</div>
+                  <div class="text-[10px] text-slate-300/75 truncate">
+                    Cross-device workspace
                   </div>
                 </div>
               </button>
@@ -1460,6 +1487,15 @@
               : 'hidden'}"
           >
             <ClipboardHistoryView active={$activeMainTab === "clipboard"} />
+          </div>
+        {/if}
+        {#if visitedTabs.copyeverywhere}
+          <div
+            class="h-full w-full {$activeMainTab === 'copyeverywhere'
+              ? 'flex flex-col'
+              : 'hidden'}"
+          >
+            <CopyPasteEverywhereView active={$activeMainTab === "copyeverywhere"} />
           </div>
         {/if}
         {#if visitedTabs.notes}

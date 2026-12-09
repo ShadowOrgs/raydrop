@@ -1698,3 +1698,125 @@ pub async fn raybot_transcribe_audio_base64(
     let _ = std::fs::remove_file(&tmp_path);
     res
 }
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn raybot_local_wake_detect(
+    wav_base64: String,
+    triggers: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine as _;
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (wav_base64, triggers);
+        return Ok(serde_json::json!({ "matched": false, "text": "", "confidence": 0.0 }));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let clean_b64 = wav_base64
+            .split(',')
+            .last()
+            .unwrap_or(&wav_base64)
+            .trim();
+        if clean_b64.is_empty() {
+            return Ok(serde_json::json!({ "matched": false, "text": "", "confidence": 0.0 }));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(clean_b64)
+            .map_err(|e| format!("Invalid WAV base64: {e}"))?;
+
+        let mut phrases: Vec<String> = Vec::new();
+        for raw in triggers {
+            let t = raw
+                .trim()
+                .to_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+                .collect::<String>()
+                .trim()
+                .to_string();
+            if t.is_empty() {
+                continue;
+            }
+            if !phrases.contains(&t) {
+                phrases.push(t.clone());
+            }
+            for prefix in ["hey ", "hai ", "hi ", "ok "] {
+                if !t.starts_with(prefix) {
+                    let p = format!("{prefix}{t}");
+                    if !phrases.contains(&p) {
+                        phrases.push(p);
+                    }
+                }
+            }
+        }
+        if phrases.is_empty() {
+            phrases.push("hey ray".to_string());
+        }
+
+        let tmp_wav = std::env::temp_dir().join(format!(
+            "raybot_local_wake_{}.wav",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(&tmp_wav, &bytes).map_err(|e| format!("Failed to write temp WAV: {e}"))?;
+
+        let wav_path_str = tmp_wav.to_string_lossy().replace('\'', "''");
+        let choices_ps = phrases
+            .iter()
+            .map(|p| format!("'{}'", p.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(",");
+
+        let ps_script = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+$recs = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
+if ($recs.Count -eq 0) {{ Write-Output '{{"matched":false,"text":"","confidence":0}}'; exit 0 }}
+$eng = New-Object System.Speech.Recognition.SpeechRecognitionEngine($recs[0])
+$choices = New-Object System.Speech.Recognition.Choices(@({choices_ps}))
+$gb = New-Object System.Speech.Recognition.GrammarBuilder($choices)
+$wakeGrammar = New-Object System.Speech.Recognition.Grammar($gb)
+$wakeGrammar.Name = 'wake'
+$dictGrammar = New-Object System.Speech.Recognition.DictationGrammar
+$dictGrammar.Name = 'dictation'
+$eng.LoadGrammar($wakeGrammar)
+$eng.LoadGrammar($dictGrammar)
+$eng.SetInputToWaveFile('{wav_path_str}')
+$res = $eng.Recognize([TimeSpan]::FromSeconds(4))
+$eng.Dispose()
+if ($null -eq $res) {{
+  Write-Output '{{"matched":false,"text":"","confidence":0}}'
+}} else {{
+  $isWake = ($res.Grammar.Name -eq 'wake') -and ($res.Confidence -ge 0.42)
+  $obj = @{{ matched = [bool]$isWake; text = [string]$res.Text; confidence = [double]$res.Confidence }}
+  $obj | ConvertTo-Json -Compress
+}}
+"#
+        );
+
+        let wav_cleanup = tmp_wav.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let mut cmd = std::process::Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+                .creation_flags(CREATE_NO_WINDOW);
+            let out = cmd.output();
+            let _ = std::fs::remove_file(&wav_cleanup);
+            out
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Local STT process failed: {e}"))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if let Some(last_line) = stdout.lines().last() {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(last_line) {
+                return Ok(parsed);
+            }
+        }
+        Ok(serde_json::json!({ "matched": false, "text": "", "confidence": 0.0 }))
+    }
+}

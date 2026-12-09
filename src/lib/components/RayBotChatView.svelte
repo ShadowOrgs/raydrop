@@ -625,38 +625,59 @@
       .replace(/`([^`]+)`/g, "$1")
       .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/[#>*_~|-]+/g, " ")
+      .replace(/https?:\/\/\S+/gi, "")
+      .replace(
+        /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2300}-\u{23FF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}]/gu,
+        " "
+      )
+      .replace(/[#>*_~|`•·]+/g, " ")
       .replace(/\s+/g, " ")
       .trim()
-      .slice(0, 400);
+      .slice(0, 450);
   }
 
-  function pickVoiceForGender(gender: "female" | "male" | "neutral"): SpeechSynthesisVoice | null {
+  let activeTtsAudio: HTMLAudioElement | null = null;
+
+  function stopAllTtsPlayback() {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
+    if (activeTtsAudio) {
+      try {
+        activeTtsAudio.pause();
+        activeTtsAudio.src = "";
+      } catch {}
+      activeTtsAudio = null;
+    }
+  }
+
+  function pickIndonesianVoice(gender: "female" | "male" | "neutral"): SpeechSynthesisVoice | null {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
     const voices = window.speechSynthesis.getVoices() || [];
     if (voices.length === 0) return null;
 
-    const femaleHints = ["gadis", "damayanti", "siti", "putri", "zira", "aria", "jenny", "samantha", "victoria", "karen", "female", "woman", "google bahasa indonesia"];
-    const maleHints = ["ardi", "andika", "david", "mark", "guy", "ryan", "daniel", "alex", "male", "man"];
+    const idVoices = voices.filter(
+      (v) =>
+        v.lang.toLowerCase().startsWith("id") ||
+        v.name.toLowerCase().includes("indonesia") ||
+        v.name.toLowerCase().includes("gadis") ||
+        v.name.toLowerCase().includes("ardi") ||
+        v.name.toLowerCase().includes("damayanti")
+    );
+    if (idVoices.length === 0) return null;
 
-    const idVoices = voices.filter((v) => v.lang.toLowerCase().startsWith("id"));
-    const pool = idVoices.length > 0 ? idVoices : voices;
+    const femaleHints = ["gadis", "damayanti", "siti", "putri", "female", "woman", "google bahasa indonesia"];
+    const maleHints = ["ardi", "andika", "male", "man"];
 
     if (gender === "female") {
-      return (
-        pool.find((v) => femaleHints.some((h) => v.name.toLowerCase().includes(h))) ||
-        voices.find((v) => femaleHints.some((h) => v.name.toLowerCase().includes(h))) ||
-        pool[0]
-      );
+      return idVoices.find((v) => femaleHints.some((h) => v.name.toLowerCase().includes(h))) || idVoices[0];
     }
     if (gender === "male") {
-      return (
-        pool.find((v) => maleHints.some((h) => v.name.toLowerCase().includes(h))) ||
-        voices.find((v) => maleHints.some((h) => v.name.toLowerCase().includes(h))) ||
-        pool[0]
-      );
+      return idVoices.find((v) => maleHints.some((h) => v.name.toLowerCase().includes(h))) || idVoices[0];
     }
-    return pool[0] || voices[0];
+    return idVoices[0];
   }
 
   async function handleSetupGenderChange(e: Event) {
@@ -667,39 +688,68 @@
     }
   }
 
-  function speakWakeReply(rawText: string) {
-    if (!heyRayTtsEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) {
-      return;
-    }
+  async function speakWakeReply(rawText: string) {
+    if (!heyRayTtsEnabled) return;
     const clean = stripMarkdownForSpeech(rawText);
     if (!clean) return;
+
+    stopAllTtsPlayback();
+    heyRayStatus = "speaking";
+
+    const finishSpeaking = (armFollowUp: boolean) => {
+      if (!heyRayEnabled) return;
+      if (armFollowUp) {
+        wakeArmedUntil = Date.now() + 8_000;
+        heyRayStatus = "armed";
+        if (wakeArmTimer) clearTimeout(wakeArmTimer);
+        wakeArmTimer = setTimeout(() => {
+          if (heyRayEnabled && heyRayStatus === "armed") {
+            heyRayStatus = "standby";
+          }
+        }, 8_000);
+      } else {
+        heyRayStatus = Date.now() < wakeArmedUntil ? "armed" : "standby";
+      }
+    };
+
+    const idVoice = pickIndonesianVoice(personaGender);
+    if (!idVoice) {
+      try {
+        const audioDataUrl = await invoke<string>("tts_speak_indonesian", { text: clean });
+        const audio = new Audio(audioDataUrl);
+        activeTtsAudio = audio;
+        audio.playbackRate = personaGender === "female" ? 1.03 : personaGender === "male" ? 0.94 : 1.0;
+        const safetyTimer = setTimeout(() => finishSpeaking(true), Math.min(35_000, Math.max(6_000, clean.length * 110)));
+        audio.onended = () => {
+          clearTimeout(safetyTimer);
+          if (activeTtsAudio === audio) activeTtsAudio = null;
+          finishSpeaking(true);
+        };
+        audio.onerror = () => {
+          clearTimeout(safetyTimer);
+          if (activeTtsAudio === audio) activeTtsAudio = null;
+          finishSpeaking(false);
+        };
+        await audio.play();
+        return;
+      } catch (err) {
+        console.warn("[TTS] Indonesian backend TTS fallback error:", err);
+      }
+    }
+
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      finishSpeaking(false);
+      return;
+    }
+
     try {
-      window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(clean);
-      utter.lang = "id-ID";
+      utter.lang = idVoice?.lang || "id-ID";
       utter.rate = 1.05;
-      const chosenVoice = pickVoiceForGender(personaGender);
-      if (chosenVoice) {
-        utter.voice = chosenVoice;
-        utter.lang = chosenVoice.lang || "id-ID";
+      if (idVoice) {
+        utter.voice = idVoice;
       }
       utter.pitch = personaGender === "female" ? 1.15 : personaGender === "male" ? 0.86 : 1.0;
-      heyRayStatus = "speaking";
-      const finishSpeaking = (armFollowUp: boolean) => {
-        if (!heyRayEnabled) return;
-        if (armFollowUp) {
-          wakeArmedUntil = Date.now() + 8_000;
-          heyRayStatus = "armed";
-          if (wakeArmTimer) clearTimeout(wakeArmTimer);
-          wakeArmTimer = setTimeout(() => {
-            if (heyRayEnabled && heyRayStatus === "armed") {
-              heyRayStatus = "standby";
-            }
-          }, 8_000);
-        } else {
-          heyRayStatus = Date.now() < wakeArmedUntil ? "armed" : "standby";
-        }
-      };
       const ttsSafetyTimer = setTimeout(() => finishSpeaking(true), Math.min(28_000, Math.max(5_000, clean.length * 95)));
       utter.onend = () => {
         clearTimeout(ttsSafetyTimer);
@@ -710,13 +760,19 @@
         finishSpeaking(false);
       };
       window.speechSynthesis.speak(utter);
-    } catch {}
+    } catch {
+      finishSpeaking(false);
+    }
   }
 
   async function handleWakeTranscript(rawTranscript: string) {
     const clean = rawTranscript.trim();
     if (!clean || recording || sending || wakeBusy) return;
-    if (typeof window !== "undefined" && window.speechSynthesis?.speaking) return;
+    if (
+      (typeof window !== "undefined" && window.speechSynthesis?.speaking) ||
+      (activeTtsAudio && !activeTtsAudio.paused)
+    )
+      return;
 
     if (isVoiceSetupOpen && setupListening) {
       setupLastHeard = clean;
@@ -839,14 +895,60 @@
     heyRayStatus = "off";
   }
 
+  async function blobToWavBase64(blob: Blob): Promise<string> {
+    const arr = await blob.arrayBuffer();
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+    const tmpCtx = new Ctx();
+    try {
+      const decoded = await tmpCtx.decodeAudioData(arr);
+      const targetRate = 16000;
+      const frameCount = Math.max(1, Math.floor(decoded.duration * targetRate));
+      const offline = new OfflineAudioContext(1, frameCount, targetRate);
+      const src = offline.createBufferSource();
+      src.buffer = decoded;
+      src.connect(offline.destination);
+      src.start(0);
+      const rendered = await offline.startRendering();
+      const samples = rendered.getChannelData(0);
+      const wavBuf = new ArrayBuffer(44 + samples.length * 2);
+      const view = new DataView(wavBuf);
+      const writeStr = (off: number, s: string) => {
+        for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+      };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + samples.length * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, targetRate, true);
+      view.setUint32(28, targetRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, samples.length * 2, true);
+      let offset = 44;
+      for (let i = 0; i < samples.length; i++, offset += 2) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      }
+      const bytes = new Uint8Array(wavBuf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      return btoa(bin);
+    } finally {
+      tmpCtx.close().catch(() => {});
+    }
+  }
+
   async function startWhisperVadWakeLoop(forSetup = false) {
     stopHeyRayEngine();
     if (!heyRayEnabled && !forSetup) return;
     heyRayMode = "whisper";
     if (!forSetup) heyRayStatus = "standby";
-    if (heyRayEnabled) {
-      stopHeyRayEngine();
-    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!heyRayEnabled && !forSetup) {
@@ -868,7 +970,11 @@
 
       const startBurst = () => {
         if (wakeVadRecorder || recording || sending || wakeBusy) return;
-        if (typeof window !== "undefined" && window.speechSynthesis?.speaking) return;
+        if (
+      (typeof window !== "undefined" && window.speechSynthesis?.speaking) ||
+      (activeTtsAudio && !activeTtsAudio.paused)
+    )
+      return;
         wakeVadChunks = [];
         const rec = new MediaRecorder(stream);
         wakeVadRecorder = rec;
@@ -882,13 +988,39 @@
           wakeVadChunks = [];
           if ((!heyRayEnabled && !(isVoiceSetupOpen && setupListening)) || chunks.length === 0 || dur < 450) return;
           const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
-          const b64: string = await new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(String(reader.result || ""));
-            reader.readAsDataURL(blob);
-          });
-          if (!b64) return;
           try {
+            // In normal standby (not armed, not setup), use 0-token local Windows STT first!
+            if (!forSetup && heyRayStatus !== "armed") {
+              const wavB64 = await blobToWavBase64(blob);
+              const triggerList = (setupTriggerInput || activeWakeTrigger || "ray")
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const localRes = await invoke<{
+                matched?: boolean;
+                text?: string;
+                confidence?: number;
+              }>("raybot_local_wake_detect", {
+                wavBase64: wavB64,
+                triggers: triggerList,
+              });
+              if (!localRes?.matched) {
+                return; // Room chatter / unrelated speech -> 0 API tokens spent
+              }
+              // Short wake phrase only ("Hey Rimu"): arm immediately with 0 API tokens!
+              if (dur < 2200) {
+                const primary = triggerList[0] || activeWakeTrigger || "ray";
+                await handleWakeTranscript(`hey ${primary}`);
+                return;
+              }
+            }
+
+            const b64: string = await new Promise((resolve) => {
+              const reader = new FileReader();
+              reader.onloadend = () => resolve(String(reader.result || ""));
+              reader.readAsDataURL(blob);
+            });
+            if (!b64) return;
             const promptHint = setupTriggerInput
               ? `Hey ${setupTriggerInput.split(",")[0].trim()}, ${setupTriggerInput}`
               : `Hey ${activeWakeTrigger}`;
@@ -901,7 +1033,7 @@
               await handleWakeTranscript(transcript);
             }
           } catch (e) {
-            console.warn("Hey Ray Whisper STT error:", e);
+            console.warn("Hey Ray STT error:", e);
           }
         };
         speechStartedAt = Date.now();
@@ -975,14 +1107,7 @@
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
     if (!SpeechRecognitionCtor) {
-      if (forSetup) {
-        void startWhisperVadWakeLoop(true);
-      } else {
-        heyRayEnabled = false;
-        if (typeof localStorage !== "undefined") localStorage.setItem(HEY_RAY_STORAGE_KEY, "false");
-        errorMsg =
-          "Web Speech API tidak tersedia di WebView ini. Standby dinonaktifkan agar kuota Whisper API tidak terpakai saat ngobrol/meeting.";
-      }
+      void startWhisperVadWakeLoop(forSetup);
       return;
     }
 
@@ -1028,16 +1153,7 @@
     rec.onerror = (ev: any) => {
       const err = String(ev?.error || "");
       if (err === "service-not-allowed" || err === "network" || err === "not-allowed") {
-        if (forSetup) {
-          void startWhisperVadWakeLoop(true);
-        } else {
-          // Never burn paid Whisper API tokens on continuous room/meeting chatter!
-          stopHeyRayEngine();
-          heyRayEnabled = false;
-          if (typeof localStorage !== "undefined") localStorage.setItem(HEY_RAY_STORAGE_KEY, "false");
-          errorMsg =
-            "Web Speech API tidak tersedia/diblokir. Standby otomatis dimatikan agar tidak menghabiskan token Whisper API saat meeting/ngobrol.";
-        }
+        void startWhisperVadWakeLoop(forSetup);
       }
     };
 
@@ -1059,13 +1175,7 @@
     try {
       rec.start();
     } catch {
-      if (forSetup) {
-        void startWhisperVadWakeLoop(true);
-      } else {
-        stopHeyRayEngine();
-        heyRayEnabled = false;
-        if (typeof localStorage !== "undefined") localStorage.setItem(HEY_RAY_STORAGE_KEY, "false");
-      }
+      void startWhisperVadWakeLoop(forSetup);
     }
   }
 
@@ -1580,9 +1690,7 @@
   onDestroy(() => {
     cancelVoiceRecord();
     stopHeyRayEngine();
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    stopAllTtsPlayback();
   });
 
   function removeAttachment(idx: number) {
