@@ -183,8 +183,11 @@ soundMicPassthrough.subscribe((v) => {
   }
 });
 
+let passthroughGen = 0;
+
 // Live Mic -> Virtual Cable Passthrough
 export function stopMicPassthrough() {
+  passthroughGen += 1;
   if (micPassthroughAudio) {
     try {
       micPassthroughAudio.pause();
@@ -201,9 +204,11 @@ export function stopMicPassthrough() {
 
 export async function restartMicPassthrough() {
   if (voiceChangerActiveGuard?.()) {
+    stopMicPassthrough();
     return;
   }
   stopMicPassthrough();
+  const myGen = ++passthroughGen;
   if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
   const micOutId = get(soundMicOutputDeviceId);
   if (!micOutId) {
@@ -212,7 +217,7 @@ export async function restartMicPassthrough() {
   }
   try {
     const realMicId = get(soundRealMicDeviceId);
-    micStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: realMicId
         ? {
             deviceId: { exact: realMicId },
@@ -226,16 +231,34 @@ export async function restartMicPassthrough() {
             autoGainControl: false,
           },
     });
+    if (myGen !== passthroughGen || voiceChangerActiveGuard?.()) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    micStream = stream;
     const el = new Audio() as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
     el.srcObject = micStream;
     el.volume = 1.0;
     if (typeof el.setSinkId === "function") {
       await el.setSinkId(micOutId);
     }
+    if (myGen !== passthroughGen || voiceChangerActiveGuard?.()) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
     await el.play();
+    if (myGen !== passthroughGen || voiceChangerActiveGuard?.()) {
+      try {
+        el.pause();
+        el.srcObject = null;
+      } catch {}
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
     micPassthroughAudio = el;
     micPassthroughStatus.set("active");
   } catch (err) {
+    if (myGen !== passthroughGen) return;
     console.warn("Mic passthrough failed:", err);
     stopMicPassthrough();
     micPassthroughStatus.set("error");

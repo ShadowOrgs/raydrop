@@ -317,8 +317,8 @@ class RaydropPitchShifterProcessor extends AudioWorkletProcessor {
   }
   constructor() {
     super();
-    this.bufSize = 4096;
-    this.grainSize = 1800;
+    this.bufSize = 2048;
+    this.grainSize = 960;
     this.buf = new Float32Array(this.bufSize);
     this.writeIdx = 0;
     this.phase = 0;
@@ -710,8 +710,20 @@ export async function startVoiceChangerPipeline() {
     vcMicStream = stream;
 
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    const ctx = new AudioCtx({ latencyHint: "interactive" });
+    let directCableSinkUsed = false;
+    let ctx: AudioContext & { setSinkId?: (id: string) => Promise<void> };
+    if (micOutId) {
+      try {
+        ctx = new AudioCtx({ latencyHint: "interactive", sinkId: micOutId } as any);
+        directCableSinkUsed = true;
+      } catch {
+        ctx = new AudioCtx({ latencyHint: "interactive" });
+      }
+    } else {
+      ctx = new AudioCtx({ latencyHint: "interactive" });
+    }
     vcAudioCtx = ctx;
+    stopMicPassthrough();
 
     if (!vcWorkletUrl) {
       const blob = new Blob([PITCH_WORKLET_CODE], { type: "application/javascript" });
@@ -793,14 +805,27 @@ export async function startVoiceChangerPipeline() {
     applyLiveDspParams();
 
     if (micOutId) {
-      const cableEl = new Audio() as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
-      cableEl.srcObject = dest.stream;
-      cableEl.volume = 1.0;
-      if (typeof cableEl.setSinkId === "function") {
-        await cableEl.setSinkId(micOutId);
+      if (directCableSinkUsed) {
+        vcAnalyser.connect(ctx.destination);
+      } else if (typeof ctx.setSinkId === "function") {
+        try {
+          await ctx.setSinkId(micOutId);
+          vcAnalyser.connect(ctx.destination);
+          directCableSinkUsed = true;
+        } catch {
+          directCableSinkUsed = false;
+        }
       }
-      await cableEl.play();
-      vcCableAudio = cableEl;
+      if (!directCableSinkUsed) {
+        const cableEl = new Audio() as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+        cableEl.srcObject = dest.stream;
+        cableEl.volume = 1.0;
+        if (typeof cableEl.setSinkId === "function") {
+          await cableEl.setSinkId(micOutId);
+        }
+        await cableEl.play();
+        vcCableAudio = cableEl;
+      }
       micPassthroughStatus.set("active");
     }
 
