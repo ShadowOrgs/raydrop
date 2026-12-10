@@ -1107,6 +1107,16 @@
     });
   }
 
+  function getVideoNormalizedCoords(e: MouseEvent): { x: number; y: number } | null {
+    if (!videoEl) return null;
+    const rect = videoEl.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+    };
+  }
+
   function handleMouseDown(e: MouseEvent) {
     if (!isClientConnected || isSyntheticMouseAfterTouch()) return;
     resumeClientAudio();
@@ -1115,10 +1125,15 @@
     }
     const button =
       e.button === 0 ? "left" : e.button === 2 ? "right" : "middle";
+    const coords =
+      $remoteSessionMode === "game" && document.pointerLockElement === videoCanvasWrapEl
+        ? null
+        : getVideoNormalizedCoords(e);
     sendInputToHost({
       t: "mc",
       b: button,
       a: "down",
+      ...(coords ? { x: coords.x, y: coords.y } : {}),
       alt: e.altKey,
       ctrl: e.ctrlKey,
       shift: e.shiftKey,
@@ -1130,10 +1145,15 @@
     if (!isClientConnected || isSyntheticMouseAfterTouch()) return;
     const button =
       e.button === 0 ? "left" : e.button === 2 ? "right" : "middle";
+    const coords =
+      $remoteSessionMode === "game" && document.pointerLockElement === videoCanvasWrapEl
+        ? null
+        : getVideoNormalizedCoords(e);
     sendInputToHost({
       t: "mc",
       b: button,
       a: "up",
+      ...(coords ? { x: coords.x, y: coords.y } : {}),
       alt: e.altKey,
       ctrl: e.ctrlKey,
       shift: e.shiftKey,

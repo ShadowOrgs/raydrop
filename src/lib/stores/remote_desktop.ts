@@ -298,8 +298,8 @@ export function initRemoteDesktopListener() {
   raydropApi.listenEvent<string>('host_audio_chunk', (b64) => {
     const sess = get(activeRemoteSession);
     if (sess?.isHost && activeDataChannel && activeDataChannel.readyState === 'open' && b64) {
-      // Drop stale audio frames if DataChannel is congested so input & audio don't build multi-second lag
-      if (activeDataChannel.bufferedAmount > 256 * 1024) return;
+      // Drop stale audio frames early so mouse clicks & keys never wait behind audio on WAN
+      if (activeDataChannel.bufferedAmount > 48 * 1024) return;
       try {
         activeDataChannel.send(JSON.stringify({ t: 'aud', d: b64 }));
       } catch (_) { }
@@ -423,7 +423,7 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
     await raydropApi.stopNativeScreenCapture().catch(() => { });
     await raydropApi.startNativeScreenCapture();
     const stream = nativeCanvasEl.captureStream(30);
-    // Keep canvas stream alive during static desktop frames so WebRTC FPS never drops to 0
+    // Keep canvas stream alive during static desktop frames without burning encoder CPU
     const keepAliveTimer = setInterval(() => {
       if (!nativeCanvasEl || !nativeCanvasCtx || pendingFrameDraw || nativeCanvasEl.width === 0) return;
       if (stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
@@ -431,7 +431,7 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
         return;
       }
       nativeCanvasCtx.drawImage(nativeCanvasEl, 0, 0);
-    }, 100);
+    }, 750);
     return stream;
   } catch (err) {
     console.warn('Native zero-prompt screen capture unavailable, falling back to browser picker:', err);
@@ -901,11 +901,11 @@ async function setupHostPeerConnection(
     pc.addTrack(audioTrack, stream);
   }
 
-  // Prefer H264 -> VP9 -> VP8 -> AV1 for broadest cross-device WebRTC compatibility
+  // Prefer AV1 -> VP9 -> H264 -> VP8 (AV1 compresses desktop UI/text ~40-50% smaller over WAN)
   try {
     const caps = RTCRtpSender.getCapabilities?.('video');
     if (caps?.codecs) {
-      const preferredOrder = ['video/H264', 'video/VP9', 'video/VP8', 'video/AV1'];
+      const preferredOrder = ['video/AV1', 'video/VP9', 'video/H264', 'video/VP8'];
       const sortedCodecs = [...caps.codecs].sort((a, b) => {
         const ia = preferredOrder.indexOf(a.mimeType);
         const ib = preferredOrder.indexOf(b.mimeType);
@@ -1251,18 +1251,27 @@ function setupHostDataChannel(dc: RTCDataChannel) {
         return;
       }
 
-      // Mouse Click
+      // Mouse Click (move to exact click coordinate first if provided so clicks never miss)
       if (data.t === 'mc') {
-        raydropApi
-          .simulateRemoteMouseClick(
-            data.b,
-            data.a,
-            data.alt,
-            data.ctrl,
-            data.shift,
-            data.meta
-          )
-          .catch(() => { });
+        const doClick = () =>
+          raydropApi
+            .simulateRemoteMouseClick(
+              data.b,
+              data.a,
+              data.alt,
+              data.ctrl,
+              data.shift,
+              data.meta
+            )
+            .catch(() => { });
+        if (typeof data.x === 'number' && typeof data.y === 'number') {
+          raydropApi
+            .simulateRemoteMouseMove(data.x, data.y)
+            .then(doClick)
+            .catch(doClick);
+        } else {
+          doClick();
+        }
         return;
       }
 
