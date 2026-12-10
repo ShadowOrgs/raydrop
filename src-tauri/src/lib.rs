@@ -439,6 +439,8 @@ pub fn run() {
                         }
                         "open_dashboard" => {
                             if let Some(w) = app_handle.get_webview_window("main") {
+                                let _ = w.set_skip_taskbar(false);
+                                let _ = w.unminimize();
                                 let _ = w.show();
                                 let _ = w.set_focus();
                             }
@@ -469,6 +471,8 @@ pub fn run() {
                         {
                             let app_handle = tray.app_handle();
                             if let Some(w) = app_handle.get_webview_window("main") {
+                                let _ = w.set_skip_taskbar(false);
+                                let _ = w.unminimize();
                                 let _ = w.show();
                                 let _ = w.set_focus();
                             }
@@ -575,6 +579,14 @@ pub fn run() {
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
+                        #[cfg(target_os = "windows")]
+                        {
+                            if crate::remote_capture::is_native_capture_active() {
+                                let _ = win_clone.set_skip_taskbar(true);
+                                let _ = win_clone.minimize();
+                                return;
+                            }
+                        }
                         let _ = win_clone.hide();
                     }
                 });

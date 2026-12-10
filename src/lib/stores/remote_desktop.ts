@@ -365,7 +365,7 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
 
     if (useTrackGenerator) {
       if (nativeTrackWriter) {
-        try { await nativeTrackWriter.close(); } catch (_) { }
+        try { nativeTrackWriter.abort().catch(() => { }); } catch (_) { }
         nativeTrackWriter = null;
       }
       if (nativeTrackGenerator) {
@@ -416,9 +416,13 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
 
         if (nativeTrackWriter && typeof (window as any).VideoFrame === 'function') {
           try {
-            const prefix = b64.startsWith('iVBOR') ? 'data:image/png;base64,' : 'data:image/jpeg;base64,';
-            const resp = await fetch(prefix + b64);
-            const blob = await resp.blob();
+            const mime = b64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
+            const binStr = atob(b64);
+            const bytes = new Uint8Array(binStr.length);
+            for (let i = 0; i < binStr.length; i++) {
+              bytes[i] = binStr.charCodeAt(i);
+            }
+            const blob = new Blob([bytes], { type: mime });
             const bmp = await createImageBitmap(blob);
             if (lastNativeBitmap) {
               try { lastNativeBitmap.close(); } catch (_) { }

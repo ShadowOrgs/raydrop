@@ -376,10 +376,16 @@
       }
     };
 
+    let fsResumeTimers: ReturnType<typeof setTimeout>[] = [];
     const handleResume = () => {
       if (node && node.srcObject) {
         playSafe();
       }
+    };
+    const handleFullscreenResume = () => {
+      handleResume();
+      fsResumeTimers.push(setTimeout(handleResume, 120));
+      fsResumeTimers.push(setTimeout(handleResume, 350));
     };
 
     node.addEventListener("pause", handlePause);
@@ -388,6 +394,8 @@
     window.addEventListener("resize", handleResume);
     window.addEventListener("focus", handleResume);
     document.addEventListener("visibilitychange", handleResume);
+    document.addEventListener("fullscreenchange", handleFullscreenResume);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenResume);
 
     return {
       update(newStream: MediaStream | null) {
@@ -399,10 +407,14 @@
         }
       },
       destroy() {
+        for (const t of fsResumeTimers) clearTimeout(t);
+        fsResumeTimers = [];
         node.removeEventListener("pause", handlePause);
         window.removeEventListener("resize", handleResume);
         window.removeEventListener("focus", handleResume);
         document.removeEventListener("visibilitychange", handleResume);
+        document.removeEventListener("fullscreenchange", handleFullscreenResume);
+        document.removeEventListener("webkitfullscreenchange", handleFullscreenResume);
         node.srcObject = null;
       },
     };
@@ -552,6 +564,7 @@
     );
 
     document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
   });
 
   onDestroy(() => {
@@ -560,6 +573,7 @@
     raydropApi.setClientKeyboardLock(false).catch(() => {});
     stopSecondScreenSharing();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
     if (typeof navigator !== "undefined" && (navigator as any).keyboard?.unlock) {
       (navigator as any).keyboard.unlock();
     }
@@ -597,7 +611,7 @@
   }
 
   function handleFullscreenChange() {
-    const nowFs = !!document.fullscreenElement;
+    const nowFs = !!(document.fullscreenElement || (document as any).webkitFullscreenElement);
     if (nowFs && !isFullscreen) {
       prevLockBeforeFullscreen = lockKeyboardToHost;
       lockKeyboardToHost = true;
@@ -607,6 +621,14 @@
     }
     isFullscreen = nowFs;
     syncKeyboardLockState();
+    const resumeVid = () => {
+      if (remoteVideoEl && remoteVideoEl.srcObject) {
+        remoteVideoEl.play().catch(() => {});
+      }
+    };
+    resumeVid();
+    setTimeout(resumeVid, 120);
+    setTimeout(resumeVid, 350);
   }
 
   async function handleToggleHostEnabled() {
@@ -727,14 +749,25 @@
 
   function toggleFullscreen() {
     if (!viewerContainerEl) return;
-    if (!document.fullscreenElement) {
-      viewerContainerEl.requestFullscreen().catch((err) => {
-        console.warn("Fullscreen request error:", err);
-      });
+    const fsEl = document.fullscreenElement || (document as any).webkitFullscreenElement;
+    if (!fsEl) {
+      const req =
+        viewerContainerEl.requestFullscreen?.bind(viewerContainerEl) ||
+        (viewerContainerEl as any).webkitRequestFullscreen?.bind(viewerContainerEl);
+      if (req) {
+        Promise.resolve(req()).catch((err) => {
+          console.warn("Fullscreen request error:", err);
+        });
+      }
     } else {
-      document.exitFullscreen().catch((err) => {
-        console.warn("Exit fullscreen error:", err);
-      });
+      const exit =
+        document.exitFullscreen?.bind(document) ||
+        (document as any).webkitExitFullscreen?.bind(document);
+      if (exit) {
+        Promise.resolve(exit()).catch((err) => {
+          console.warn("Exit fullscreen error:", err);
+        });
+      }
     }
   }
 
