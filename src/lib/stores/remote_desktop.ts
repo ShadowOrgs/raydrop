@@ -45,11 +45,12 @@ function getIceConfig(): RTCConfiguration {
 }
 
 export const remotePreferGpuCapture = writable<boolean>(
-  typeof localStorage === 'undefined' || localStorage.getItem('raydrop_rd_prefer_gpu_v1') !== 'false',
+  typeof localStorage !== 'undefined' &&
+    localStorage.getItem('raydrop_rd_browser_picker_v2') === 'true',
 );
 remotePreferGpuCapture.subscribe((v) => {
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem('raydrop_rd_prefer_gpu_v1', String(v));
+    localStorage.setItem('raydrop_rd_browser_picker_v2', String(v));
   }
 });
 

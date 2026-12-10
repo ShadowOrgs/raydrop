@@ -2103,10 +2103,10 @@
           class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition cursor-pointer flex items-center gap-1.5 {$remotePreferGpuCapture
             ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
             : 'bg-slate-900 text-slate-400 border-slate-700/80 hover:text-white'}"
-          title="Aktifkan GPU DXGI Capture (lebih mulus 60fps tanpa JPEG/Canvas, munculkan picker layar saat pertama konek)"
+          title="Optional: use Browser DisplayMedia screen picker (60fps) instead of automatic Zero-Prompt Rust DXGI capture"
         >
-          <span class="w-1.5 h-1.5 rounded-full {$remotePreferGpuCapture ? 'bg-amber-400' : 'bg-slate-600'}"></span>
-          <span>{$remotePreferGpuCapture ? "GPU DXGI: ON" : "Zero-Prompt GDI"}</span>
+          <span class="w-1.5 h-1.5 rounded-full {$remotePreferGpuCapture ? 'bg-amber-400' : 'bg-emerald-400'}"></span>
+          <span>{$remotePreferGpuCapture ? "Browser Picker: ON" : "Auto DXGI (Zero-Prompt)"}</span>
         </button>
 
         <!-- Host Ready / Disabled Badge -->
