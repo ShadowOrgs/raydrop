@@ -439,9 +439,9 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
             },
         };
 
-        // Cap at 1920px width for fast, low-lag 30fps capture while keeping crisp 1080p text
-        let scale = if src_w > 1920 {
-            1920.0 / src_w as f32
+        // Cap at 1600px width for fast, low-lag 30fps capture over WAN while keeping sharp text
+        let scale = if src_w > 1600 {
+            1600.0 / src_w as f32
         } else {
             1.0
         };
@@ -471,7 +471,7 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
                             SRCCOPY,
                         )
                     } else {
-                        win_gdi::SetStretchBltMode(hdc_mem, HALFTONE);
+                        win_gdi::SetStretchBltMode(hdc_mem, 3); // COLORONCOLOR: 3-4x faster than HALFTONE
                         win_gdi::StretchBlt(
                             hdc_mem,
                             0,
@@ -583,26 +583,25 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
                             let frame_changed = h != last_frame_hash;
                             let need_still_sharpen = !frame_changed
                                 && !still_sharpened
-                                && last_force_emit.elapsed() >= std::time::Duration::from_millis(350);
-                            let need_keepalive = last_force_emit.elapsed() >= std::time::Duration::from_millis(1200);
+                                && last_force_emit.elapsed() >= std::time::Duration::from_millis(250);
+                            let need_keepalive = last_force_emit.elapsed() >= std::time::Duration::from_millis(500);
 
                             if frame_changed || need_still_sharpen || need_keepalive {
                                 last_frame_hash = h;
                                 still_sharpened = !frame_changed && (need_still_sharpen || need_keepalive);
                                 last_force_emit = std::time::Instant::now();
 
-                                rgb.clear();
                                 let needed_rgb = (dst_w * dst_h * 3) as usize;
-                                if rgb.capacity() < needed_rgb {
-                                    rgb.reserve(needed_rgb - rgb.capacity());
+                                if rgb.len() != needed_rgb {
+                                    rgb.resize(needed_rgb, 0);
                                 }
-                                for px in bgra.chunks_exact(4) {
-                                    rgb.push(px[2]); // R
-                                    rgb.push(px[1]); // G
-                                    rgb.push(px[0]); // B
+                                for (px, dst_px) in bgra.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
+                                    dst_px[0] = px[2]; // R
+                                    dst_px[1] = px[1]; // G
+                                    dst_px[2] = px[0]; // B
                                 }
 
-                                let jpeg_q = if frame_changed { 84 } else { 95 };
+                                let jpeg_q = if frame_changed { 72 } else { 90 };
                                 jpeg_buf.clear();
                                 let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_q);
                                 if encoder
@@ -722,7 +721,7 @@ pub fn spawn_second_screen_gdi_capture(
 
                         if hdc_mem != 0 && hbm != 0 {
                             let old_obj = win_gdi::SelectObject(hdc_mem, hbm);
-                            win_gdi::SetStretchBltMode(hdc_mem, HALFTONE);
+                            win_gdi::SetStretchBltMode(hdc_mem, 3); // COLORONCOLOR: 3-4x faster than HALFTONE
                             let ok = win_gdi::StretchBlt(
                                 hdc_mem,
                                 0,

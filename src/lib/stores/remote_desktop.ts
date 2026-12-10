@@ -423,6 +423,15 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
     await raydropApi.stopNativeScreenCapture().catch(() => { });
     await raydropApi.startNativeScreenCapture();
     const stream = nativeCanvasEl.captureStream(30);
+    // Keep canvas stream alive during static desktop frames so WebRTC FPS never drops to 0
+    const keepAliveTimer = setInterval(() => {
+      if (!nativeCanvasEl || !nativeCanvasCtx || pendingFrameDraw || nativeCanvasEl.width === 0) return;
+      if (stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
+        clearInterval(keepAliveTimer);
+        return;
+      }
+      nativeCanvasCtx.drawImage(nativeCanvasEl, 0, 0);
+    }, 100);
     return stream;
   } catch (err) {
     console.warn('Native zero-prompt screen capture unavailable, falling back to browser picker:', err);
@@ -909,14 +918,14 @@ async function setupHostPeerConnection(
     }
   } catch (_) {}
 
-  // Maintain native resolution with smooth adaptive bitrate (starts safe at 1.2Mbps on WAN, ramps up to 12-25Mbps on LAN/Fiber)
-  const targetMaxKbps = isGame ? 25_000 : 12_000;
+  // Adaptive bitrate tuned for smooth WAN & TURN relay without bufferbloat
+  const targetMaxKbps = isGame ? 15_000 : 6_000;
   try {
     const params = sender.getParameters();
-    (params as any).degradationPreference = 'maintain-resolution';
+    (params as any).degradationPreference = isGame ? 'maintain-framerate' : 'balanced';
     if (params.encodings && params.encodings.length > 0) {
       params.encodings[0].maxBitrate = targetMaxKbps * 1000;
-      params.encodings[0].minBitrate = isGame ? 650_000 : 350_000;
+      params.encodings[0].minBitrate = isGame ? 400_000 : 200_000;
       params.encodings[0].maxFramerate = isGame ? 60 : 30;
     }
     await sender.setParameters(params);
@@ -1223,10 +1232,10 @@ function setupHostDataChannel(dc: RTCDataChannel) {
         if (activeVideoSender) {
           try {
             const p = activeVideoSender.getParameters();
-            (p as any).degradationPreference = 'maintain-resolution';
+            (p as any).degradationPreference = isGameNow ? 'maintain-framerate' : 'balanced';
             if (p.encodings && p.encodings.length > 0) {
-              p.encodings[0].maxBitrate = isGameNow ? 30_000_000 : 20_000_000;
-              p.encodings[0].minBitrate = isGameNow ? 2_000_000 : 1_000_000;
+              p.encodings[0].maxBitrate = isGameNow ? 15_000_000 : 6_000_000;
+              p.encodings[0].minBitrate = isGameNow ? 400_000 : 200_000;
               p.encodings[0].maxFramerate = isGameNow ? 60 : 30;
             }
             await activeVideoSender.setParameters(p);
