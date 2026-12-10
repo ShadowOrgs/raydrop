@@ -102,6 +102,7 @@ export const micPassthroughStatus = writable<string>("off");
 let lastSyncedJson = "";
 let micStream: MediaStream | null = null;
 let micPassthroughAudio: HTMLAudioElement | null = null;
+let passthroughGen = 0;
 let activeAudios = new Map<string, Set<HTMLAudioElement>>();
 const lastTriggerAt = new Map<string, number>();
 let voiceChangerActiveGuard: (() => boolean) | null = null;
@@ -182,8 +183,6 @@ soundMicPassthrough.subscribe((v) => {
     stopMicPassthrough();
   }
 });
-
-let passthroughGen = 0;
 
 // Live Mic -> Virtual Cable Passthrough
 export function stopMicPassthrough() {
