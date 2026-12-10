@@ -352,16 +352,35 @@ let nativeCanvasEl: HTMLCanvasElement | null = null;
 let nativeCanvasCtx: CanvasRenderingContext2D | null = null;
 let isNativeFrameListenerSet = false;
 let pendingFrameDraw = false;
+let pendingFrameStartedAt = 0;
+let nativeTrackGenerator: any = null;
+let nativeTrackWriter: WritableStreamDefaultWriter<any> | null = null;
+let lastNativeBitmap: ImageBitmap | null = null;
 
 async function startNativeCanvasStream(): Promise<MediaStream | null> {
   try {
-    if (!nativeCanvasEl) {
-      let initW = 1920;
-      let initH = 1080;
+    const GeneratorCtor = (window as any).MediaStreamTrackGenerator;
+    const useTrackGenerator =
+      typeof GeneratorCtor === 'function' && typeof (window as any).VideoFrame === 'function';
+
+    if (useTrackGenerator) {
+      if (nativeTrackWriter) {
+        try { await nativeTrackWriter.close(); } catch (_) { }
+        nativeTrackWriter = null;
+      }
+      if (nativeTrackGenerator) {
+        try { nativeTrackGenerator.stop(); } catch (_) { }
+        nativeTrackGenerator = null;
+      }
+      nativeTrackGenerator = new GeneratorCtor({ kind: 'video' });
+      nativeTrackWriter = nativeTrackGenerator.writable.getWriter();
+    } else if (!nativeCanvasEl) {
+      let initW = 1600;
+      let initH = 900;
       try {
         const [sw, sh] = await raydropApi.getHostScreenSize();
         if (sw > 0 && sh > 0) {
-          const scale = sw > 2560 ? 2560 / sw : 1;
+          const scale = sw > 1600 ? 1600 / sw : 1;
           initW = Math.max(2, Math.round(sw * scale) & ~1);
           initH = Math.max(2, Math.round(sh * scale) & ~1);
         }
@@ -369,6 +388,9 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
       nativeCanvasEl = document.createElement('canvas');
       nativeCanvasEl.width = initW;
       nativeCanvasEl.height = initH;
+      nativeCanvasEl.style.cssText =
+        'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0.001;pointer-events:none;';
+      document.body.appendChild(nativeCanvasEl);
       nativeCanvasCtx = nativeCanvasEl.getContext('2d', { alpha: false });
       if (nativeCanvasCtx) {
         nativeCanvasCtx.imageSmoothingEnabled = false;
@@ -381,12 +403,41 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
 
     if (!isNativeFrameListenerSet) {
       isNativeFrameListenerSet = true;
-      await raydropApi.listenEvent<string>('host_screen_frame', (b64) => {
-        if (!nativeCanvasEl || pendingFrameDraw || !b64) {
+      await raydropApi.listenEvent<string>('host_screen_frame', async (b64) => {
+        if (pendingFrameDraw && Date.now() - pendingFrameStartedAt > 250) {
+          pendingFrameDraw = false;
+        }
+        if ((!nativeTrackWriter && !nativeCanvasEl) || pendingFrameDraw || !b64) {
           raydropApi.ackNativeScreenFrame().catch(() => { });
           return;
         }
         pendingFrameDraw = true;
+        pendingFrameStartedAt = Date.now();
+
+        if (nativeTrackWriter && typeof (window as any).VideoFrame === 'function') {
+          try {
+            const prefix = b64.startsWith('iVBOR') ? 'data:image/png;base64,' : 'data:image/jpeg;base64,';
+            const resp = await fetch(prefix + b64);
+            const blob = await resp.blob();
+            const bmp = await createImageBitmap(blob);
+            if (lastNativeBitmap) {
+              try { lastNativeBitmap.close(); } catch (_) { }
+            }
+            lastNativeBitmap = bmp;
+            if (nativeTrackWriter) {
+              const vf = new (window as any).VideoFrame(bmp, { timestamp: performance.now() * 1000 });
+              await nativeTrackWriter.write(vf);
+              vf.close();
+            }
+          } catch (_) {
+            // fallback handled on next frame
+          } finally {
+            pendingFrameDraw = false;
+            raydropApi.ackNativeScreenFrame().catch(() => { });
+          }
+          return;
+        }
+
         const img = new Image();
         img.onload = () => {
           if (nativeCanvasEl) {
@@ -420,9 +471,27 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
     }
 
     pendingFrameDraw = false;
+    pendingFrameStartedAt = 0;
     await raydropApi.stopNativeScreenCapture().catch(() => { });
     await raydropApi.startNativeScreenCapture();
-    const stream = nativeCanvasEl.captureStream(30);
+
+    if (useTrackGenerator && nativeTrackGenerator) {
+      const stream = new MediaStream([nativeTrackGenerator]);
+      const keepAliveTimer = setInterval(() => {
+        if (!nativeTrackWriter || !nativeTrackGenerator || nativeTrackGenerator.readyState === 'ended') {
+          clearInterval(keepAliveTimer);
+          return;
+        }
+        if (pendingFrameDraw || !lastNativeBitmap) return;
+        try {
+          const vf = new (window as any).VideoFrame(lastNativeBitmap, { timestamp: performance.now() * 1000 });
+          nativeTrackWriter.write(vf).then(() => vf.close()).catch(() => { try { vf.close(); } catch (_) {} });
+        } catch (_) {}
+      }, 750);
+      return stream;
+    }
+
+    const stream = nativeCanvasEl!.captureStream(30);
     // Keep canvas stream alive during static desktop frames without burning encoder CPU
     const keepAliveTimer = setInterval(() => {
       if (!nativeCanvasEl || !nativeCanvasCtx || pendingFrameDraw || nativeCanvasEl.width === 0) return;
@@ -1155,6 +1224,10 @@ function setupHostDataChannel(dc: RTCDataChannel) {
         // Client stopped pinging (frozen/disconnected) -> restore cursor immediately
         raydropApi.setHostCursorHidden(false).catch(() => { });
         raydropApi.releaseRemoteModifiers().catch(() => { });
+      }
+      if (sess?.isHost && Date.now() - lastClientPingAt > 18000) {
+        // Client gone >18s -> clean up stale host session so next remote attempt succeeds cleanly
+        disconnectRemoteSession();
       }
     }, 3000);
 
@@ -1959,9 +2032,25 @@ export function stopHostScreenCapture() {
   }
   hostScreenStream.set(null);
   isHostSharingScreen.set(false);
+  if (nativeCanvasEl && nativeCanvasEl.parentNode) {
+    try { nativeCanvasEl.parentNode.removeChild(nativeCanvasEl); } catch (_) {}
+  }
   nativeCanvasEl = null;
   nativeCanvasCtx = null;
   pendingFrameDraw = false;
+  pendingFrameStartedAt = 0;
+  if (nativeTrackWriter) {
+    try { nativeTrackWriter.close().catch(() => {}); } catch (_) {}
+    nativeTrackWriter = null;
+  }
+  if (nativeTrackGenerator) {
+    try { nativeTrackGenerator.stop(); } catch (_) {}
+    nativeTrackGenerator = null;
+  }
+  if (lastNativeBitmap) {
+    try { lastNativeBitmap.close(); } catch (_) {}
+    lastNativeBitmap = null;
+  }
 }
 
 function cleanupPeerConnection() {
