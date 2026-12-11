@@ -97,6 +97,7 @@ export const remoteCursorShape = writable<string>('default');
 export const remoteSessionMode = writable<'desktop' | 'game'>('desktop');
 export const activeGamepadCount = writable<number>(0);
 export const remoteDebugInfo = writable<string>('');
+export const remoteInputWarning = writable<string | null>(null);
 
 let activePeerConnection: RTCPeerConnection | null = null;
 let activeDataChannel: RTCDataChannel | null = null;
@@ -110,6 +111,7 @@ let authTimeoutTimer: any = null;
 let authRetryTimer2: any = null;
 let offerWaitTimer: any = null;
 let iceWatchdogTimer: any = null;
+let lastRemoteInputWarningAt = 0;
 const recentSignalKeys = new Set<string>();
 const seenIceCandidates = new Set<string>();
 
@@ -182,6 +184,18 @@ function sendRemoteSignal(targetDeviceId: string, sessionId: string, payload: an
 export function initRemoteDesktopListener() {
   if (isListenerInitialized) return;
   isListenerInitialized = true;
+
+  // Tell the native side whenever this PC is hosting a remote session so closing /
+  // minimizing the window never suspends the WebView that runs the WebRTC pipeline.
+  let lastHostFlag: boolean | null = null;
+  activeRemoteSession.subscribe((s) => {
+    const isHosting = !!(s && s.isHost);
+    if (isHosting === lastHostFlag) return;
+    lastHostFlag = isHosting;
+    raydropApi.setRemoteHostSessionActive(isHosting).catch((error) => {
+      console.warn('Failed to notify native host-window guard:', error);
+    });
+  });
 
   raydropApi.listenEvent<{
     from_device_id: string;
@@ -356,9 +370,22 @@ let pendingFrameStartedAt = 0;
 let nativeTrackGenerator: any = null;
 let nativeTrackWriter: WritableStreamDefaultWriter<any> | null = null;
 let lastNativeBitmap: ImageBitmap | null = null;
+let nativeKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
+let nativeTrackGeneration = 0;
+let nativeFrameWritePending = false;
+
+function clearNativeKeepAliveTimer() {
+  if (nativeKeepAliveTimer !== null) {
+    clearInterval(nativeKeepAliveTimer);
+    nativeKeepAliveTimer = null;
+  }
+}
 
 async function startNativeCanvasStream(): Promise<MediaStream | null> {
   try {
+    clearNativeKeepAliveTimer();
+    const generation = ++nativeTrackGeneration;
+    nativeFrameWritePending = false;
     const GeneratorCtor = (window as any).MediaStreamTrackGenerator;
     const useTrackGenerator =
       typeof GeneratorCtor === 'function' && typeof (window as any).VideoFrame === 'function';
@@ -404,10 +431,11 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
     if (!isNativeFrameListenerSet) {
       isNativeFrameListenerSet = true;
       await raydropApi.listenEvent<string>('host_screen_frame', async (b64) => {
+        const frameGeneration = nativeTrackGeneration;
         if (pendingFrameDraw && Date.now() - pendingFrameStartedAt > 250) {
           pendingFrameDraw = false;
         }
-        if ((!nativeTrackWriter && !nativeCanvasEl) || pendingFrameDraw || !b64) {
+        if ((!nativeTrackWriter && !nativeCanvasEl) || pendingFrameDraw || nativeFrameWritePending || !b64) {
           raydropApi.ackNativeScreenFrame().catch(() => { });
           return;
         }
@@ -415,6 +443,7 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
         pendingFrameStartedAt = Date.now();
 
         if (nativeTrackWriter && typeof (window as any).VideoFrame === 'function') {
+          const writer = nativeTrackWriter;
           try {
             const mime = b64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
             const binStr = atob(b64);
@@ -424,14 +453,29 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
             }
             const blob = new Blob([bytes], { type: mime });
             const bmp = await createImageBitmap(blob);
+            if (frameGeneration !== nativeTrackGeneration || writer !== nativeTrackWriter) {
+              bmp.close();
+              return;
+            }
             if (lastNativeBitmap) {
               try { lastNativeBitmap.close(); } catch (_) { }
             }
             lastNativeBitmap = bmp;
-            if (nativeTrackWriter) {
+            if (writer.desiredSize !== null && writer.desiredSize > 0 && !nativeFrameWritePending) {
               const vf = new (window as any).VideoFrame(bmp, { timestamp: performance.now() * 1000 });
-              await nativeTrackWriter.write(vf);
-              vf.close();
+              nativeFrameWritePending = true;
+              try {
+                writer.write(vf).catch(() => { }).finally(() => {
+                  vf.close();
+                  if (frameGeneration === nativeTrackGeneration) {
+                    nativeFrameWritePending = false;
+                  }
+                });
+              } catch (error) {
+                nativeFrameWritePending = false;
+                vf.close();
+                throw error;
+              }
             }
           } catch (_) {
             // fallback handled on next frame
@@ -481,17 +525,47 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
 
     if (useTrackGenerator && nativeTrackGenerator) {
       const stream = new MediaStream([nativeTrackGenerator]);
+      const writer = nativeTrackWriter;
+      const track = nativeTrackGenerator;
       const keepAliveTimer = setInterval(() => {
-        if (!nativeTrackWriter || !nativeTrackGenerator || nativeTrackGenerator.readyState === 'ended') {
+        if (
+          generation !== nativeTrackGeneration ||
+          !writer ||
+          writer !== nativeTrackWriter ||
+          track !== nativeTrackGenerator ||
+          track.readyState === 'ended'
+        ) {
           clearInterval(keepAliveTimer);
+          if (nativeKeepAliveTimer === keepAliveTimer) {
+            nativeKeepAliveTimer = null;
+          }
           return;
         }
-        if (pendingFrameDraw || !lastNativeBitmap) return;
+        if (
+          pendingFrameDraw ||
+          nativeFrameWritePending ||
+          !lastNativeBitmap ||
+          writer.desiredSize === null ||
+          writer.desiredSize <= 0
+        ) return;
         try {
           const vf = new (window as any).VideoFrame(lastNativeBitmap, { timestamp: performance.now() * 1000 });
-          nativeTrackWriter.write(vf).then(() => vf.close()).catch(() => { try { vf.close(); } catch (_) {} });
+          nativeFrameWritePending = true;
+          try {
+            writer.write(vf).catch(() => { }).finally(() => {
+              vf.close();
+              if (generation === nativeTrackGeneration) {
+                nativeFrameWritePending = false;
+              }
+            });
+          } catch (_) {
+            nativeFrameWritePending = false;
+            vf.close();
+            throw _;
+          }
         } catch (_) {}
       }, 750);
+      nativeKeepAliveTimer = keepAliveTimer;
       return stream;
     }
 
@@ -501,10 +575,14 @@ async function startNativeCanvasStream(): Promise<MediaStream | null> {
       if (!nativeCanvasEl || !nativeCanvasCtx || pendingFrameDraw || nativeCanvasEl.width === 0) return;
       if (stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
         clearInterval(keepAliveTimer);
+        if (nativeKeepAliveTimer === keepAliveTimer) {
+          nativeKeepAliveTimer = null;
+        }
         return;
       }
       nativeCanvasCtx.drawImage(nativeCanvasEl, 0, 0);
     }, 750);
+    nativeKeepAliveTimer = keepAliveTimer;
     return stream;
   } catch (err) {
     console.warn('Native zero-prompt screen capture unavailable, falling back to browser picker:', err);
@@ -1084,12 +1162,15 @@ let hostWatchdogInterval: any = null;
 let lastClientPingAt = 0;
 let stopHostClipboardSync: (() => void) | null = null;
 let stopClientClipboardSync: (() => void) | null = null;
-let triggerClientClipboardCheck: (() => void) | null = null;
+let triggerClientClipboardCheck: ((force?: boolean) => Promise<boolean>) | null = null;
+let sendClientClipboardContent: ((content: string) => Promise<void>) | null = null;
 
 interface ClipSyncController {
   onRemoteReceived: (content: string) => Promise<void>;
   handleChunk: (msg: any) => Promise<void>;
-  checkNow: () => Promise<void>;
+  checkNow: (force?: boolean) => Promise<boolean>;
+  sendContent: (content: string) => Promise<void>;
+  waitIdle: () => Promise<void>;
   stop: () => void;
 }
 
@@ -1097,22 +1178,27 @@ function createAutoClipboardSync(dc: RTCDataChannel): ClipSyncController {
   let lastSeq = 0;
   let lastContent = '';
   let suppressUntil = 0;
+  let seeded = false;
   let stopped = false;
   let polling = false;
   const incomingChunks = new Map<string, { total: number; parts: string[]; received: number }>();
 
-  const sendContent = (content: string) => {
+  const sendContent = async (content: string) => {
     if (dc.readyState !== 'open' || !content) return;
-    // Cap at ~6MB base64 to keep DataChannel responsive
-    if (content.length > 6_000_000) return;
+    // Cap at ~10MB base64 to support high-res screenshots without stalling DataChannel
+    if (content.length > 10_000_000) return;
     try {
-      if (content.length <= 48_000) {
+      if (content.length <= 16_000) {
         dc.send(JSON.stringify({ t: 'clip_sync', content }));
       } else {
-        const chunkSize = 48_000;
+        const chunkSize = 16_000;
         const total = Math.ceil(content.length / chunkSize);
         const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
         for (let i = 0; i < total; i++) {
+          if (dc.readyState !== 'open' || stopped) return;
+          if (dc.bufferedAmount > 256_000) {
+            await new Promise((r) => setTimeout(r, 12));
+          }
           dc.send(
             JSON.stringify({
               t: 'clip_chunk',
@@ -1129,20 +1215,49 @@ function createAutoClipboardSync(dc: RTCDataChannel): ClipSyncController {
     }
   };
 
-  const checkNow = async () => {
-    if (stopped || polling || dc.readyState !== 'open') return;
-    polling = true;
-    try {
-      const res = await raydropApi.readSystemClipboardIfChanged(lastSeq).catch(() => null);
-      if (res && Array.isArray(res) && res.length === 2) {
-        const [seq, content] = res;
-        lastSeq = seq;
-        if (content && content !== lastContent && Date.now() > suppressUntil) {
-          lastContent = content;
-          sendContent(content);
-        }
+  // Content the remote side is known to have (sent or received this session)
+  let remoteHas = '';
+  let inFlightPoll: Promise<boolean> | null = null;
+  let pendingWrite: Promise<void> = Promise.resolve();
+
+  const runPoll = async (force: boolean): Promise<boolean> => {
+    if (!force && Date.now() <= suppressUntil) return false;
+    const res = await raydropApi
+      .readSystemClipboardIfChanged(force ? 0 : lastSeq)
+      .catch(() => null);
+    if (res && Array.isArray(res) && res.length === 2) {
+      const [seq, content] = res;
+      lastSeq = seq;
+      const changed = content && content !== lastContent;
+      // On explicit paste, also push clipboard copied BEFORE the session started
+      const forcePush = force && content && content !== remoteHas;
+      if (changed || forcePush) {
+        lastContent = content;
+        remoteHas = content;
+        await sendContent(content);
+        return true;
       }
+    }
+    return false;
+  };
+
+  const checkNow = async (force = false): Promise<boolean> => {
+    if (stopped || !seeded || dc.readyState !== 'open') return false;
+    // If a poll is already running, reuse it so Ctrl+V waits for the in-flight sync
+    if (inFlightPoll) {
+      const prev = await inFlightPoll.catch(() => false);
+      if (!force) return prev;
+      if (prev) return true;
+    }
+    polling = true;
+    const p = runPoll(force);
+    inFlightPoll = p;
+    try {
+      return await p;
+    } catch (_) {
+      return false;
     } finally {
+      if (inFlightPoll === p) inFlightPoll = null;
       polling = false;
     }
   };
@@ -1158,17 +1273,27 @@ function createAutoClipboardSync(dc: RTCDataChannel): ClipSyncController {
         lastSeq = await raydropApi.getClipboardSequenceNumber().catch(() => 0);
       }
     } catch (_) {}
+    seeded = true;
   })();
 
-  const timer = setInterval(checkNow, 450);
+  const timer = setInterval(() => {
+    checkNow().catch(() => {});
+  }, 450);
 
-  const onRemoteReceived = async (content: string) => {
-    if (!content || content === lastContent) return;
-    suppressUntil = Date.now() + 1000;
+  const onRemoteReceived = (content: string): Promise<void> => {
+    if (!content || content === lastContent) return pendingWrite;
+    suppressUntil = Date.now() + 900;
     lastContent = content;
-    await raydropApi.writeSystemClipboard(content).catch(() => {});
-    lastSeq = await raydropApi.getClipboardSequenceNumber().catch(() => lastSeq);
+    remoteHas = content;
+    // Assigned synchronously so a following Ctrl+V key message can await this write
+    pendingWrite = pendingWrite.then(async () => {
+      await raydropApi.writeSystemClipboard(content).catch(() => {});
+      lastSeq = await raydropApi.getClipboardSequenceNumber().catch(() => lastSeq);
+    });
+    return pendingWrite;
   };
+
+  const waitIdle = () => pendingWrite;
 
   const handleChunk = async (msg: any) => {
     if (!msg || !msg.id || typeof msg.idx !== 'number' || typeof msg.total !== 'number' || typeof msg.data !== 'string') {
@@ -1198,6 +1323,8 @@ function createAutoClipboardSync(dc: RTCDataChannel): ClipSyncController {
     onRemoteReceived,
     handleChunk,
     checkNow,
+    sendContent,
+    waitIdle,
     stop: () => {
       stopped = true;
       clearInterval(timer);
@@ -1206,17 +1333,22 @@ function createAutoClipboardSync(dc: RTCDataChannel): ClipSyncController {
   };
 }
 
-export function triggerLocalClipboardSyncNow() {
-  if (triggerClientClipboardCheck) {
-    setTimeout(() => {
-      triggerClientClipboardCheck?.();
-    }, 80);
+export async function triggerLocalClipboardSyncNow(immediate = false, force = false): Promise<boolean> {
+  if (!triggerClientClipboardCheck) return false;
+  if (immediate) {
+    return await triggerClientClipboardCheck(force).catch(() => false);
   }
+  setTimeout(() => {
+    triggerClientClipboardCheck?.().catch(() => {});
+  }, 80);
+  return false;
 }
 
 function setupHostDataChannel(dc: RTCDataChannel) {
   dc.onopen = async () => {
     lastClientPingAt = Date.now();
+    lastRemoteInputWarningAt = 0;
+    remoteInputWarning.set(null);
     // Auto-minimize Host Raydrop window only after WebRTC DataChannel is open
     try {
       getCurrentWindow().minimize().catch(() => { });
@@ -1266,6 +1398,22 @@ function setupHostDataChannel(dc: RTCDataChannel) {
     raydropApi.releaseRemoteModifiers().catch(() => { });
   };
 
+  const reportInputFailure = (error: unknown) => {
+    const now = Date.now();
+    if (now - lastRemoteInputWarningAt < 3000) return;
+    lastRemoteInputWarningAt = now;
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    console.warn('Remote host could not apply input:', error);
+    remoteInputWarning.set(message);
+    if (dc.readyState === 'open') {
+      try {
+        dc.send(JSON.stringify({ t: 'input_error', message }));
+      } catch (sendError) {
+        console.warn('Could not report remote input failure to the client:', sendError);
+      }
+    }
+  };
+
   dc.onmessage = async (event) => {
     lastClientPingAt = Date.now();
     try {
@@ -1274,13 +1422,15 @@ function setupHostDataChannel(dc: RTCDataChannel) {
 
       // Mouse Move (Absolute)
       if (data.t === 'mm') {
-        raydropApi.simulateRemoteMouseMove(data.x, data.y).catch(() => { });
+        raydropApi.simulateRemoteMouseMove(data.x, data.y).catch(reportInputFailure);
         return;
       }
 
       // Mouse Move (Relative delta for Game Mode FPS/3D Pointer Lock)
       if (data.t === 'mm_rel') {
-        raydropApi.simulateRemoteMouseMoveRelative(Math.round(data.dx || 0), Math.round(data.dy || 0)).catch(() => { });
+        raydropApi
+          .simulateRemoteMouseMoveRelative(Math.round(data.dx || 0), Math.round(data.dy || 0))
+          .catch(reportInputFailure);
         return;
       }
 
@@ -1296,7 +1446,7 @@ function setupHostDataChannel(dc: RTCDataChannel) {
             data.lt || 0,
             data.rt || 0
           )
-          .catch(() => { });
+          .catch(reportInputFailure);
         return;
       }
 
@@ -1340,7 +1490,7 @@ function setupHostDataChannel(dc: RTCDataChannel) {
               data.shift,
               data.meta
             )
-            .catch(() => { });
+            .catch(reportInputFailure);
         if (typeof data.x === 'number' && typeof data.y === 'number') {
           raydropApi
             .simulateRemoteMouseMove(data.x, data.y)
@@ -1354,25 +1504,44 @@ function setupHostDataChannel(dc: RTCDataChannel) {
 
       // Explicit release modifiers
       if (data.t === 'release_modifiers') {
-        raydropApi.releaseRemoteModifiers().catch(() => { });
+        raydropApi.releaseRemoteModifiers().catch(reportInputFailure);
         return;
       }
 
       // Mouse Wheel
       if (data.t === 'mw') {
-        raydropApi.simulateRemoteMouseWheel(data.dy).catch(() => { });
+        raydropApi.simulateRemoteMouseWheel(data.dy).catch(reportInputFailure);
         return;
       }
 
-      // Keyboard Key
+      // Keyboard Key (serialized so Ctrl+V waits for an in-progress clipboard write)
       if (data.t === 'kk') {
-        raydropApi.simulateRemoteKeyboardKey(data.k, data.c, data.a).catch(() => { });
+        const isPasteDown = data.a === 'down' && data.c === 'KeyV';
+        const clipSync = (dc as any)._hostClipSync as ClipSyncController | undefined;
+        const prevChain: Promise<void> = (dc as any)._hostKeyChain || Promise.resolve();
+        (dc as any)._hostKeyChain = prevChain.then(async () => {
+          if (isPasteDown && clipSync) {
+            await Promise.race([
+              clipSync.waitIdle().catch(() => {}),
+              new Promise((r) => setTimeout(r, 2000)),
+            ]);
+          }
+          await raydropApi.simulateRemoteKeyboardKey(data.k, data.c, data.a);
+        }).catch(reportInputFailure);
+        if (data.a === 'down' && (data.c === 'KeyC' || data.c === 'KeyX')) {
+          const sync = (dc as any)._hostClipSync as ClipSyncController | undefined;
+          if (sync) {
+            setTimeout(() => {
+              sync.checkNow().catch(() => {});
+            }, 100);
+          }
+        }
         return;
       }
 
       // Shortcut
       if (data.t === 'sc') {
-        raydropApi.simulateRemoteShortcut(data.s).catch(() => { });
+        raydropApi.simulateRemoteShortcut(data.s).catch(reportInputFailure);
         return;
       }
 
@@ -1400,7 +1569,12 @@ function setupHostDataChannel(dc: RTCDataChannel) {
         try {
           const content = await raydropApi.readSystemClipboard();
           if (content && dc.readyState === 'open') {
-            dc.send(JSON.stringify({ t: 'clip_read_res', content }));
+            const sync = (dc as any)._hostClipSync as ClipSyncController | undefined;
+            if (sync) {
+              await sync.sendContent(content);
+            } else {
+              dc.send(JSON.stringify({ t: 'clip_read_res', content }));
+            }
           }
         } catch (_) { }
         return;
@@ -1762,6 +1936,7 @@ function playIncomingPcmChunk(b64: string) {
 
 function setupClientDataChannel(dc: RTCDataChannel) {
   dc.onopen = () => {
+    remoteInputWarning.set(null);
     if (iceWatchdogTimer) {
       clearTimeout(iceWatchdogTimer);
       iceWatchdogTimer = null;
@@ -1817,6 +1992,7 @@ function setupClientDataChannel(dc: RTCDataChannel) {
     const clientClipSync = createAutoClipboardSync(dc);
     stopClientClipboardSync = clientClipSync.stop;
     triggerClientClipboardCheck = clientClipSync.checkNow;
+    sendClientClipboardContent = clientClipSync.sendContent;
     (dc as any)._clientClipSync = clientClipSync;
 
     if (get(remoteSessionMode) === 'game') {
@@ -1828,6 +2004,11 @@ function setupClientDataChannel(dc: RTCDataChannel) {
     try {
       const data = JSON.parse(event.data);
       if (!data) return;
+
+      if (data.t === 'input_error') {
+        remoteInputWarning.set(String(data.message || 'Host rejected remote input').slice(0, 300));
+        return;
+      }
 
       // Dynamic host cursor shape sync
       if (data.t === 'cur' && data.s) {
@@ -1884,12 +2065,40 @@ function setupClientDataChannel(dc: RTCDataChannel) {
       stopClientClipboardSync = null;
     }
     triggerClientClipboardCheck = null;
+    sendClientClipboardContent = null;
   };
 }
 
 // ----------------- Client Input Dispatchers -----------------
 
+// While a Ctrl+V clipboard pre-sync is pending, key events are queued so the host
+// always receives keys in the original order (V-down before V-up).
+let clientKeyGate: Promise<void> | null = null;
+
+export function sendPasteKeyToHost(eventData: any) {
+  const prev = clientKeyGate ?? Promise.resolve();
+  const gate = prev.then(async () => {
+    await Promise.race([
+      triggerLocalClipboardSyncNow(true, true).catch(() => false),
+      new Promise((r) => setTimeout(r, 1500)),
+    ]);
+    rawSendInputToHost(eventData);
+  });
+  clientKeyGate = gate;
+  gate.finally(() => {
+    if (clientKeyGate === gate) clientKeyGate = null;
+  });
+}
+
 export function sendInputToHost(eventData: any) {
+  if (clientKeyGate && eventData?.t === 'kk') {
+    clientKeyGate.then(() => rawSendInputToHost(eventData));
+    return;
+  }
+  rawSendInputToHost(eventData);
+}
+
+function rawSendInputToHost(eventData: any) {
   if (activeDataChannel && activeDataChannel.readyState === 'open') {
     // Drop high-frequency mouse moves when DataChannel buffer is backed up; never drop clicks/keys
     if (eventData?.t === 'mm' && activeDataChannel.bufferedAmount > 128 * 1024) {
@@ -1907,10 +2116,14 @@ export async function sendLocalClipboardToHost() {
       alert('Your local clipboard is currently empty.');
       return;
     }
-    sendInputToHost({
-      t: 'clip_write',
-      content,
-    });
+    if (sendClientClipboardContent) {
+      await sendClientClipboardContent(content);
+    } else {
+      sendInputToHost({
+        t: 'clip_write',
+        content,
+      });
+    }
     const isImg = content.startsWith('data:image/');
     alert(isImg ? '🖼️ Clipboard image sent to host!' : '📝 Clipboard text sent to host!');
   } catch (err) {
@@ -2017,6 +2230,9 @@ export function sendPowerActionToHost(action: 'lock' | 'sleep' | 'restart' | 'sh
 // ----------------- Cleanup & Teardown -----------------
 
 export function stopHostScreenCapture() {
+  clearNativeKeepAliveTimer();
+  nativeTrackGeneration += 1;
+  nativeFrameWritePending = false;
   if (secureDesktopWatchdog) {
     clearInterval(secureDesktopWatchdog);
     secureDesktopWatchdog = null;
@@ -2044,7 +2260,7 @@ export function stopHostScreenCapture() {
   pendingFrameDraw = false;
   pendingFrameStartedAt = 0;
   if (nativeTrackWriter) {
-    try { nativeTrackWriter.close().catch(() => {}); } catch (_) {}
+    try { nativeTrackWriter.abort().catch(() => {}); } catch (_) {}
     nativeTrackWriter = null;
   }
   if (nativeTrackGenerator) {
@@ -2098,6 +2314,7 @@ function cleanupPeerConnection() {
   clientRemoteStream.set(null);
   remoteCursorShape.set('default');
   remoteDebugInfo.set('');
+  remoteInputWarning.set(null);
   pendingIceCandidates = [];
   seenIceCandidates.clear();
 }

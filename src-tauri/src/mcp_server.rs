@@ -576,7 +576,7 @@ pub fn get_mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "code_read_file",
-            "description": "Read a text file inside a project with line numbers.",
+            "description": "Read a text file inside a project with line numbers. Max 250 lines per call; always pass start_line/end_line for large files.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -590,12 +590,13 @@ pub fn get_mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "code_write_file",
-            "description": "Create or overwrite a file inside a project directory.",
+            "description": "Create a NEW file inside a project. Existing files over 20 lines are protected: use code_edit_file for partial changes (set overwrite=true only for an intentional full rewrite).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "File path relative to project root" },
                     "content": { "type": "string", "description": "Full file content to write" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing an existing file (default false)" },
                     "project": { "type": "string", "description": "Optional project name (defaults to active project)" }
                 },
                 "required": ["path", "content"]
@@ -603,7 +604,7 @@ pub fn get_mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "code_edit_file",
-            "description": "Edit an existing file in a project by replacing an exact unique old_text block with new_text.",
+            "description": "Patch an existing file (SEARCH/REPLACE): replace a unique old_text block with new_text. Tolerates CRLF and indentation differences. Preferred over rewriting files.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -623,7 +624,7 @@ pub fn get_mcp_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "command": { "type": "string", "description": "Command to execute in the project root" },
                     "project": { "type": "string", "description": "Optional project name (defaults to active project)" },
-                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 60, max 180)" }
+                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 45, max 180). Long output is truncated to first 20 + last 60 lines." }
                 },
                 "required": ["command"]
             }
@@ -1903,7 +1904,10 @@ pub async fn execute_mcp_tool(
             };
 
             let mut matches = Vec::new();
-            let walker = walkdir::WalkDir::new(&target_dir)
+            if let Some(rg_matches) = try_ripgrep_search(&target_dir, &proj_root, query, case_sensitive, max_matches) {
+                matches = rg_matches;
+            } else {
+                let walker = walkdir::WalkDir::new(&target_dir)
                 .into_iter()
                 .filter_entry(|e| {
                     let name = e.file_name().to_string_lossy();
@@ -1954,6 +1958,7 @@ pub async fn execute_mcp_tool(
                     break;
                 }
             }
+            }
             serde_json::to_string_pretty(&json!({
                 "project": proj.name,
                 "query": query,
@@ -1978,7 +1983,7 @@ pub async fn execute_mcp_tool(
                 .and_then(|v| v.as_u64())
                 .map(|v| v as usize)
                 .unwrap_or(start_line + 249)
-                .min(start_line + 399);
+                .min(start_line + 249);
 
             let (proj, file_path) =
                 crate::project_workspace::resolve_project_path(&state.db, project, Some(path))?;
@@ -2018,8 +2023,24 @@ pub async fn execute_mcp_tool(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'content'")?;
             let project = args.get("project").and_then(|v| v.as_str());
+            let overwrite = args
+                .get("overwrite")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let (proj, file_path) =
                 crate::project_workspace::resolve_project_path(&state.db, project, Some(path))?;
+            let existed = file_path.is_file();
+            if existed && !overwrite {
+                if let Ok(existing) = std::fs::read_to_string(&file_path) {
+                    if existing.lines().count() > 20 {
+                        return Err(format!(
+                            "Refusing to overwrite existing file '{}' ({} lines) with code_write_file. Use code_edit_file for partial patches to save tokens (or pass overwrite=true only for full rewrites).",
+                            path,
+                            existing.lines().count()
+                        ));
+                    }
+                }
+            }
             if let Some(parent) = file_path.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("Failed to create parent dir: {}", e))?;
@@ -2028,6 +2049,7 @@ pub async fn execute_mcp_tool(
                 .map_err(|e| format!("Failed to write '{}': {}", file_path.display(), e))?;
             serde_json::to_string_pretty(&json!({
                 "status": "written",
+                "created": !existed,
                 "project": proj.name,
                 "path": file_path.to_string_lossy(),
                 "bytes": content.len()
@@ -2052,23 +2074,16 @@ pub async fn execute_mcp_tool(
                 crate::project_workspace::resolve_project_path(&state.db, project, Some(path))?;
             let current = std::fs::read_to_string(&file_path)
                 .map_err(|e| format!("Failed to read '{}': {}", file_path.display(), e))?;
-            let count = current.matches(old_text).count();
-            if count == 0 {
-                return Err(format!("'old_text' not found in '{}'", path));
-            }
-            if count > 1 {
-                return Err(format!(
-                    "'old_text' matched {} times in '{}'; include more surrounding lines to make it unique.",
-                    count, path
-                ));
-            }
-            let updated = current.replacen(old_text, new_text, 1);
+            let (updated, match_mode) = apply_patch_tolerant(&current, old_text, new_text, path)?;
             std::fs::write(&file_path, updated.as_bytes())
                 .map_err(|e| format!("Failed to write '{}': {}", file_path.display(), e))?;
+            let diff_preview = build_compact_diff_preview(old_text, new_text);
             serde_json::to_string_pretty(&json!({
                 "status": "edited",
+                "match_mode": match_mode,
                 "project": proj.name,
-                "path": file_path.to_string_lossy()
+                "path": file_path.to_string_lossy(),
+                "diff_preview": diff_preview
             }))
             .map_err(|e| e.to_string())
         }
@@ -2082,7 +2097,7 @@ pub async fn execute_mcp_tool(
             let timeout_secs = args
                 .get("timeout_secs")
                 .and_then(|v| v.as_u64())
-                .unwrap_or(60)
+                .unwrap_or(45)
                 .clamp(1, 180);
             let proj = crate::project_workspace::resolve_project_dir(&state.db, project)?;
 
@@ -2096,6 +2111,8 @@ pub async fn execute_mcp_tool(
                 c
             };
             cmd.current_dir(&proj.path);
+            // Ensure the child process is killed if the agent is stopped or the call times out
+            cmd.kill_on_drop(true);
             #[cfg(target_os = "windows")]
             {
                 cmd.creation_flags(0x08000000);
@@ -2111,8 +2128,8 @@ pub async fn execute_mcp_tool(
 
             let stdout_full = String::from_utf8_lossy(&output.stdout);
             let stderr_full = String::from_utf8_lossy(&output.stderr);
-            let stdout: String = stdout_full.chars().take(12_000).collect();
-            let stderr: String = stderr_full.chars().take(12_000).collect();
+            let stdout = truncate_lines_head_tail(&stdout_full, 20, 60);
+            let stderr = truncate_lines_head_tail(&stderr_full, 20, 60);
 
             serde_json::to_string_pretty(&json!({
                 "project": proj.name,
@@ -2879,4 +2896,181 @@ fn get_waifu_story_episode(arc: u32, ep: u32) -> Value {
             "goal": "Ngobrol natural sebagai pasangan dengan semua memori yang sudah tersimpan."
         }),
     }
+}
+
+fn try_ripgrep_search(
+    target_dir: &std::path::Path,
+    proj_root: &std::path::Path,
+    query: &str,
+    case_sensitive: bool,
+    max_matches: usize,
+) -> Option<Vec<Value>> {
+    let mut cmd = std::process::Command::new("rg");
+    cmd.arg("--line-number")
+        .arg("--no-heading")
+        .arg("--color")
+        .arg("never")
+        .arg("--fixed-strings")
+        .arg("--max-count")
+        .arg(max_matches.to_string())
+        .arg("--glob")
+        .arg("!.git")
+        .arg("--glob")
+        .arg("!node_modules")
+        .arg("--glob")
+        .arg("!target")
+        .arg("--glob")
+        .arg("!dist");
+    if !case_sensitive {
+        cmd.arg("-i");
+    }
+    // Run inside target_dir with "." so output paths are relative (avoids Windows "C:" colon parsing issues)
+    cmd.arg("--").arg(query).arg(".").current_dir(target_dir);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd.output().ok()?;
+    // rg exits 0 (matches), 1 (no matches), 2 (error)
+    if out.status.code() == Some(2) {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut matches = Vec::new();
+    for line in stdout.lines() {
+        // Format: <relative_path>:<line>:<text>
+        let mut parts = line.splitn(3, ':');
+        let (Some(raw_path), Some(line_str)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(line_no) = line_str.trim().parse::<usize>() else {
+            continue;
+        };
+        let text = parts.next().unwrap_or("");
+        let clean = raw_path.trim_start_matches("./").trim_start_matches(".\\");
+        let abs = target_dir.join(clean);
+        let rel = abs
+            .strip_prefix(proj_root)
+            .unwrap_or(&abs)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let snippet: String = text.chars().take(200).collect();
+        matches.push(json!({
+            "file": rel,
+            "line": line_no,
+            "text": snippet
+        }));
+        if matches.len() >= max_matches {
+            break;
+        }
+    }
+    Some(matches)
+}
+
+fn apply_patch_tolerant(
+    current: &str,
+    old_text: &str,
+    new_text: &str,
+    path: &str,
+) -> Result<(String, &'static str), String> {
+    if old_text.trim().is_empty() {
+        return Err("'old_text' must not be empty; include the exact lines to replace.".to_string());
+    }
+    let exact_count = current.matches(old_text).count();
+    if exact_count == 1 {
+        return Ok((current.replacen(old_text, new_text, 1), "exact"));
+    }
+    if exact_count > 1 {
+        return Err(format!(
+            "'old_text' matched {} times in '{}'; include more surrounding lines to make it unique.",
+            exact_count, path
+        ));
+    }
+
+    // Fallback 1: Normalize CRLF -> LF
+    let cur_lf = current.replace("\r\n", "\n");
+    let old_lf = old_text.replace("\r\n", "\n");
+    let new_lf = new_text.replace("\r\n", "\n");
+    let lf_count = cur_lf.matches(&old_lf).count();
+    if lf_count == 1 {
+        let replaced = cur_lf.replacen(&old_lf, &new_lf, 1);
+        let restored = if current.contains("\r\n") {
+            replaced.replace('\n', "\r\n")
+        } else {
+            replaced
+        };
+        return Ok((restored, "crlf_normalized"));
+    }
+
+    // Fallback 2: Line-trimmed match (tolerant to leading/trailing whitespace differences)
+    let cur_lines: Vec<&str> = cur_lf.lines().collect();
+    let old_lines: Vec<&str> = old_lf.lines().collect();
+    if !old_lines.is_empty() && cur_lines.len() >= old_lines.len() {
+        let mut match_indices = Vec::new();
+        for start in 0..=(cur_lines.len() - old_lines.len()) {
+            let all_match = old_lines
+                .iter()
+                .enumerate()
+                .all(|(i, ol)| cur_lines[start + i].trim() == ol.trim());
+            if all_match {
+                match_indices.push(start);
+            }
+        }
+        if match_indices.len() == 1 {
+            let start = match_indices[0];
+            let end = start + old_lines.len();
+            let mut out_lines: Vec<String> = Vec::with_capacity(cur_lines.len());
+            out_lines.extend(cur_lines[..start].iter().map(|s| (*s).to_string()));
+            out_lines.extend(new_lf.lines().map(|s| s.to_string()));
+            out_lines.extend(cur_lines[end..].iter().map(|s| (*s).to_string()));
+            let sep = if current.contains("\r\n") { "\r\n" } else { "\n" };
+            let mut joined = out_lines.join(sep);
+            if current.ends_with('\n') && !joined.ends_with('\n') {
+                joined.push_str(sep);
+            }
+            return Ok((joined, "whitespace_tolerant"));
+        }
+        if match_indices.len() > 1 {
+            return Err(format!(
+                "'old_text' matched {} times (whitespace-tolerant) in '{}'; include more surrounding lines.",
+                match_indices.len(),
+                path
+            ));
+        }
+    }
+
+    Err(format!("'old_text' not found in '{}'", path))
+}
+
+fn build_compact_diff_preview(old_text: &str, new_text: &str) -> String {
+    let mut out = Vec::new();
+    for l in old_text.lines().take(20) {
+        out.push(format!("- {}", l));
+    }
+    if old_text.lines().count() > 20 {
+        out.push(format!("- ... ({} more removed lines)", old_text.lines().count() - 20));
+    }
+    for l in new_text.lines().take(20) {
+        out.push(format!("+ {}", l));
+    }
+    if new_text.lines().count() > 20 {
+        out.push(format!("+ ... ({} more added lines)", new_text.lines().count() - 20));
+    }
+    out.join("\n")
+}
+
+fn truncate_lines_head_tail(text: &str, head: usize, tail: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let result = if lines.len() > head + tail {
+        let omitted = lines.len() - head - tail;
+        let mut combined = Vec::with_capacity(head + tail + 1);
+        combined.extend_from_slice(&lines[..head]);
+        let marker = format!("... [omitted {} lines to save tokens] ...", omitted);
+        let tail_slice = &lines[lines.len() - tail..];
+        format!("{}\n{}\n{}", combined.join("\n"), marker, tail_slice.join("\n"))
+    } else {
+        text.to_string()
+    };
+    result.chars().take(12_000).collect()
 }

@@ -95,6 +95,25 @@ pub fn is_native_capture_active() -> bool {
     CAPTURE_ACTIVE.load(Ordering::Relaxed)
 }
 
+/// Set from the frontend whenever this PC is acting as a Remote Desktop host
+/// (works for both browser GPU capture and the native GDI capture path).
+static REMOTE_HOST_SESSION: AtomicBool = AtomicBool::new(false);
+static REMOTE_HOST_SESSION_SINCE_MS: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_remote_host_session_active(active: bool) {
+    REMOTE_HOST_SESSION.store(active, Ordering::SeqCst);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    REMOTE_HOST_SESSION_SINCE_MS.store(if active { now } else { 0 }, Ordering::SeqCst);
+}
+
+/// True while a remote client is connected to this host (any capture backend).
+pub fn is_remote_host_session_active() -> bool {
+    REMOTE_HOST_SESSION.load(Ordering::Relaxed) || CAPTURE_ACTIVE.load(Ordering::Relaxed)
+}
+
 /// Captures a single PNG screenshot (base64) of the primary/active display for MCP AI tools.
 pub fn capture_screenshot_png_base64() -> Result<String, String> {
     #[cfg(target_os = "windows")]
@@ -106,8 +125,7 @@ pub fn capture_screenshot_png_base64() -> Result<String, String> {
         const SRCCOPY: u32 = 0x00CC0020;
         const HALFTONE: i32 = 4;
 
-        crate::win_service::switch_to_active_input_desktop();
-        unsafe {
+        crate::win_service::with_active_input_desktop(|| unsafe {
             let src_w = win_gdi::GetSystemMetrics(0).max(1280);
             let src_h = win_gdi::GetSystemMetrics(1).max(720);
             let scale = if src_w > 1920 { 1920.0 / src_w as f32 } else { 1.0 };
@@ -174,7 +192,7 @@ pub fn capture_screenshot_png_base64() -> Result<String, String> {
             win_gdi::DeleteDC(hdc_mem);
             win_gdi::ReleaseDC(0, hdc_screen);
             result
-        }
+        })?
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -389,6 +407,7 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
     use image::codecs::jpeg::JpegEncoder;
     use image::ExtendedColorType;
 
+    let _desktop_restore = crate::win_service::InputDesktopRestoreGuard::new();
     const SRCCOPY: u32 = 0x00CC0020;
     const HALFTONE: i32 = 4;
 
@@ -425,7 +444,7 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
 
         // Switch thread desktop periodically (or on capture failure) for Winlogon / UAC support
         if last_desktop_switch.elapsed() >= std::time::Duration::from_millis(500) {
-            crate::win_service::switch_to_active_input_desktop();
+            crate::win_service::switch_to_active_input_desktop()?;
             last_desktop_switch = std::time::Instant::now();
         }
 
@@ -451,7 +470,7 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
         unsafe {
             let hdc_screen = win_gdi::GetDC(0);
             if hdc_screen == 0 {
-                crate::win_service::switch_to_active_input_desktop();
+                crate::win_service::switch_to_active_input_desktop()?;
             } else {
                 let hdc_mem = win_gdi::CreateCompatibleDC(hdc_screen);
                 let hbm = win_gdi::CreateCompatibleBitmap(hdc_screen, dst_w, dst_h);
@@ -619,7 +638,7 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
                         }
                     } else {
                         // Desktop transition (Winlogon <-> Default) or UAC prompt: switch desktop immediately
-                        crate::win_service::switch_to_active_input_desktop();
+                        crate::win_service::switch_to_active_input_desktop()?;
                         last_frame_hash = 0;
                     }
 

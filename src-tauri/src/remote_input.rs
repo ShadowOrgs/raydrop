@@ -976,13 +976,19 @@ pub fn get_screen_size() -> (u32, u32) {
 }
 
 #[cfg(target_os = "windows")]
-fn move_cursor_in_bounds(ox: i32, oy: i32, screen_w: i32, screen_h: i32, norm_x: f32, norm_y: f32) {
-    crate::win_service::switch_to_active_input_desktop();
+fn move_cursor_in_bounds(
+    ox: i32,
+    oy: i32,
+    screen_w: i32,
+    screen_h: i32,
+    norm_x: f32,
+    norm_y: f32,
+) -> Result<(), String> {
     let target_x = ox + ((norm_x * screen_w as f32).round() as i32).clamp(0, screen_w - 1);
     let target_y = oy + ((norm_y * screen_h as f32).round() as i32).clamp(0, screen_h - 1);
-    unsafe {
+    crate::win_service::with_active_input_desktop(move || unsafe {
         win_user32::SetCursorPos(target_x, target_y);
-    }
+    })
 }
 
 /// Moves cursor to normalized coordinates [0.0, 1.0] mapped strictly to a specific monitor index
@@ -1006,8 +1012,7 @@ pub fn simulate_mouse_move_on_monitor(
                 (0, 0, w as i32, h as i32)
             }
         };
-        move_cursor_in_bounds(ox, oy, screen_w, screen_h, norm_x, norm_y);
-        Ok(())
+        move_cursor_in_bounds(ox, oy, screen_w, screen_h, norm_x, norm_y)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1028,8 +1033,7 @@ pub fn simulate_mouse_move(norm_x: f32, norm_y: f32) -> Result<(), String> {
                 (0, 0, w as i32, h as i32)
             }
         };
-        move_cursor_in_bounds(ox, oy, screen_w, screen_h, norm_x, norm_y);
-        Ok(())
+        move_cursor_in_bounds(ox, oy, screen_w, screen_h, norm_x, norm_y)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1045,11 +1049,9 @@ pub fn simulate_mouse_move_relative(dx: i32, dy: i32) -> Result<(), String> {
         if dx == 0 && dy == 0 {
             return Ok(());
         }
-        crate::win_service::switch_to_active_input_desktop();
-        unsafe {
+        crate::win_service::with_active_input_desktop(move || unsafe {
             win_user32::mouse_event(0x0001, dx as u32, dy as u32, 0, 0);
-        }
-        Ok(())
+        })
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1204,8 +1206,6 @@ pub fn simulate_gamepad_input(
         use std::sync::atomic::{AtomicU32, Ordering};
         static PREV_MASK: AtomicU32 = AtomicU32::new(0);
 
-        crate::win_service::switch_to_active_input_desktop();
-
         // Build virtual bitmask combining digital buttons + analog stick directions + triggers
         let mut cur_mask: u32 = 0;
         let dz = 0.32f32;
@@ -1230,7 +1230,7 @@ pub fn simulate_gamepad_input(
         if lt > 0.35 || (buttons & (1 << 6)) != 0 { cur_mask |= 1 << 18; } // LT -> RMB
         if (buttons & (1 << 16)) != 0 { cur_mask |= 1 << 19; } // Xbox / Guide Button -> Win + G
 
-        let prev_mask = PREV_MASK.swap(cur_mask, Ordering::Relaxed);
+        let prev_mask = PREV_MASK.load(Ordering::Relaxed);
         let changed = cur_mask ^ prev_mask;
 
         const KEY_MAP: &[(u32, u8)] = &[
@@ -1253,7 +1253,7 @@ pub fn simulate_gamepad_input(
             (1 << 16, 0x27), // Right
         ];
 
-        unsafe {
+        crate::win_service::with_active_input_desktop(move || unsafe {
             for &(bit, vk) in KEY_MAP {
                 if (changed & bit) != 0 {
                     let is_down = (cur_mask & bit) != 0;
@@ -1287,7 +1287,8 @@ pub fn simulate_gamepad_input(
             if mdx != 0 || mdy != 0 {
                 win_user32::mouse_event(0x0001, mdx as u32, mdy as u32, 0, 0);
             }
-        }
+        })?;
+        PREV_MASK.store(cur_mask, Ordering::Relaxed);
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
@@ -1298,16 +1299,17 @@ pub fn simulate_gamepad_input(
 }
 
 /// Releases all modifier keys (Alt, Ctrl, Shift, Windows) to prevent stuck keys
-pub fn release_all_modifiers() {
+pub fn release_all_modifiers() -> Result<(), String> {
     #[cfg(target_os = "windows")]
-    unsafe {
+    crate::win_service::with_active_input_desktop(|| unsafe {
         // Release VK_MENU (Alt 0x12), VK_CONTROL (0x11), VK_SHIFT (0x10), VK_LWIN (0x5B), VK_RWIN (0x5C)
         win_user32::keybd_event(0x12, 0, 0x0002, 0);
         win_user32::keybd_event(0x11, 0, 0x0002, 0);
         win_user32::keybd_event(0x10, 0, 0x0002, 0);
         win_user32::keybd_event(0x5B, 0, 0x0002, 0);
         win_user32::keybd_event(0x5C, 0, 0x0002, 0);
-    }
+    })?;
+    Ok(())
 }
 
 /// Sets whether the host system cursor is hidden (transparent) during remote desktop sessions,
@@ -1358,8 +1360,14 @@ pub fn simulate_mouse_click(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        crate::win_service::switch_to_active_input_desktop();
-        unsafe {
+        let action = action.to_lowercase();
+        let (down_flag, up_flag) = match button.to_lowercase().as_str() {
+            "left" | "0" => (0x0002, 0x0004),   // MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
+            "right" | "2" => (0x0008, 0x0010),  // MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
+            "middle" | "1" => (0x0020, 0x0040), // MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
+            _ => (0x0002, 0x0004),
+        };
+        crate::win_service::with_active_input_desktop(move || unsafe {
             // Synchronize modifier states with client to prevent phantom stuck keys (e.g. Alt + Click opening file properties)
             if alt == Some(false) {
                 win_user32::keybd_event(0x12, 0, 0x0002, 0); // Alt up
@@ -1374,14 +1382,7 @@ pub fn simulate_mouse_click(
                 win_user32::keybd_event(0x5B, 0, 0x0002, 0); // Win up
             }
 
-            let (down_flag, up_flag) = match button.to_lowercase().as_str() {
-                "left" | "0" => (0x0002, 0x0004),   // MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
-                "right" | "2" => (0x0008, 0x0010),  // MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
-                "middle" | "1" => (0x0020, 0x0040), // MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
-                _ => (0x0002, 0x0004),
-            };
-
-            match action.to_lowercase().as_str() {
+            match action.as_str() {
                 "down" => win_user32::mouse_event(down_flag, 0, 0, 0, 0),
                 "up" => win_user32::mouse_event(up_flag, 0, 0, 0, 0),
                 "click" => {
@@ -1390,7 +1391,7 @@ pub fn simulate_mouse_click(
                 }
                 _ => {}
             }
-        }
+        })?;
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
@@ -1406,9 +1407,9 @@ pub fn simulate_mouse_wheel(delta_y: i32) -> Result<(), String> {
     {
         // Windows wheel delta: 120 per notch, inverted delta from browser
         let win_delta = (delta_y * -1) as u32;
-        unsafe {
+        crate::win_service::with_active_input_desktop(move || unsafe {
             win_user32::mouse_event(0x0800, 0, 0, win_delta, 0); // MOUSEEVENTF_WHEEL
-        }
+        })?;
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
@@ -1553,9 +1554,9 @@ fn map_key_to_vk(key: &str, code: &str) -> Option<u8> {
 pub fn simulate_keyboard_key(key: &str, code: &str, action: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        crate::win_service::switch_to_active_input_desktop();
         if let Some(vk) = map_key_to_vk(key, code) {
-            unsafe {
+            let action = action.to_lowercase();
+            crate::win_service::with_active_input_desktop(move || unsafe {
                 let scan = (win_user32::MapVirtualKeyA(vk as u32, 0) & 0xFF) as u8;
                 let mut flags = 0u32;
                 // Extended key flag for navigation and system keys
@@ -1563,7 +1564,7 @@ pub fn simulate_keyboard_key(key: &str, code: &str, action: &str) -> Result<(), 
                     flags |= 0x0001; // KEYEVENTF_EXTENDEDKEY
                 }
 
-                match action.to_lowercase().as_str() {
+                match action.as_str() {
                     "down" => win_user32::keybd_event(vk, scan, flags, 0),
                     "up" => win_user32::keybd_event(vk, scan, flags | 0x0002, 0), // KEYEVENTF_KEYUP
                     "press" => {
@@ -1572,7 +1573,7 @@ pub fn simulate_keyboard_key(key: &str, code: &str, action: &str) -> Result<(), 
                     }
                     _ => {}
                 }
-            }
+            })?;
             Ok(())
         } else {
             Ok(())
@@ -1589,8 +1590,26 @@ pub fn simulate_keyboard_key(key: &str, code: &str, action: &str) -> Result<(), 
 pub fn simulate_shortcut(shortcut: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        unsafe {
-            match shortcut.to_lowercase().as_str() {
+        let shortcut = shortcut.to_lowercase();
+        if !matches!(
+            shortcut.as_str(),
+            "win_d"
+                | "ctrl_shift_esc"
+                | "task_manager"
+                | "alt_tab"
+                | "win_l"
+                | "lock_pc"
+                | "paste"
+                | "ctrl_v"
+                | "copy"
+                | "ctrl_c"
+                | "select_all"
+                | "ctrl_a"
+        ) {
+            return Err(format!("Unknown shortcut: {shortcut}"));
+        }
+        crate::win_service::with_active_input_desktop(move || unsafe {
+            match shortcut.as_str() {
                 // Show Desktop (Win + D)
                 "win_d" => {
                     win_user32::keybd_event(0x5B, 0, 0, 0); // Win down
@@ -1639,9 +1658,9 @@ pub fn simulate_shortcut(shortcut: &str) -> Result<(), String> {
                     win_user32::keybd_event(0x41, 0, 0x0002, 0); // A up
                     win_user32::keybd_event(0x11, 0, 0x0002, 0); // Ctrl up
                 }
-                _ => return Err(format!("Unknown shortcut: {shortcut}")),
+                _ => {}
             }
-        }
+        })?;
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]

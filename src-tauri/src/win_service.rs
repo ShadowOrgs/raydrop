@@ -118,6 +118,7 @@ mod win32 {
     extern "system" {
         pub fn WTSGetActiveConsoleSessionId() -> Dword;
         pub fn GetCurrentProcess() -> Handle;
+        pub fn GetCurrentThreadId() -> Dword;
         pub fn CloseHandle(h_object: Handle) -> Bool;
         pub fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: Dword) -> Dword;
         pub fn TerminateProcess(h_process: Handle, u_exit_code: u32) -> Bool;
@@ -209,21 +210,150 @@ pub fn is_winlogon_or_system_agent() -> bool {
     is_winlogon_desktop_active()
 }
 
-/// Switches the calling thread's desktop to the currently active input desktop
-/// (`Winlogon` when on Lock/PIN screen, `Default` when logged in, or `UAC` prompt).
-/// Safe no-op if running without privileges or on non-Windows.
-pub fn switch_to_active_input_desktop() {
+/// Switches a dedicated thread to the currently active input desktop.
+/// The caller must not use a thread that owns windows or hooks.
+pub fn switch_to_active_input_desktop() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     unsafe {
         let mut h_desk = win32::OpenInputDesktop(0, 0, win32::DESKTOP_ALL_ACCESS);
         if h_desk == 0 {
-            // Fallback access mask if full access is restricted
             h_desk = win32::OpenInputDesktop(0, 0, 0x0101 | 0x0002);
         }
-        if h_desk != 0 {
-            let _ = win32::SetThreadDesktop(h_desk);
-            let _ = win32::CloseDesktop(h_desk);
+        if h_desk == 0 {
+            return Err(format!(
+                "Could not open the active Windows input desktop: {}",
+                std::io::Error::last_os_error()
+            ));
         }
+        let current_thread_desktop = win32::GetThreadDesktop(win32::GetCurrentThreadId());
+        if current_thread_desktop == 0 {
+            let _ = win32::CloseDesktop(h_desk);
+            return Err(format!(
+                "Could not read the current thread desktop: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if win32::SetThreadDesktop(h_desk) == 0 {
+            let error = std::io::Error::last_os_error();
+            let _ = win32::CloseDesktop(h_desk);
+            return Err(format!("Could not switch to the Windows input desktop: {error}"));
+        }
+
+        OWNED_INPUT_DESKTOP.with(|owned| {
+            let (previous, original) = owned.get();
+            let original = if original == 0 {
+                current_thread_desktop
+            } else {
+                original
+            };
+            owned.set((h_desk, original));
+            if previous != 0 {
+                let _ = win32::CloseDesktop(previous);
+            }
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+thread_local! {
+    static OWNED_INPUT_DESKTOP: std::cell::Cell<(win32::Hdesk, win32::Hdesk)> =
+        std::cell::Cell::new((0, 0));
+}
+
+pub struct InputDesktopRestoreGuard;
+
+impl InputDesktopRestoreGuard {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Drop for InputDesktopRestoreGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            OWNED_INPUT_DESKTOP.with(|owned| {
+                let (current, original) = owned.get();
+                if current != 0 && original != 0 {
+                    if win32::SetThreadDesktop(original) == 0 {
+                        tracing::warn!(
+                            "Failed to restore the screen-capture thread desktop: {}",
+                            std::io::Error::last_os_error()
+                        );
+                    } else {
+                        let _ = win32::CloseDesktop(current);
+                        owned.set((0, 0));
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Executes input on a short-lived thread bound to the secure input desktop.
+/// Tauri worker threads are reused and must not be left attached to Winlogon.
+pub fn with_active_input_desktop<T, F>(operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    #[cfg(target_os = "windows")]
+    {
+        if !is_winlogon_desktop_active() {
+            return Ok(operation());
+        }
+
+        return std::thread::Builder::new()
+            .name("raydrop-secure-input".to_string())
+            .spawn(move || unsafe {
+                let mut h_desk = win32::OpenInputDesktop(0, 0, win32::DESKTOP_ALL_ACCESS);
+                if h_desk == 0 {
+                    h_desk = win32::OpenInputDesktop(0, 0, 0x0101 | 0x0002);
+                }
+                if h_desk == 0 {
+                    return Err(format!(
+                        "Could not open the active Windows input desktop: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+
+                let original = win32::GetThreadDesktop(win32::GetCurrentThreadId());
+                if original == 0 || win32::SetThreadDesktop(h_desk) == 0 {
+                    let error = std::io::Error::last_os_error();
+                    let _ = win32::CloseDesktop(h_desk);
+                    return Err(format!("Could not switch to the Windows input desktop: {error}"));
+                }
+
+                let result = operation();
+                let restored = win32::SetThreadDesktop(original) != 0;
+                let closed = win32::CloseDesktop(h_desk) != 0;
+                if !restored {
+                    return Err(format!(
+                        "Could not restore the input worker desktop: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                if !closed {
+                    return Err(format!(
+                        "Could not release the Windows input desktop handle: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                Ok(result)
+            })
+            .map_err(|error| format!("Could not start secure input worker: {error}"))?
+            .join()
+            .map_err(|_| "Secure input worker terminated unexpectedly".to_string())?;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(operation())
     }
 }
 
@@ -557,22 +687,36 @@ pub fn install_service_elevated() -> Result<String, String> {
         let user_dir_escaped = user_dir.to_string_lossy().replace('\'', "''");
 
         let script_content = format!(
-            "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+            "$ErrorActionPreference = 'Stop'\r\n\
              New-Item -ItemType Directory -Force -Path 'C:\\ProgramData\\Raydrop\\Data' | Out-Null\r\n\
              New-Item -ItemType Directory -Force -Path 'C:\\ProgramData\\Raydrop\\WebView2' | Out-Null\r\n\
              & icacls 'C:\\ProgramData\\Raydrop\\Data' /grant '*S-1-5-32-545:(OI)(CI)F' /T | Out-Null\r\n\
+             if ($LASTEXITCODE -ne 0) {{ throw 'Failed to configure Raydrop service data permissions' }}\r\n\
              if (Test-Path '{user_dir}') {{\r\n\
                Get-ChildItem -Path '{user_dir}' -Filter 'storage*.db' | ForEach-Object {{\r\n\
                  Copy-Item -Force $_.FullName (Join-Path 'C:\\ProgramData\\Raydrop\\Data' $_.Name)\r\n\
                }}\r\n\
              }}\r\n\
-             Stop-Service -Name 'RaydropService' -Force\r\n\
-             & sc.exe delete RaydropService | Out-Null\r\n\
-             Start-Sleep -Milliseconds 600\r\n\
-             $ErrorActionPreference = 'Stop'\r\n\
+             $existing = Get-Service -Name 'RaydropService' -ErrorAction SilentlyContinue\r\n\
+             if ($existing) {{\r\n\
+               if ($existing.Status -ne 'Stopped') {{ Stop-Service -Name 'RaydropService' -Force; $existing = Get-Service -Name 'RaydropService'; $existing.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20)) }}\r\n\
+               $existing.Close()\r\n\
+               & sc.exe delete RaydropService | Out-Null\r\n\
+               if ($LASTEXITCODE -ne 0) {{ throw 'Failed to remove the previous RaydropService' }}\r\n\
+               $removed = $false\r\n\
+               for ($i = 0; $i -lt 40; $i++) {{\r\n\
+                 $remaining = Get-Service -Name 'RaydropService' -ErrorAction SilentlyContinue\r\n\
+                 if (-not $remaining) {{ $removed = $true; break }}\r\n\
+                 $remaining.Close()\r\n\
+                 Start-Sleep -Milliseconds 250\r\n\
+               }}\r\n\
+               if (-not $removed) {{ throw 'The previous RaydropService is still being removed' }}\r\n\
+             }}\r\n\
              $binPath = '\"{exe}\" --service'\r\n\
              New-Service -Name 'RaydropService' -BinaryPathName $binPath -DisplayName 'Raydrop Unattended Remote Service' -StartupType Automatic -Description 'Enables pre-login Windows Lock/PIN screen remote desktop access for Raydrop.' | Out-Null\r\n\
-             Start-Service -Name 'RaydropService'\r\n",
+             Start-Service -Name 'RaydropService'\r\n\
+             $installed = Get-Service -Name 'RaydropService'\r\n\
+             $installed.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))\r\n",
             user_dir = user_dir_escaped,
             exe = exe_escaped
         );
@@ -620,9 +764,18 @@ pub fn uninstall_service_elevated() -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-        let script_content = "$ErrorActionPreference = 'SilentlyContinue'\r\n\
-            Stop-Service -Name 'RaydropService' -Force\r\n\
-            & sc.exe delete RaydropService | Out-Null\r\n\
+        let script_content = "$ErrorActionPreference = 'Stop'\r\n\
+            $service = Get-Service -Name 'RaydropService' -ErrorAction SilentlyContinue\r\n\
+            if ($service) {\r\n\
+              if ($service.Status -ne 'Stopped') {\r\n\
+                Stop-Service -Name 'RaydropService' -Force\r\n\
+                $service = Get-Service -Name 'RaydropService'\r\n\
+                $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))\r\n\
+              }\r\n\
+              $service.Close()\r\n\
+              & sc.exe delete RaydropService | Out-Null\r\n\
+              if ($LASTEXITCODE -ne 0) { throw 'Failed to remove RaydropService' }\r\n\
+            }\r\n\
             exit 0\r\n";
 
         let script_path = std::env::temp_dir().join("raydrop_uninstall_service.ps1");
@@ -643,10 +796,10 @@ pub fn uninstall_service_elevated() -> Result<String, String> {
 
         let _ = std::fs::remove_file(&script_path);
 
-        if out.status.success() {
+        if out.status.success() && check_service_status() == "not_installed" {
             Ok("Raydrop Windows Service stopped and uninstalled.".to_string())
         } else {
-            Err("Service uninstallation was cancelled.".to_string())
+            Err("Service uninstallation did not complete; RaydropService is still registered or elevated access was cancelled.".to_string())
         }
     }
     #[cfg(not(target_os = "windows"))]

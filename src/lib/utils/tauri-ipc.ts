@@ -110,6 +110,14 @@ export interface AiMcpConfig {
   telegram_enabled: boolean;
   telegram_bot_token: string;
   telegram_allowed_users: TelegramAllowedUser[];
+  coding_mode_enabled?: boolean;
+  coding_safe_mode?: boolean;
+  coding_max_steps?: number;
+  architect_provider?: string;
+  architect_base_url?: string;
+  architect_api_key?: string;
+  architect_model?: string;
+  usd_to_idr?: number;
 }
 
 export interface AiMcpRuntimeStatus {
@@ -903,6 +911,8 @@ export const raydropApi = {
     invoke<void>('release_remote_modifiers'),
   setHostCursorHidden: (hidden: boolean) =>
     invoke<void>('set_host_cursor_hidden', { hidden }),
+  setRemoteHostSessionActive: (active: boolean) =>
+    invoke<void>('set_remote_host_session_active', { active }),
   getHostScreenSize: () =>
     invoke<[number, number]>('get_host_screen_size'),
   getHostMonitors: () =>

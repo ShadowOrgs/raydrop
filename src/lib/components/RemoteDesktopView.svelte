@@ -62,12 +62,14 @@
     remotePreferGpuCapture,
     activeGamepadCount,
     remoteDebugInfo,
+    remoteInputWarning,
     setRemoteSessionMode,
     loadRemoteDesktopSettings,
     saveRemoteDesktopSettings,
     connectToRemoteHost,
     disconnectRemoteSession,
     sendInputToHost,
+    sendPasteKeyToHost,
     triggerLocalClipboardSyncNow,
     sendShortcutToHost,
     switchRemoteMonitor,
@@ -532,6 +534,13 @@
     connectToRemoteHost(selectedTargetDeviceId, pinToSend);
   }
 
+  let lockedPasteModifierDown = false;
+  const onWindowFocusClipSync = () => {
+    if (isClientConnected) {
+      triggerLocalClipboardSyncNow(true).catch(() => {});
+    }
+  };
+
   onMount(async () => {
     initRemoteDesktopListener();
     refreshVigemStatus();
@@ -554,15 +563,25 @@
       "client_locked_key",
       (ev) => {
         if (!isClientConnected || !lockKeyboardToHost) return;
-        sendInputToHost({
+        const payload = {
           t: "kk",
           k: ev.k,
           c: ev.c,
           a: ev.a,
-        });
+        };
+        // Track modifier state locally (locked key events carry no ctrl/meta flags)
+        if (ev.c === "ControlLeft" || ev.c === "ControlRight" || ev.c === "MetaLeft" || ev.c === "MetaRight") {
+          lockedPasteModifierDown = ev.a === "down";
+        }
+        if (ev.a === "down" && lockedPasteModifierDown && ev.c === "KeyV") {
+          sendPasteKeyToHost(payload);
+          return;
+        }
+        sendInputToHost(payload);
       },
     );
 
+    window.addEventListener("focus", onWindowFocusClipSync);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
   });
@@ -572,6 +591,7 @@
     autoKeyboardCheckTimers = [];
     raydropApi.setClientKeyboardLock(false).catch(() => {});
     stopSecondScreenSharing();
+    window.removeEventListener("focus", onWindowFocusClipSync);
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
     document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
     if (typeof navigator !== "undefined" && (navigator as any).keyboard?.unlock) {
@@ -1496,16 +1516,26 @@
     if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"))
       return;
 
-    // Send key down to host
-    sendInputToHost({
-      t: "kk",
-      k: e.key,
-      c: e.code,
-      a: "down",
-    });
+    const isPasteShortcut = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v";
+    if (isPasteShortcut) {
+      sendPasteKeyToHost({
+        t: "kk",
+        k: e.key,
+        c: e.code,
+        a: "down",
+      });
+    } else {
+      // Send key down to host
+      sendInputToHost({
+        t: "kk",
+        k: e.key,
+        c: e.code,
+        a: "down",
+      });
 
-    if ((e.ctrlKey || e.metaKey) && ["c", "x"].includes(e.key.toLowerCase())) {
-      triggerLocalClipboardSyncNow();
+      if ((e.ctrlKey || e.metaKey) && ["c", "x"].includes(e.key.toLowerCase())) {
+        triggerLocalClipboardSyncNow();
+      }
     }
 
     // When Keyboard Lock is ON (in Desktop Mode or Game Mode, windowed or fullscreen),
@@ -1579,6 +1609,20 @@
       }}
       on:drop|preventDefault
     >
+      {#if $remoteInputWarning}
+        <div
+          role="alert"
+          class="absolute top-12 left-1/2 -translate-x-1/2 z-50 max-w-[min(90%,40rem)] rounded-lg border border-amber-500/50 bg-amber-950/90 px-3 py-2 text-xs text-amber-100 shadow-xl"
+        >
+          <span>Host input warning: {$remoteInputWarning}</span>
+          <button
+            type="button"
+            class="ml-3 text-amber-300 underline"
+            on:click={() => remoteInputWarning.set(null)}
+          >Dismiss</button>
+        </div>
+      {/if}
+
       <!-- Unified 1-Line Docked Tab & Control Toolbar (never overlaps remote screen; collapsible via Hide button) -->
       {#if showToolbar}
         <div

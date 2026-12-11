@@ -110,6 +110,14 @@
     telegram_enabled: false,
     telegram_bot_token: "",
     telegram_allowed_users: [],
+    coding_mode_enabled: false,
+    coding_safe_mode: true,
+    coding_max_steps: 20,
+    architect_provider: "",
+    architect_base_url: "",
+    architect_api_key: "",
+    architect_model: "",
+    usd_to_idr: 16200,
   };
 
   let runtime: AiMcpRuntimeStatus | null = null;
@@ -707,6 +715,64 @@
       <input type="checkbox" bind:checked={config.llm_prompt_tool_mode} class="accent-amber-500" />
       <span>Prompt-Based Tool Mode (recommended for custom CLI/proxy endpoints without native OpenAI <code>tools</code>)</span>
     </label>
+
+    <!-- Coding Agent & Dual-Model Routing -->
+    <div class="mt-2 pt-2.5 border-t border-slate-800/80 space-y-2">
+      <div class="text-[11px] font-semibold text-emerald-300">Coding Agent &amp; Dual-Model Routing (Token-Saver)</div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+          <input type="checkbox" bind:checked={config.coding_mode_enabled} class="accent-emerald-500" />
+          <span>Default to Coding Agent Mode</span>
+        </label>
+        <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+          <input type="checkbox" bind:checked={config.coding_safe_mode} class="accent-amber-500" />
+          <span>Safe Mode (Confirm shell/overwrite)</span>
+        </label>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[10px] text-slate-400 mb-0.5">Max ReAct Steps (1-30)</label>
+          <input
+            type="number"
+            min="1"
+            max="30"
+            bind:value={config.coding_max_steps}
+            class="w-full px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+          />
+        </div>
+        <div>
+          <label class="block text-[10px] text-slate-400 mb-0.5">USD → IDR Rate</label>
+          <input
+            type="number"
+            min="1000"
+            step="100"
+            bind:value={config.usd_to_idr}
+            class="w-full px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+          />
+        </div>
+      </div>
+      <div class="text-[10px] text-slate-400 pt-1">Optional Architect / Pro Model (used when Architect toggle is enabled in chat; leave blank to use Worker model above):</div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <input
+          type="text"
+          bind:value={config.architect_model}
+          placeholder="Architect Model (e.g. deepseek/deepseek-r1)"
+          class="w-full px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+        />
+        <input
+          type="text"
+          bind:value={config.architect_base_url}
+          placeholder="Architect Base URL (optional)"
+          class="w-full px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+        />
+      </div>
+      <input
+        type="password"
+        bind:value={config.architect_api_key}
+        placeholder="Architect API Key (optional, defaults to Worker key)"
+        class="w-full px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+      />
+    </div>
   </div>
 
   <!-- 3. Bot Persona -->

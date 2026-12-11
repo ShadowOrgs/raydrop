@@ -129,12 +129,38 @@ $headers = @{
 $repo = "ShadowOrgs/raydrop"
 
 # 5. Git Commit & Push Tag
-Write-Host "Committing project version sync..." -ForegroundColor Yellow
-git add -A
-git commit -m "release: $tag" --allow-empty
-git tag -f $tag
+Write-Host "Committing tracked release changes..." -ForegroundColor Yellow
+$remoteTag = git ls-remote --tags origin "refs/tags/$tag"
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to check whether tag $tag already exists on origin."
+}
+if ($remoteTag) {
+    throw "Tag $tag already exists on origin; refusing to overwrite it."
+}
+git add -u
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to stage tracked release changes."
+}
+git add -- assets/restart-raydrop-service.ps1
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to stage the Windows service restart helper."
+}
+git commit -m "release: $tag" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to create release commit."
+}
+git tag $tag
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to create tag $tag."
+}
 git push origin main
-git push origin $tag --force
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to push main to origin."
+}
+git push origin $tag
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to push tag $tag to origin."
+}
 
 # 6. Generate Release Notes
 $bodyText = @"
@@ -147,11 +173,10 @@ $bodyText = @"
 ### Download (Windows 64-bit / x64)
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
-### Features & Highlights in $tag
-- **WhatsApp Bot (Baileys + RayBot AI):** Scan QR code with persistent session, strict broadcast/newsletter filtering & `@lid` resolution, DM/Group allowlists, Owner vs safe CS sandbox tiers, chunked Knowledge Base (`PDF`, `DOCX`, `XLSX`, `CSV`, `TXT`, `MD`, Images), custom `/commands`, and incoming/outgoing Image, Voice Note, & File support.
-- **Rich Chat Markdown & Auto-Expanding Composer:** Added distinct dark/light `.markdown-body` colors & generous line spacing for RayBot & User Chat, distinct Persona name color, and a compact 1-line auto-expanding RayBot textarea.
-- **SSH Terminal & DevOps Upgrades:** Fixed double-paste (`Ctrl+Shift+V`) and added `Ctrl+Click` URL opening in default browser inside SSH terminal.
-- **UI Polish & Bug Fixes:** Fixed Remote Desktop header layout, Dashboard Metric pill spacing, LLM Bridge CLI installer (`Node.js` / `PowerShell` path detection + native `claude` installer), and Browser Extension `v1.1.3` seamless fallback to native browser downloads when Raydrop is closed.
+### What's New in $tag
+- Improved remote-session lifecycle so minimizing, maximizing, or closing the host window does not leave remote sessions frozen or unrecoverable.
+- Restored remote keyboard and mouse input on the Windows lock screen, including PIN entry.
+- Improved Windows upgrades and uninstall cleanup by stopping Raydrop processes and services, removing stale service registrations, and restarting the service after installation.
 "@
 
 # 7. Create or Get GitHub Release
@@ -180,8 +205,9 @@ catch {
     Write-Host "Warning: Could not run update_release_notes.py: $_" -ForegroundColor Yellow
 }
 
-# Remove existing assets for idempotency
-foreach ($asset in $release.assets) {
+# Replace only this release's Windows installer; preserve other platform assets.
+$msiName = "Raydrop_${ver}_x64_en-US.msi"
+foreach ($asset in $release.assets | Where-Object { $_.name -eq $msiName }) {
     Write-Host "Removing existing asset: $($asset.name)" -ForegroundColor Gray
     Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/assets/$($asset.id)" -Headers $headers -Method Delete
 }
@@ -189,7 +215,7 @@ foreach ($asset in $release.assets) {
 # 8. Upload Assets
 $uploadUrlBase = $release.upload_url -replace '\{\?name,label\}$', ''
 $uploads = @(
-    @{ Path = $msiPath; Name = "Raydrop_${ver}_x64_en-US.msi" }
+    @{ Path = $msiPath; Name = $msiName }
 )
 
 foreach ($u in $uploads) {

@@ -58,6 +58,24 @@
     last_message: string;
   }
 
+  interface RaybotUsageSummary {
+    model: string;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    cached_tokens: number;
+    cost_usd: number;
+    cost_idr: number;
+  }
+
+  interface RaybotAgentStep {
+    step: number;
+    tool_name: string;
+    status: string;
+    summary: string;
+    diff_preview?: string | null;
+  }
+
   interface RaybotMessage {
     id: string;
     session_id: string;
@@ -65,12 +83,16 @@
     content: string;
     attachments: RaybotAttachment[];
     created_at: number;
+    usage_summary?: RaybotUsageSummary | null;
+    agent_steps?: RaybotAgentStep[];
   }
 
   interface RaybotSendResult {
     user_message: RaybotMessage;
     assistant_message: RaybotMessage;
     session: RaybotSession;
+    usage_summary?: RaybotUsageSummary | null;
+    agent_steps?: RaybotAgentStep[];
   }
 
   interface ProjectEntry {
@@ -372,6 +394,10 @@
     if (!cfg) return;
     if ("llm_provider" in cfg && "llm_model" in cfg) {
       aiConfig = cfg as AiMcpConfig;
+      if (typeof cfg.coding_mode_enabled === "boolean" && !codingModeInitialized) {
+        codingMode = cfg.coding_mode_enabled;
+        codingModeInitialized = true;
+      }
     }
     personaName = (cfg.persona_name || "RayBot").trim() || "RayBot";
     personaAvatar = cfg.persona_avatar || "";
@@ -380,6 +406,53 @@
     personaGender = g === "female" || g === "male" ? g : "neutral";
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(PERSONA_GENDER_KEY, personaGender);
+    }
+  }
+
+  let codingMode = false;
+  let codingModeInitialized = false;
+  let useArchitect = false;
+  let liveAgentSteps: RaybotAgentStep[] = [];
+  let liveUsage: RaybotUsageSummary | null = null;
+  let pendingApproval: { approval_id: string; tool_name: string; summary: string } | null = null;
+  let gitCheckpointCommit: string | null = null;
+  let undoBusy = false;
+
+  async function stopCodingAgent() {
+    if (!activeSessionId) return;
+    await invoke("raybot_stop_agent", { sessionId: activeSessionId }).catch(() => {});
+    pendingApproval = null;
+  }
+
+  async function resolveApproval(approved: boolean) {
+    if (!pendingApproval) return;
+    const id = pendingApproval.approval_id;
+    pendingApproval = null;
+    await invoke("raybot_resolve_approval", { approvalId: id, approved }).catch(() => {});
+  }
+
+  async function undoGitCheckpoint() {
+    if (!activeSessionId || undoBusy) return;
+    undoBusy = true;
+    try {
+      const msg = await invoke<string>("raybot_undo_checkpoint", { sessionId: activeSessionId });
+      gitCheckpointCommit = null;
+      errorMsg = "";
+      messages = [
+        ...messages,
+        {
+          id: `undo_${Date.now()}`,
+          session_id: activeSessionId,
+          role: "assistant",
+          content: `Rollback complete: ${msg}`,
+          attachments: [],
+          created_at: Math.floor(Date.now() / 1000),
+        },
+      ];
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      undoBusy = false;
     }
   }
 
@@ -1385,6 +1458,9 @@
     window.addEventListener("raybot-config-updated", onCfgUpdated);
     let unlistenChatUpdated: UnlistenFn | null = null;
     let unlistenAiCfg: UnlistenFn | null = null;
+    let unlistenAgentStep: UnlistenFn | null = null;
+    let unlistenApproval: UnlistenFn | null = null;
+    let unlistenCheckpoint: UnlistenFn | null = null;
     listen<string>("raybot_chat_updated", (ev) => {
       loadSessions(false);
       if (ev.payload && ev.payload === activeSessionId) {
@@ -1401,15 +1477,57 @@
     }).then((fn) => {
       unlistenAiCfg = fn;
     });
+    listen<{ session_id: string; step: RaybotAgentStep; usage?: RaybotUsageSummary }>(
+      "raybot_agent_step",
+      (ev) => {
+        if (ev.payload?.session_id === activeSessionId && ev.payload.step) {
+          liveAgentSteps = [...liveAgentSteps, ev.payload.step];
+          if (ev.payload.usage) liveUsage = ev.payload.usage;
+          void scrollToBottom();
+        }
+      },
+    ).then((fn) => {
+      unlistenAgentStep = fn;
+    });
+    listen<{ session_id: string; approval_id: string; tool_name: string; summary: string }>(
+      "raybot_agent_approval_required",
+      (ev) => {
+        if (ev.payload?.session_id === activeSessionId) {
+          pendingApproval = {
+            approval_id: ev.payload.approval_id,
+            tool_name: ev.payload.tool_name,
+            summary: ev.payload.summary,
+          };
+          void scrollToBottom();
+        }
+      },
+    ).then((fn) => {
+      unlistenApproval = fn;
+    });
+    listen<{ session_id: string; commit: string }>("raybot_git_checkpoint", (ev) => {
+      if (ev.payload?.session_id === activeSessionId && ev.payload.commit) {
+        gitCheckpointCommit = ev.payload.commit;
+      }
+    }).then((fn) => {
+      unlistenCheckpoint = fn;
+    });
     return () => {
       window.removeEventListener("raybot-config-updated", onCfgUpdated);
       if (unlistenChatUpdated) unlistenChatUpdated();
       if (unlistenAiCfg) unlistenAiCfg();
+      if (unlistenAgentStep) unlistenAgentStep();
+      if (unlistenApproval) unlistenApproval();
+      if (unlistenCheckpoint) unlistenCheckpoint();
       if (recordTimer) clearInterval(recordTimer);
     };
   });
 
   async function selectSession(id: string) {
+    if (id !== activeSessionId) {
+      gitCheckpointCommit = null;
+      liveAgentSteps = [];
+      pendingApproval = null;
+    }
     activeSessionId = id;
     loadingMessages = true;
     errorMsg = "";
@@ -1798,6 +1916,9 @@
 
     sending = true;
     errorMsg = "";
+    liveAgentSteps = [];
+    liveUsage = null;
+    pendingApproval = null;
     try {
       const useRemote =
         targetDeviceId && targetDeviceId !== $appSettings.device_id;
@@ -1812,23 +1933,31 @@
             sessionId: activeSessionId,
             text,
             attachments: atts,
+            codingMode,
+            useArchitect,
           });
+      const assistantMsg: RaybotMessage = {
+        ...res.assistant_message,
+        usage_summary: res.usage_summary ?? liveUsage,
+        agent_steps: res.agent_steps?.length ? res.agent_steps : liveAgentSteps,
+      };
       messages = [
         ...messages.filter((m) => m.id !== tempId),
         res.user_message,
-        res.assistant_message,
+        assistantMsg,
       ];
       sessions = [
         res.session,
         ...sessions.filter((s) => s.id !== res.session.id),
       ];
       await scrollToBottom();
-      return res.assistant_message?.content || null;
+      return assistantMsg?.content || null;
     } catch (e) {
       errorMsg = String(e);
       return null;
     } finally {
       sending = false;
+      pendingApproval = null;
     }
   }
 
@@ -2242,6 +2371,30 @@
                 </div>
               {/if}
 
+              {#if msg.role === "assistant" && msg.agent_steps && msg.agent_steps.length > 0}
+                <details class="rounded-xl bg-slate-950/70 border border-slate-800/80 px-2.5 py-1.5 text-[11px]">
+                  <summary class="cursor-pointer font-semibold text-emerald-300 select-none">
+                    Agent Steps ({msg.agent_steps.length})
+                  </summary>
+                  <div class="mt-1.5 space-y-1.5 max-h-60 overflow-y-auto">
+                    {#each msg.agent_steps as st}
+                      <div class="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800/70">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-mono text-cyan-300">#{st.step} {st.tool_name}</span>
+                          <span class="text-[10px] {st.status === 'ok' ? 'text-emerald-400' : 'text-rose-400'}">{st.status}</span>
+                        </div>
+                        {#if st.summary}
+                          <div class="text-[10px] text-slate-400 truncate font-mono">{st.summary}</div>
+                        {/if}
+                        {#if st.diff_preview}
+                          <pre class="mt-1 p-1.5 rounded bg-black/50 text-[10px] font-mono overflow-x-auto leading-tight">{#each st.diff_preview.split("\n") as line}<span class="{line.startsWith('+') ? 'text-emerald-400' : line.startsWith('-') ? 'text-rose-400' : 'text-slate-400'} block">{line}</span>{/each}</pre>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                </details>
+              {/if}
+
               {#if msg.content}
                 {#if msg.role === "assistant"}
                   <div class="markdown-body max-w-none break-words">
@@ -2251,16 +2404,73 @@
                   <div class="whitespace-pre-wrap text-[13px] leading-relaxed break-words">{msg.content}</div>
                 {/if}
               {/if}
-              <div class="text-[10px] text-slate-400/80 text-right">{formatTime(msg.created_at)}</div>
+              <div class="flex items-center justify-between gap-2 text-[10px] text-slate-400/80">
+                {#if msg.role === "assistant" && msg.usage_summary}
+                  <span class="font-mono text-slate-400">
+                    {msg.usage_summary.total_tokens} tok
+                    {#if msg.usage_summary.cached_tokens > 0}
+                      <span class="text-emerald-400">• Cache {msg.usage_summary.cached_tokens}</span>
+                    {/if}
+                    • ${msg.usage_summary.cost_usd.toFixed(4)} (Rp {Math.round(msg.usage_summary.cost_idr).toLocaleString("id-ID")})
+                  </span>
+                {:else}
+                  <span></span>
+                {/if}
+                <span>{formatTime(msg.created_at)}</span>
+              </div>
             </div>
           </div>
         {/each}
 
         {#if sending}
           <div class="flex justify-start">
-            <div class="px-4 py-3 rounded-2xl bg-slate-900/90 border border-slate-800 text-xs text-cyan-300 flex items-center gap-2">
-              <Loader2 class="w-4 h-4 animate-spin" />
-              <span>RayBot is thinking &amp; running tools...</span>
+            <div class="px-4 py-3 rounded-2xl bg-slate-900/90 border border-slate-800 text-xs text-cyan-300 space-y-2 max-w-xl">
+              <div class="flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2">
+                  <Loader2 class="w-4 h-4 animate-spin" />
+                  <span>{codingMode ? "Coding Agent working..." : "RayBot is thinking & running tools..."}</span>
+                </div>
+                {#if codingMode}
+                  <button
+                    type="button"
+                    on:click={stopCodingAgent}
+                    class="px-2 py-0.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-[10px] font-semibold cursor-pointer"
+                  >
+                    Stop
+                  </button>
+                {/if}
+              </div>
+              {#if liveAgentSteps.length > 0}
+                <div class="space-y-1 max-h-36 overflow-y-auto text-[10px] font-mono text-slate-300">
+                  {#each liveAgentSteps.slice(-4) as st}
+                    <div class="truncate">#{st.step} {st.tool_name}: {st.summary}</div>
+                  {/each}
+                </div>
+              {/if}
+              {#if pendingApproval}
+                <div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/40 space-y-2">
+                  <div class="text-[11px] font-semibold text-amber-300">
+                    Safe Mode Confirmation: {pendingApproval.tool_name}
+                  </div>
+                  <div class="text-[10px] font-mono text-slate-200 break-all">{pendingApproval.summary}</div>
+                  <div class="flex items-center gap-2">
+                    <button
+                      type="button"
+                      on:click={() => resolveApproval(true)}
+                      class="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold cursor-pointer"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      on:click={() => resolveApproval(false)}
+                      class="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              {/if}
             </div>
           </div>
         {/if}
@@ -2343,6 +2553,39 @@
               </label>
 
               {#if !targetDeviceId && aiConfig}
+                <button
+                  type="button"
+                  on:click={() => (codingMode = !codingMode)}
+                  class="inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-semibold transition cursor-pointer shrink-0 {codingMode
+                    ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                    : 'bg-slate-800/70 border-slate-700/70 text-slate-400 hover:text-slate-200'}"
+                  title="Coding Agent Mode (Token-Saver: scoped project/code tools + 20-step ReAct + pruning)"
+                >
+                  <span>{codingMode ? "Code: ON" : "Code"}</span>
+                </button>
+                {#if codingMode && aiConfig.architect_model}
+                  <button
+                    type="button"
+                    on:click={() => (useArchitect = !useArchitect)}
+                    class="inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-semibold transition cursor-pointer shrink-0 {useArchitect
+                      ? 'bg-purple-500/20 border-purple-500/50 text-purple-300'
+                      : 'bg-slate-800/70 border-slate-700/70 text-slate-400 hover:text-slate-200'}"
+                    title="Toggle Architect / Pro Model ({aiConfig.architect_model})"
+                  >
+                    <span>Architect</span>
+                  </button>
+                {/if}
+                {#if gitCheckpointCommit}
+                  <button
+                    type="button"
+                    disabled={undoBusy}
+                    on:click={undoGitCheckpoint}
+                    class="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-semibold transition cursor-pointer shrink-0 disabled:opacity-50"
+                    title="Undo Coding Agent file edits to Git checkpoint"
+                  >
+                    <span>{undoBusy ? "Undoing..." : "Undo Git"}</span>
+                  </button>
+                {/if}
                 <button
                   type="button"
                   on:click={() => (showModelPicker = !showModelPicker)}

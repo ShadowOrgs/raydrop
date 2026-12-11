@@ -3174,21 +3174,48 @@ pub fn write_clipboard_content(content: &str) -> Result<(), String> {
             if let Ok(png_bytes) = base64::engine::general_purpose::STANDARD.decode(b64_str) {
                 if let Ok(dyn_img) = image::load_from_memory(&png_bytes) {
                     let rgba = dyn_img.to_rgba8();
-                    let img_data = arboard::ImageData {
-                        width: rgba.width() as usize,
-                        height: rgba.height() as usize,
-                        bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-                    };
-                    if let Err(e) = cb.set_image(img_data) {
-                        tracing::warn!("Failed to set raw image to clipboard, falling back to text: {e}");
-                    } else {
-                        return Ok(());
+                    let w = rgba.width() as usize;
+                    let h = rgba.height() as usize;
+                    let raw = rgba.into_raw();
+                    for attempt in 0..3 {
+                        let img_data = arboard::ImageData {
+                            width: w,
+                            height: h,
+                            bytes: std::borrow::Cow::Borrowed(&raw),
+                        };
+                        match cb.set_image(img_data) {
+                            Ok(()) => return Ok(()),
+                            Err(e) => {
+                                if attempt == 2 {
+                                    tracing::warn!("Failed to set raw image to clipboard after retries, falling back to text: {e}");
+                                } else {
+                                    std::thread::sleep(std::time::Duration::from_millis(40));
+                                    if let Ok(new_cb) = arboard::Clipboard::new() {
+                                        cb = new_cb;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    cb.set_text(trimmed.to_string()).map_err(|e| format!("Clipboard write error: {e}"))
+    for attempt in 0..3 {
+        match cb.set_text(trimmed.to_string()) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if attempt == 2 {
+                    return Err(format!("Clipboard write error: {e}"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                if let Ok(new_cb) = arboard::Clipboard::new() {
+                    cb = new_cb;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -4684,8 +4711,7 @@ pub async fn simulate_remote_mouse_click(
 
 #[tauri::command]
 pub async fn release_remote_modifiers() -> Result<(), String> {
-    crate::remote_input::release_all_modifiers();
-    Ok(())
+    crate::remote_input::release_all_modifiers()
 }
 
 #[tauri::command]
@@ -4714,6 +4740,12 @@ pub async fn simulate_remote_shortcut(
 #[tauri::command]
 pub async fn get_host_screen_size() -> Result<(u32, u32), String> {
     Ok(crate::remote_input::get_screen_size())
+}
+
+#[tauri::command]
+pub async fn set_remote_host_session_active(active: bool) -> Result<(), String> {
+    crate::remote_capture::set_remote_host_session_active(active);
+    Ok(())
 }
 
 #[tauri::command]

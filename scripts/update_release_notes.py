@@ -20,7 +20,7 @@ def get_git_token():
 
 import time
 
-def update_release(tag="v1.2.15", title=None, body=None, wait_for_assets=False):
+def update_release(tag, title=None, body=None, wait_for_assets=False):
     token = get_git_token()
     if not token:
         print("ERROR: GitHub token not found in git credentials.", file=sys.stderr)
@@ -95,45 +95,39 @@ def update_release(tag="v1.2.15", title=None, body=None, wait_for_assets=False):
 if __name__ == "__main__":
     wait_flag = "--wait" in sys.argv
     clean_args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    tag = clean_args[0] if clean_args else "v1.2.119"
+    if clean_args:
+        tag = clean_args[0]
+    else:
+        with open("package.json", encoding="utf-8") as package_file:
+            tag = f"v{json.load(package_file)['version']}"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: WhatsApp Bot (Baileys + RAG Knowledge), Rich Chat Markdown, SSH Ctrl+Click URL & Extension Fallback Fix"
+    title = f"Raydrop {tag}: Remote Desktop Stability & Windows Installer Fixes"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: WhatsApp Bot (Baileys + RAG Knowledge), Rich Chat Markdown, SSH Ctrl+Click URL & Extension Fallback Fix</h2>
+<h2 align="center">Raydrop {tag}: Remote Desktop Stability & Windows Installer Fixes</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, BitTorrent Swarm Engine & High-Speed Multi-Threaded Download Accelerator.</strong><br/>
-  Available natively on <b>Windows</b>, <b>macOS</b>, <b>Linux</b>, and <b>Android</b>.
+  Windows release.
 </p>
 
 ---
 
 ### 📦 Available Downloads
 
-| Operating System | Package | Architecture | Download Link |
+| Operating System | Package | Architecture | Download |
 | :--- | :---: | :---: | :--- |
 | **Windows** | `.msi` | x64 (64-bit) | [**Raydrop_{ver}_x64_en-US.msi**](https://github.com/ShadowOrgs/raydrop/releases/download/{tag}/Raydrop_{ver}_x64_en-US.msi) |
-| **macOS** | `.dmg` | Universal (Apple Silicon & Intel) | [**Raydrop_{ver}_universal.dmg**](https://github.com/ShadowOrgs/raydrop/releases/download/{tag}/Raydrop_{ver}_universal.dmg) |
-| **Linux (Debian / Ubuntu)** | `.deb` | x64 (amd64) | [**raydrop_{ver}_amd64.deb**](https://github.com/ShadowOrgs/raydrop/releases/download/{tag}/raydrop_{ver}_amd64.deb) |
-| **Linux (Universal)** | `.AppImage` | x64 (amd64) | [**Raydrop_{ver}_amd64.AppImage**](https://github.com/ShadowOrgs/raydrop/releases/download/{tag}/Raydrop_{ver}_amd64.AppImage) |
-| **Android** | `.apk` | ARM64 (`arm64-v8a`) | [**Raydrop-arm64-v8a.apk**](https://github.com/ShadowOrgs/raydrop/releases/download/{tag}/Raydrop-arm64-v8a.apk) |
 
 ---
 
-### 🚀 What's New & Highlights in {tag}
+### What's New
 
-#### 💬 WhatsApp Bot (Baileys + RayBot AI)
-- **QR Login & Persistent Session:** Built-in `wa-bridge` Baileys worker with persistent auth state, anti-desync `msgRetryCounterCache`, strict `status@broadcast`/`@newsletter` filtering, and bidirectional `@lid` ↔ `@s.whatsapp.net` resolution.
-- **DM & Group Rules + Custom Commands:** Choose All DMs, Selected Numbers, or Off; Exclude All Groups, Selected Groups Only (`Fetch Groups`), or All Groups (with optional `@mention` guard); create `/commands` (`Static Reply` or `AI Prompt`) with Owner vs safe CS sandbox tiers.
-- **Chunked Knowledge Base & Multimodal Media:** Upload `.pdf`, `.docx`, `.xlsx`, `.csv`, `.txt`, `.md`, or images (chunked at 1200 chars with 200 overlap for accurate retrieval); recognize incoming Images (Vision), Voice Notes (STT/Whisper), & Documents, and send generated RayBot images or Knowledge Base images back to WhatsApp.
-
-#### ✨ Chat UI, SSH Terminal, UI Polish & Browser Extension
-- **Rich Chat Markdown & 1-Line Auto-Expand Composer:** Added `.markdown-body` formatting with distinct dark/light element colors, comfortable line spacing, distinct Persona name color, and a 1-line auto-expanding RayBot textarea.
-- **SSH Terminal Upgrades:** Fixed `Ctrl+Shift+V` double-paste and added `Ctrl+Click` to open URLs from SSH terminal in the default browser.
-- **UI & Stability Fixes:** Cleaned up Remote Desktop header & status strip, fixed Dashboard Metric pill spacing, improved LLM Bridge CLI installer (`Node.js` / `PowerShell` detection + native `claude` installer), and fixed Browser Extension (`v1.1.3`) to seamlessly fall back to normal browser downloads when Raydrop is closed.
+- Improved remote-session lifecycle to avoid freezes when the host minimizes, maximizes, or closes the Raydrop window.
+- Restored remote keyboard and mouse input on the Windows lock screen, including PIN entry.
+- Improved Windows install, upgrade, and uninstall cleanup; the installer stops Raydrop processes and services and restarts the service after installation.
 """
     update_release(tag=tag, title=title, body=body, wait_for_assets=wait_flag)

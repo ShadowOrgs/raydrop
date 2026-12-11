@@ -5,7 +5,11 @@ use crate::state::AppState;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
 use crate::runtime::{AppHandle, Emitter};
 
 const CONFIG_SETTING_KEY: &str = "ai_mcp_config_json";
@@ -45,6 +49,16 @@ pub struct AiMcpConfig {
     pub telegram_enabled: bool,
     pub telegram_bot_token: String,
     pub telegram_allowed_users: Vec<TelegramAllowedUser>,
+
+    // Coding Agent & Dual-Model Routing
+    pub coding_mode_enabled: bool,
+    pub coding_safe_mode: bool,
+    pub coding_max_steps: u32,
+    pub architect_provider: String,
+    pub architect_base_url: String,
+    pub architect_api_key: String,
+    pub architect_model: String,
+    pub usd_to_idr: f64,
 }
 
 impl Default for AiMcpConfig {
@@ -71,6 +85,14 @@ impl Default for AiMcpConfig {
             telegram_enabled: false,
             telegram_bot_token: String::new(),
             telegram_allowed_users: Vec::new(),
+            coding_mode_enabled: false,
+            coding_safe_mode: true,
+            coding_max_steps: 20,
+            architect_provider: String::new(),
+            architect_base_url: String::new(),
+            architect_api_key: String::new(),
+            architect_model: String::new(),
+            usd_to_idr: 16200.0,
         }
     }
 }
@@ -470,6 +492,337 @@ fn to_all_openai_tools(state: &Arc<AppState>) -> Vec<Value> {
         .collect()
 }
 
+fn to_coding_openai_tools() -> Vec<Value> {
+    get_mcp_tool_definitions()
+        .into_iter()
+        .filter(|t| {
+            let name = t["name"].as_str().unwrap_or("");
+            name.starts_with("project_") || name.starts_with("code_")
+        })
+        .map(|t| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": t["inputSchema"]
+                }
+            })
+        })
+        .collect()
+}
+
+static ACTIVE_AGENT_CANCEL: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+static PENDING_APPROVALS: OnceLock<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>> =
+    OnceLock::new();
+static LAST_GIT_CHECKPOINT: OnceLock<Mutex<HashMap<String, GitCheckpoint>>> = OnceLock::new();
+
+#[derive(Clone)]
+struct GitCheckpoint {
+    project_path: String,
+    commit: String,
+    created_files: Vec<String>,
+}
+
+struct AgentCancelGuard {
+    session_id: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for AgentCancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = agent_cancel_map().lock() {
+            let same = map
+                .get(&self.session_id)
+                .map(|f| Arc::ptr_eq(f, &self.flag))
+                .unwrap_or(false);
+            if same {
+                map.remove(&self.session_id);
+            }
+        }
+    }
+}
+
+async fn wait_for_cancel(flag: &Arc<AtomicBool>) {
+    loop {
+        if flag.load(Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+fn agent_cancel_map() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    ACTIVE_AGENT_CANCEL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pending_approvals_map() -> &'static Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>> {
+    PENDING_APPROVALS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn git_checkpoint_map() -> &'static Mutex<HashMap<String, GitCheckpoint>> {
+    LAST_GIT_CHECKPOINT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_session_cancel_flag(session_id: &str) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = agent_cancel_map().lock() {
+        if let Some(prev) = map.insert(session_id.to_string(), flag.clone()) {
+            prev.store(true, Ordering::SeqCst);
+        }
+    }
+    flag
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn raybot_stop_agent(session_id: String) -> Result<(), String> {
+    if let Ok(map) = agent_cancel_map().lock() {
+        if let Some(flag) = map.get(&session_id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+    if let Ok(mut approvals) = pending_approvals_map().lock() {
+        let keys: Vec<String> = approvals
+            .keys()
+            .filter(|k| k.starts_with(&format!("{}:", session_id)))
+            .cloned()
+            .collect();
+        for k in keys {
+            if let Some(tx) = approvals.remove(&k) {
+                let _ = tx.send(false);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn raybot_resolve_approval(approval_id: String, approved: bool) -> Result<(), String> {
+    let tx = pending_approvals_map()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&approval_id));
+    if let Some(sender) = tx {
+        let _ = sender.send(approved);
+    }
+    Ok(())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn raybot_undo_checkpoint(session_id: String) -> Result<String, String> {
+    let entry = git_checkpoint_map()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&session_id))
+        .ok_or_else(|| "No Git checkpoint found for this session.".to_string())?;
+    let proj_path = entry.project_path;
+    let commit_hash = entry.commit;
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["checkout", &commit_hash, "--", "."])
+        .current_dir(&proj_path);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to run git checkout: {}", e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Git undo failed: {}", err.trim()));
+    }
+    // Remove files newly created by the agent during this task (untracked by the checkpoint)
+    let root = std::path::Path::new(&proj_path);
+    let mut removed = 0usize;
+    for f in &entry.created_files {
+        let p = std::path::Path::new(f);
+        if p.starts_with(root) && p.is_file() && std::fs::remove_file(p).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(format!(
+        "Restored tracked files to checkpoint {}{}",
+        &commit_hash.chars().take(8).collect::<String>(),
+        if removed > 0 {
+            format!(" and removed {} new file(s) created by the agent", removed)
+        } else {
+            String::new()
+        }
+    ))
+}
+
+fn record_agent_created_file(session_id: &str, abs_path: &str) {
+    if let Ok(mut map) = git_checkpoint_map().lock() {
+        if let Some(cp) = map.get_mut(session_id) {
+            if !cp.created_files.iter().any(|p| p == abs_path) {
+                cp.created_files.push(abs_path.to_string());
+            }
+        }
+    }
+}
+
+/// Creates a fresh checkpoint for the current task (called once, before the first file edit of a task).
+fn try_create_git_checkpoint(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    session_id: &str,
+    project: Option<&str>,
+) {
+    let Ok(proj) = crate::project_workspace::resolve_project_dir(&state.db, project) else {
+        return;
+    };
+    let run_git = |args: &[&str]| -> Option<String> {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(args).current_dir(&proj.path);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    if run_git(&["rev-parse", "--is-inside-work-tree"]).as_deref() != Some("true") {
+        return;
+    }
+    let stash_hash = run_git(&["stash", "create", "raybot-checkpoint"]).unwrap_or_default();
+    let hash = if !stash_hash.is_empty() {
+        stash_hash
+    } else {
+        run_git(&["rev-parse", "HEAD"]).unwrap_or_default()
+    };
+    if hash.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = git_checkpoint_map().lock() {
+        map.insert(
+            session_id.to_string(),
+            GitCheckpoint {
+                project_path: proj.path.clone(),
+                commit: hash.clone(),
+                created_files: Vec::new(),
+            },
+        );
+    }
+    let _ = app.emit(
+        "raybot_git_checkpoint",
+        json!({
+            "session_id": session_id,
+            "project_path": proj.path,
+            "commit": hash,
+        }),
+    );
+}
+
+fn build_compact_repo_map(state: &Arc<AppState>) -> String {
+    let Ok(proj) = crate::project_workspace::resolve_project_dir(&state.db, None) else {
+        return String::from("(No active project selected; call project_list / project_select first)");
+    };
+    let mut entries = Vec::new();
+    let root = std::path::Path::new(&proj.path);
+    if let Ok(rd) = std::fs::read_dir(root) {
+        let mut items: Vec<_> = rd.flatten().collect();
+        items.sort_by_key(|e| e.file_name());
+        for entry in items.into_iter().take(36) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if matches!(
+                name.as_str(),
+                ".git" | "node_modules" | "target" | "dist" | "__pycache__" | ".venv"
+            ) {
+                continue;
+            }
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                entries.push(format!("{}/", name));
+            } else {
+                entries.push(name);
+            }
+        }
+    }
+    format!(
+        "Active Project: {} ({})\nTop-level: {}",
+        proj.name,
+        proj.path,
+        entries.join(", ")
+    )
+}
+
+fn build_coding_system_prompt(state: &Arc<AppState>, cfg: &AiMcpConfig) -> String {
+    let lang = match cfg.persona_language.as_str() {
+        "id" => "Respond concisely in Indonesian.",
+        "en" => "Respond concisely in English.",
+        _ => "Match the user's language concisely.",
+    };
+    let repo_map = build_compact_repo_map(state);
+    format!(
+        "You are RayBot Coding Agent. Work autonomously via tools (Think -> Tool -> Observe -> Verify).\n\
+        Rules to minimize tokens and bugs:\n\
+        1. Search first with code_search or code_list_files before opening files.\n\
+        2. Read targeted ranges with code_read_file (start_line/end_line <= 250 lines).\n\
+        3. ALWAYS prefer code_edit_file (unique old_text/new_text patch) over code_write_file.\n\
+        4. After edits, verify with code_run_command (e.g. cargo check, npm run check, tests).\n\
+        5. Keep final summary short and factual; cite only verified files and command results.\n\
+        {}\n\n{}",
+        lang, repo_map
+    )
+}
+
+fn prune_old_tool_outputs(messages: &[Value], keep_recent_tools: usize) -> Vec<Value> {
+    let tool_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
+                Some(i)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if tool_indices.len() <= keep_recent_tools {
+        return messages.to_vec();
+    }
+    let cutoff_idx = tool_indices[tool_indices.len() - keep_recent_tools];
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            if i < cutoff_idx && m.get("role").and_then(|r| r.as_str()) == Some("assistant") {
+                // Drop old reasoning traces (large, already acted upon)
+                if m.get("reasoning_content").is_some()
+                    || m.get("reasoning").is_some()
+                    || m.get("reasoning_details").is_some()
+                {
+                    let mut cloned = m.clone();
+                    if let Some(obj) = cloned.as_object_mut() {
+                        obj.remove("reasoning_content");
+                        obj.remove("reasoning");
+                        obj.remove("reasoning_details");
+                    }
+                    return cloned;
+                }
+            }
+            if i < cutoff_idx && m.get("role").and_then(|r| r.as_str()) == Some("tool") {
+                let len = m
+                    .get("content")
+                    .and_then(|c| c.as_str())
+                    .map(|s| s.len())
+                    .unwrap_or(0);
+                if len > 180 {
+                    let mut cloned = m.clone();
+                    cloned["content"] =
+                        json!("[Previous tool output omitted to save tokens]");
+                    return cloned;
+                }
+            }
+            m.clone()
+        })
+        .collect()
+}
+
 async fn execute_bot_tool(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -756,6 +1109,340 @@ async fn chat_openai_compatible_loop(
     Err("AI reached maximum tool-calling steps".to_string())
 }
 
+async fn request_safe_mode_approval(
+    app: &AppHandle,
+    session_id: &str,
+    tool_name: &str,
+    summary: &str,
+    cancel: &Arc<AtomicBool>,
+) -> bool {
+    if cancel.load(Ordering::SeqCst) {
+        return false;
+    }
+    let approval_id = format!("{}:{}", session_id, uuid::Uuid::new_v4().simple());
+    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+    if let Ok(mut map) = pending_approvals_map().lock() {
+        map.insert(approval_id.clone(), tx);
+    }
+    let _ = app.emit(
+        "raybot_agent_approval_required",
+        json!({
+            "session_id": session_id,
+            "approval_id": approval_id,
+            "tool_name": tool_name,
+            "summary": summary,
+        }),
+    );
+    tokio::select! {
+        res = rx => res.unwrap_or(false),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(180)) => {
+            if let Ok(mut map) = pending_approvals_map().lock() {
+                map.remove(&approval_id);
+            }
+            false
+        }
+    }
+}
+
+async fn chat_openai_compatible_coding_loop(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    cfg: &AiMcpConfig,
+    session_id: &str,
+    history: &mut Vec<Value>,
+    user_message: &str,
+    out_images: &mut Vec<String>,
+) -> Result<(String, RaybotUsageSummary, Vec<RaybotAgentStep>), String> {
+    let base = cfg.llm_base_url.trim().trim_end_matches('/');
+    if base.is_empty() || cfg.llm_model.trim().is_empty() {
+        return Err("LLM Base URL and Model must be configured in Settings".to_string());
+    }
+    let url = format!("{}/chat/completions", base);
+    let cancel = register_session_cancel_flag(session_id);
+    let _cancel_guard = AgentCancelGuard {
+        session_id: session_id.to_string(),
+        flag: cancel.clone(),
+    };
+    let mut checkpoint_done = false;
+
+    history.push(json!({ "role": "user", "content": user_message }));
+    if history.len() > 24 {
+        let drain = history.len() - 24;
+        history.drain(0..drain);
+    }
+
+    // Static prefix (System Prompt + Repo Map + Coding Tools) for OpenRouter/DeepSeek Prompt Cache Hits
+    let system_prompt = build_coding_system_prompt(state, cfg);
+    let tools = to_coding_openai_tools();
+    let max_steps = cfg.coding_max_steps.clamp(1, 30) as usize;
+    let is_openrouter = url.contains("openrouter.ai");
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(120))
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut usage_acc = RaybotUsageSummary {
+        model: cfg.llm_model.trim().to_string(),
+        ..Default::default()
+    };
+    let mut steps_log: Vec<RaybotAgentStep> = Vec::new();
+
+    for step_idx in 0..max_steps {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Coding Agent stopped by user.".to_string());
+        }
+
+        let pruned_history = prune_old_tool_outputs(history, 3);
+        let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
+        messages.extend(pruned_history);
+
+        let max_tokens = if is_openrouter || url.contains("deepseek") {
+            cfg.llm_max_tokens.max(4096)
+        } else {
+            cfg.llm_max_tokens
+        };
+        let mut payload = json!({
+            "model": cfg.llm_model.trim(),
+            "messages": messages,
+            "tools": tools,
+            "temperature": cfg.llm_temperature.min(0.4),
+            "max_tokens": max_tokens
+        });
+        if is_openrouter {
+            // Ask OpenRouter to return exact `usage.cost` and cached token details
+            payload["usage"] = json!({ "include": true });
+        }
+
+        let mut resp_opt = None;
+        let mut last_send_err = String::new();
+        for attempt in 0..2 {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("Coding Agent stopped by user.".to_string());
+            }
+            let mut req = client.post(&url);
+            if !cfg.llm_api_key.trim().is_empty() {
+                req = req.bearer_auth(cfg.llm_api_key.trim());
+            }
+            if is_openrouter {
+                req = req
+                    .header("HTTP-Referer", "https://raydrop.app")
+                    .header("X-Title", "RayDrop RayBot Coding Agent");
+            }
+            let send_res = tokio::select! {
+                r = req.json(&payload).send() => r,
+                _ = wait_for_cancel(&cancel) => {
+                    return Err("Coding Agent stopped by user.".to_string());
+                }
+            };
+            match send_res {
+                Ok(r) => {
+                    resp_opt = Some(r);
+                    break;
+                }
+                Err(e) => {
+                    last_send_err = format_reqwest_error(&e);
+                    if attempt == 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    }
+                }
+            }
+        }
+        let resp = resp_opt.ok_or_else(|| format!("LLM request failed: {}", last_send_err))?;
+        let status = resp.status();
+        let raw_text = tokio::select! {
+            r = resp.text() => r.map_err(|e| format!("Failed reading LLM response: {}", format_reqwest_error(&e)))?,
+            _ = wait_for_cancel(&cancel) => {
+                return Err("Coding Agent stopped by user.".to_string());
+            }
+        };
+        let body: Value = serde_json::from_str(&raw_text)
+            .map_err(|e| format!("Failed to parse LLM JSON ({}): {}", e, raw_text))?;
+        if !status.is_success() {
+            return Err(format!("LLM HTTP {}: {}", status, body));
+        }
+
+        // Accumulate token usage & cache hits
+        if let Some(u) = body.get("usage") {
+            let pt = u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ct = u.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+            let tt = u.get("total_tokens").and_then(|v| v.as_u64()).unwrap_or(pt + ct);
+            let cached = u
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .or_else(|| u.get("cache_read_input_tokens"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            usage_acc.prompt_tokens += pt;
+            usage_acc.completion_tokens += ct;
+            usage_acc.total_tokens += tt;
+            usage_acc.cached_tokens += cached;
+            if let Some(api_cost) = u.get("cost").and_then(|v| v.as_f64()) {
+                usage_acc.cost_usd += api_cost;
+            } else {
+                // DeepSeek-style fallback estimate ($0.14/1M miss, $0.014/1M cached, $0.28/1M out)
+                let uncached = pt.saturating_sub(cached) as f64;
+                usage_acc.cost_usd +=
+                    (uncached * 0.14 + (cached as f64) * 0.014 + (ct as f64) * 0.28) / 1_000_000.0;
+            }
+            usage_acc.cost_idr = usage_acc.cost_usd * cfg.usd_to_idr.max(1000.0);
+        }
+
+        let msg = body
+            .pointer("/choices/0/message")
+            .cloned()
+            .ok_or_else(|| "Missing choices[0].message in LLM response".to_string())?;
+        history.push(msg.clone());
+
+        let tool_calls = msg
+            .get("tool_calls")
+            .and_then(|tc| tc.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        if tool_calls.is_empty() {
+            let reply = msg
+                .get("content")
+                .and_then(|c| c.as_str())
+                .unwrap_or("(No response)")
+                .to_string();
+            return Ok((reply, usage_acc, steps_log));
+        }
+
+        for tc in tool_calls {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("Coding Agent stopped by user.".to_string());
+            }
+            let tc_id = tc["id"].as_str().unwrap_or("call_0").to_string();
+            let fn_name = tc
+                .pointer("/function/name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("");
+            let args_raw = tc
+                .pointer("/function/arguments")
+                .and_then(|a| a.as_str())
+                .unwrap_or("{}");
+            let args_val: Value = serde_json::from_str(args_raw).unwrap_or(json!({}));
+
+            // Safe Mode confirmation for shell commands or overwrite writes
+            let needs_approval = cfg.coding_safe_mode
+                && (fn_name == "code_run_command"
+                    || (fn_name == "code_write_file"
+                        && args_val.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false)));
+
+            let mut step_summary = args_val
+                .get("path")
+                .or_else(|| args_val.get("command"))
+                .or_else(|| args_val.get("query"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect::<String>();
+
+            if needs_approval {
+                let approved = request_safe_mode_approval(
+                    app,
+                    session_id,
+                    fn_name,
+                    if step_summary.is_empty() { fn_name } else { &step_summary },
+                    &cancel,
+                )
+                .await;
+                if !approved {
+                    let msg_out = "Action rejected by user in Safe Mode.".to_string();
+                    let st = RaybotAgentStep {
+                        step: (step_idx + 1) as u32,
+                        tool_name: fn_name.to_string(),
+                        status: "rejected".to_string(),
+                        summary: step_summary,
+                        diff_preview: None,
+                    };
+                    steps_log.push(st.clone());
+                    let _ = app.emit(
+                        "raybot_agent_step",
+                        json!({ "session_id": session_id, "step": st, "usage": usage_acc }),
+                    );
+                    history.push(json!({
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": msg_out
+                    }));
+                    continue;
+                }
+            }
+
+            // Git Auto-Checkpoint once per task, before the first file modification
+            if !checkpoint_done && matches!(fn_name, "code_edit_file" | "code_write_file") {
+                checkpoint_done = true;
+                let proj_arg = args_val.get("project").and_then(|v| v.as_str());
+                try_create_git_checkpoint(app, state, session_id, proj_arg);
+            }
+
+            let mut step_status = "ok".to_string();
+            let exec_res = tokio::select! {
+                r = execute_bot_tool_with_media(app, state, fn_name, &args_val, out_images) => r,
+                _ = wait_for_cancel(&cancel) => {
+                    return Err("Coding Agent stopped by user.".to_string());
+                }
+            };
+            let tool_out = match exec_res {
+                Ok(out) => out,
+                Err(e) => {
+                    step_status = "error".to_string();
+                    format!("Tool error: {}", e)
+                }
+            };
+
+            if fn_name == "code_write_file" && step_status == "ok" {
+                if let Ok(v) = serde_json::from_str::<Value>(&tool_out) {
+                    if v.get("created").and_then(|c| c.as_bool()).unwrap_or(false) {
+                        if let Some(p) = v.get("path").and_then(|p| p.as_str()) {
+                            record_agent_created_file(session_id, p);
+                        }
+                    }
+                }
+            }
+
+            let diff_preview = if fn_name == "code_edit_file" && step_status == "ok" {
+                serde_json::from_str::<Value>(&tool_out)
+                    .ok()
+                    .and_then(|v| v.get("diff_preview").and_then(|d| d.as_str()).map(|s| s.to_string()))
+            } else {
+                None
+            };
+
+            if step_summary.is_empty() {
+                step_summary = fn_name.to_string();
+            }
+            let st = RaybotAgentStep {
+                step: (step_idx + 1) as u32,
+                tool_name: fn_name.to_string(),
+                status: step_status,
+                summary: step_summary,
+                diff_preview,
+            };
+            steps_log.push(st.clone());
+            let _ = app.emit(
+                "raybot_agent_step",
+                json!({ "session_id": session_id, "step": st, "usage": usage_acc }),
+            );
+
+            history.push(json!({
+                "role": "tool",
+                "tool_call_id": tc_id,
+                "content": tool_out
+            }));
+        }
+    }
+
+    Err(format!(
+        "Coding Agent reached maximum {} steps without final response.",
+        max_steps
+    ))
+}
+
 async fn chat_anthropic_loop(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -906,11 +1593,36 @@ pub struct RaybotMessage {
     pub created_at: u64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RaybotUsageSummary {
+    pub model: String,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub cached_tokens: u64,
+    pub cost_usd: f64,
+    pub cost_idr: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RaybotAgentStep {
+    pub step: u32,
+    pub tool_name: String,
+    pub status: String, // "ok" | "error" | "rejected"
+    pub summary: String,
+    #[serde(default)]
+    pub diff_preview: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RaybotSendResult {
     pub user_message: RaybotMessage,
     pub assistant_message: RaybotMessage,
     pub session: RaybotSession,
+    #[serde(default)]
+    pub usage_summary: Option<RaybotUsageSummary>,
+    #[serde(default)]
+    pub agent_steps: Vec<RaybotAgentStep>,
 }
 
 pub fn list_raybot_sessions(db: &Database) -> Result<Vec<RaybotSession>, String> {
@@ -1178,11 +1890,26 @@ pub async fn raybot_send_message(
     session_id: String,
     text: String,
     attachments: Vec<RaybotAttachment>,
+    coding_mode: Option<bool>,
+    use_architect: Option<bool>,
 ) -> Result<RaybotSendResult, String> {
-    let cfg = load_ai_mcp_config(&state.db);
+    let mut cfg = load_ai_mcp_config(&state.db);
+    if use_architect.unwrap_or(false) && !cfg.architect_model.trim().is_empty() {
+        if !cfg.architect_provider.trim().is_empty() {
+            cfg.llm_provider = cfg.architect_provider.clone();
+        }
+        if !cfg.architect_base_url.trim().is_empty() {
+            cfg.llm_base_url = cfg.architect_base_url.clone();
+        }
+        if !cfg.architect_api_key.trim().is_empty() {
+            cfg.llm_api_key = cfg.architect_api_key.clone();
+        }
+        cfg.llm_model = cfg.architect_model.clone();
+    }
     if cfg.llm_base_url.trim().is_empty() || cfg.llm_model.trim().is_empty() {
         return Err("Configure LLM Base URL & Model in Settings -> AI & MCP first.".to_string());
     }
+    let is_coding = coding_mode.unwrap_or(cfg.coding_mode_enabled);
 
     let now = now_unix_secs();
     let user_msg = RaybotMessage {
@@ -1244,7 +1971,23 @@ pub async fn raybot_send_message(
 
     // If images are attached and using OpenAI-compatible vision mode, try multimodal first
     let mut generated_images: Vec<String> = Vec::new();
-    let reply = if !image_urls.is_empty() && cfg.llm_provider != "anthropic" && !cfg.llm_prompt_tool_mode {
+    let mut usage_summary: Option<RaybotUsageSummary> = None;
+    let mut agent_steps: Vec<RaybotAgentStep> = Vec::new();
+    let reply = if is_coding && image_urls.is_empty() && cfg.llm_provider != "anthropic" && !cfg.llm_prompt_tool_mode {
+        let (r, u, st) = chat_openai_compatible_coding_loop(
+            &app,
+            state.inner(),
+            &cfg,
+            &session_id,
+            &mut history,
+            &combined_prompt,
+            &mut generated_images,
+        )
+        .await?;
+        usage_summary = Some(u);
+        agent_steps = st;
+        r
+    } else if !image_urls.is_empty() && cfg.llm_provider != "anthropic" && !cfg.llm_prompt_tool_mode {
         let mut parts = vec![json!({ "type": "text", "text": combined_prompt })];
         for img in &image_urls {
             parts.push(json!({ "type": "image_url", "image_url": { "url": img } }));
@@ -1345,6 +2088,8 @@ pub async fn raybot_send_message(
         user_message: user_msg,
         assistant_message: assistant_msg,
         session,
+        usage_summary,
+        agent_steps,
     })
 }
 
@@ -1506,6 +2251,8 @@ pub async fn raybot_remote_send_message(
         user_message: user_msg,
         assistant_message: assistant_msg,
         session,
+        usage_summary: None,
+        agent_steps: Vec::new(),
     })
 }
 

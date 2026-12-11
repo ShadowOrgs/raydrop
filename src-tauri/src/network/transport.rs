@@ -158,10 +158,7 @@ pub fn popup_and_focus_main_window(app: &AppHandle) {
         let app_handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(w) = app_handle.get_webview_window("main") {
-                let _ = w.set_skip_taskbar(false);
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
+                crate::host_window_guard::restore(&w);
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 {
                     let _ = w.set_always_on_top(true);

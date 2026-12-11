@@ -5,6 +5,7 @@
     "resources": [
       "../browser-extension/**/*",
       "../assets/VirtualDisplayDriver/**/*",
+      "../assets/restart-raydrop-service.ps1",
       "../wa-bridge/index.mjs",
       "../wa-bridge/parse-doc.mjs",
       "../wa-bridge/package.json",

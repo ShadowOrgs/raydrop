@@ -112,6 +112,135 @@ fn extract_magnet_url(args: &[String]) -> Option<String> {
     None
 }
 
+/// Keeps the main WebView "visible" (just parked off-screen) while this PC is hosting a Remote
+/// Desktop session. Hiding / minimizing the window makes WebView2 suspend rendering and JS
+/// timers, which froze the WebRTC capture pipeline running inside it.
+#[cfg(feature = "desktop")]
+pub mod host_window_guard {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::Mutex;
+    use tauri::{Manager, WebviewWindow};
+
+    const NONE: u8 = 0;
+    const FROM_HIDDEN: u8 = 1;
+    const FROM_MINIMIZED: u8 = 2;
+
+    static STATE: AtomicU8 = AtomicU8::new(NONE);
+    static SAVED_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+    fn is_system_agent() -> bool {
+        std::env::args().any(|a| a == "--system-agent")
+    }
+
+    #[cfg(target_os = "windows")]
+    fn park(win: &WebviewWindow, mode: u8) {
+        if STATE.load(Ordering::SeqCst) != NONE {
+            return;
+        }
+        if let Ok(p) = win.outer_position() {
+            if p.x > -30000 && p.y > -30000 {
+                if let Ok(mut g) = SAVED_POS.lock() {
+                    *g = Some((p.x, p.y));
+                }
+            } else if let Ok(mut g) = SAVED_POS.lock() {
+                *g = None;
+            }
+        }
+        STATE.store(mode, Ordering::SeqCst);
+        let _ = win.set_ignore_cursor_events(true);
+        let _ = win.set_skip_taskbar(true);
+        let _ = win.unminimize();
+        let _ = win.set_position(tauri::PhysicalPosition::new(-32000, -32000));
+        let _ = win.show();
+    }
+
+    #[cfg(target_os = "windows")]
+    fn unpark_position(win: &WebviewWindow) {
+        let _ = win.set_ignore_cursor_events(false);
+        let saved = SAVED_POS.lock().ok().and_then(|g| *g);
+        match saved {
+            Some((x, y)) => {
+                let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+            }
+            None => {
+                let _ = win.center();
+            }
+        }
+    }
+
+    /// Called on window close request. Returns true if the close was converted to "park".
+    pub fn on_close_requested(win: &WebviewWindow) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            if crate::remote_capture::is_remote_host_session_active() {
+                park(win, FROM_HIDDEN);
+                return true;
+            }
+        }
+        let _ = win;
+        false
+    }
+
+    /// Bring the main window back to the user (tray click, notification, dashboard menu).
+    pub fn restore(win: &WebviewWindow) {
+        #[cfg(target_os = "windows")]
+        {
+            if STATE.swap(NONE, Ordering::SeqCst) != NONE {
+                unpark_position(win);
+            }
+        }
+        let _ = win.set_skip_taskbar(false);
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+
+    /// Background watcher: parks the window while hosting, restores previous state afterwards.
+    pub fn start_watchdog(app: tauri::AppHandle) {
+        #[cfg(target_os = "windows")]
+        {
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let Some(win) = app.get_webview_window("main") else {
+                    continue;
+                };
+                let hosting = crate::remote_capture::is_remote_host_session_active();
+                let state = STATE.load(Ordering::SeqCst);
+                if hosting {
+                    if state == NONE {
+                        let hidden = !win.is_visible().unwrap_or(true);
+                        let minimized = win.is_minimized().unwrap_or(false);
+                        if hidden {
+                            park(&win, FROM_HIDDEN);
+                        } else if minimized {
+                            park(&win, FROM_MINIMIZED);
+                        }
+                    }
+                } else if state != NONE {
+                    let prev = STATE.swap(NONE, Ordering::SeqCst);
+                    unpark_position(&win);
+                    if !is_system_agent() {
+                        let _ = win.set_skip_taskbar(false);
+                    }
+                    match prev {
+                        FROM_HIDDEN => {
+                            let _ = win.hide();
+                        }
+                        FROM_MINIMIZED => {
+                            let _ = win.minimize();
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = app;
+        }
+    }
+}
+
 pub fn allocate_dynamic_port() -> u16 {
     StdTcpListener::bind("0.0.0.0:0")
         .and_then(|s| s.local_addr())
@@ -439,10 +568,7 @@ pub fn run() {
                         }
                         "open_dashboard" => {
                             if let Some(w) = app_handle.get_webview_window("main") {
-                                let _ = w.set_skip_taskbar(false);
-                                let _ = w.unminimize();
-                                let _ = w.show();
-                                let _ = w.set_focus();
+                                crate::host_window_guard::restore(&w);
                             }
                         }
                         "quit" => {
@@ -471,10 +597,7 @@ pub fn run() {
                         {
                             let app_handle = tray.app_handle();
                             if let Some(w) = app_handle.get_webview_window("main") {
-                                let _ = w.set_skip_taskbar(false);
-                                let _ = w.unminimize();
-                                let _ = w.show();
-                                let _ = w.set_focus();
+                                crate::host_window_guard::restore(&w);
                             }
                         }
                     });
@@ -576,16 +699,13 @@ pub fn run() {
                     }
                 }
                 let win_clone = main_win.clone();
+                crate::host_window_guard::start_watchdog(handle.clone());
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        #[cfg(target_os = "windows")]
-                        {
-                            if crate::remote_capture::is_native_capture_active() {
-                                let _ = win_clone.set_skip_taskbar(true);
-                                let _ = win_clone.minimize();
-                                return;
-                            }
+                        // While hosting a remote session keep the WebView alive (parked off-screen)
+                        if crate::host_window_guard::on_close_requested(&win_clone) {
+                            return;
                         }
                         let _ = win_clone.hide();
                     }
@@ -901,6 +1021,7 @@ pub fn run() {
             commands::release_remote_modifiers,
             commands::get_host_screen_size,
             commands::set_host_cursor_hidden,
+            commands::set_remote_host_session_active,
             commands::get_host_monitors,
             commands::set_host_target_monitor,
             commands::get_monitor_resolutions,
@@ -958,6 +1079,9 @@ pub fn run() {
             ai_agent::raybot_delete_session,
             ai_agent::raybot_get_messages,
             ai_agent::raybot_send_message,
+            ai_agent::raybot_stop_agent,
+            ai_agent::raybot_resolve_approval,
+            ai_agent::raybot_undo_checkpoint,
             ai_agent::raybot_transcribe_audio_base64,
             ai_agent::raybot_local_wake_detect,
             ai_agent::raybot_remote_send_message,
