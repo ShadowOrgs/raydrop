@@ -1,0 +1,18 @@
+[package]
+name = "raydrop-portable-backend-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+enigo = "0.6.1"
+xcap = "=0.9.11"
+
+[lib]
+path = "lib.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "remote_desktop", "screencast"] }
+pipewire = "0.10.1"
+pollster = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }

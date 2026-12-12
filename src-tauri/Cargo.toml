@@ -1,6 +1,6 @@
 [package]
 name = "raydrop"
-version = "1.3.5"
+version = "1.3.8"
 description = "Universal Zero-Server P2P File Transfer System (LAN + WAN)"
 authors = ["Raydrop Team"]
 edition = "2021"
@@ -79,7 +79,7 @@ cpal = { version = "0.15", optional = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = { version = "0.52", optional = true }
 vigem-client = { version = "0.1", optional = true }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -99,8 +99,22 @@ desktop = [
     "dep:winreg",
     "dep:vigem-client",
     "dep:windows-sys",
+    "dep:enigo",
+    "dep:xcap",
+    "dep:ashpd",
+    "dep:pipewire",
+    "dep:pollster",
 ]
 custom-protocol = ["tauri/custom-protocol"]
 cli = ["dep:clap", "dep:qrcode"]
 
 
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+enigo = { version = "0.6.1", optional = true }
+xcap = { version = "=0.9.11", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { optional = true, version = "0.14.3", default-features = false, features = ["async-io", "remote_desktop", "screencast"] }
+pipewire = { version = "0.10.1", optional = true }
+pollster = { version = "0.4", optional = true }

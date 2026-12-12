@@ -4324,7 +4324,7 @@ pub async fn simulate_remote_mouse_move(
 
 #[tauri::command]
 pub async fn simulate_remote_mouse_move_relative(dx: i32, dy: i32) -> Result<(), String> {
-    crate::remote_input::simulate_mouse_move_relative(dx, dy)
+    tokio::task::spawn_blocking(move || crate::remote_input::simulate_mouse_move_relative(dx, dy)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -4735,14 +4735,14 @@ pub async fn simulate_remote_mouse_click(
 
 #[tauri::command]
 pub async fn release_remote_modifiers() -> Result<(), String> {
-    crate::remote_input::release_all_modifiers()
+    tokio::task::spawn_blocking(crate::remote_input::release_all_modifiers).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn simulate_remote_mouse_wheel(
     delta_y: i32,
 ) -> Result<(), String> {
-    crate::remote_input::simulate_mouse_wheel(delta_y)
+    tokio::task::spawn_blocking(move || crate::remote_input::simulate_mouse_wheel(delta_y)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -4751,14 +4751,14 @@ pub async fn simulate_remote_keyboard_key(
     code: String,
     action: String,
 ) -> Result<(), String> {
-    crate::remote_input::simulate_keyboard_key(&key, &code, &action)
+    tokio::task::spawn_blocking(move || crate::remote_input::simulate_keyboard_key(&key, &code, &action)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn simulate_remote_shortcut(
     shortcut: String,
 ) -> Result<(), String> {
-    crate::remote_input::simulate_shortcut(&shortcut)
+    tokio::task::spawn_blocking(move || crate::remote_input::simulate_shortcut(&shortcut)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -4801,12 +4801,13 @@ pub fn mark_remote_host_engine_ready(app: AppHandle, window: tauri::WebviewWindo
     if window.label() != crate::host_window_guard::REMOTE_ENGINE_LABEL {
         return Err("Remote host engine window required.".to_string());
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         if crate::remote_capture::is_remote_host_session_active() {
             return Ok(false);
         }
         crate::host_window_guard::mark_engine_ready();
+        #[cfg(target_os = "windows")]
         reconcile_remote_host_window(&app);
         let _ = app.emit("remote_host_engine_ready", ());
     }
@@ -5252,13 +5253,20 @@ pub async fn open_system_display_settings() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn start_native_screen_capture(app: AppHandle) -> Result<u64, String> {
-    crate::remote_capture::start_native_screen_capture(app)
+pub async fn start_native_screen_capture(app: AppHandle, window: tauri::WebviewWindow) -> Result<u64, String> {
+    if window.label() != crate::host_window_guard::REMOTE_ENGINE_LABEL {
+        return Err("Desktop capture belongs to the remote host engine. Wait for the engine to become ready.".into());
+    }
+    tokio::task::spawn_blocking(move || crate::remote_capture::start_native_screen_capture(app))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn stop_native_screen_capture(app: AppHandle) -> Result<(), String> {
-    crate::remote_capture::stop_native_screen_capture();
+pub async fn stop_native_screen_capture(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != crate::host_window_guard::REMOTE_ENGINE_LABEL {
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(crate::remote_capture::stop_native_screen_capture).await.map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     reconcile_remote_host_window(&app);
     #[cfg(not(target_os = "windows"))]

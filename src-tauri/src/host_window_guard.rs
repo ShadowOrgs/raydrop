@@ -1,38 +1,31 @@
 use tauri::WebviewWindow;
-#[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const REMOTE_ENGINE_LABEL: &str = "remote-engine";
-#[cfg(target_os = "windows")]
 static ENGINE_READY: AtomicBool = AtomicBool::new(false);
 
-pub fn engine_is_ready() -> bool {
-    #[cfg(target_os = "windows")]
-    return ENGINE_READY.load(Ordering::Acquire);
-    #[cfg(not(target_os = "windows"))]
-    false
-}
+pub fn engine_is_ready() -> bool { ENGINE_READY.load(Ordering::Acquire) }
 
-#[cfg(target_os = "windows")]
-pub fn mark_engine_ready() {
-    ENGINE_READY.store(true, Ordering::Release);
-}
+pub fn mark_engine_ready() { ENGINE_READY.store(true, Ordering::Release); }
 
-#[cfg(target_os = "windows")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn start_remote_engine(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
     if app.get_webview_window(REMOTE_ENGINE_LABEL).is_some() {
         return Ok(());
     }
+    #[cfg(target_os = "windows")]
     let profile = app.path().app_local_data_dir()?.join("remote-host-webview");
-    let engine = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         REMOTE_ENGINE_LABEL,
         WebviewUrl::App("index.html?remote-host-engine=1".into()),
     )
     .title("Raydrop Remote Host")
-    .data_directory(profile)
-    .additional_browser_args("--disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling")
+    ;
+    #[cfg(target_os = "windows")]
+    let builder = builder.data_directory(profile).additional_browser_args("--disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling");
+    let engine = builder
     .decorations(false)
     .resizable(false)
     .focusable(false)
@@ -41,14 +34,16 @@ pub fn start_remote_engine(app: &tauri::AppHandle) -> tauri::Result<()> {
     .skip_taskbar(true)
     .visible(false)
     .build()?;
-    engine.set_ignore_cursor_events(true)?;
-    if let Some(monitor) = engine.primary_monitor()? {
+    // Wayland compositors may refuse cursor passthrough or absolute placement.
+    // These cosmetic operations must not prevent the engine from becoming ready.
+    let _ = engine.set_ignore_cursor_events(true);
+    if let Some(monitor) = engine.primary_monitor().ok().flatten() {
         let origin = monitor.position();
         let size = monitor.size();
-        engine.set_position(tauri::PhysicalPosition::new(
+        let _ = engine.set_position(tauri::PhysicalPosition::new(
             origin.x + size.width as i32 - 2,
             origin.y + size.height as i32 - 2,
-        ))?;
+        ));
     }
     engine.set_size(tauri::PhysicalSize::new(2, 2))?;
     let handle = app.clone();
@@ -124,6 +119,11 @@ mod windows {
     }
 
     fn notify_capture_layout(win: &WebviewWindow) {
+        // The engine owns desktop capture. Main-window layout is not a source
+        // transition and must never restart its stream or encoder.
+        if super::engine_is_ready() {
+            return;
+        }
         if should_keep_live() {
             keep_webview_visible(win);
         }
@@ -367,3 +367,10 @@ pub fn restore(win: &WebviewWindow) {
     let _ = win.show();
     let _ = win.set_focus();
 }
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_host_power_request(_active: bool) {}
+#[cfg(not(target_os = "windows"))]
+pub fn reconcile(_window: &WebviewWindow) {}
+#[cfg(not(target_os = "windows"))]
+pub fn set_remote_access_enabled(_enabled: bool) {}

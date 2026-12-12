@@ -34,6 +34,8 @@ pub mod remote_capture;
 pub mod remote_fs;
 #[cfg(feature = "desktop")]
 pub mod remote_input;
+#[cfg(all(feature = "desktop", any(target_os = "macos", target_os = "linux")))]
+pub mod remote_portable;
 #[cfg(feature = "desktop")]
 pub mod soundboard;
 pub mod runtime;
@@ -592,10 +594,10 @@ pub fn run() {
                 });
             }
 
-            #[cfg(target_os = "windows")]
-            if !is_system_agent && commands::remote_desktop_access_enabled(&state_for_setup.db) {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
                 if let Err(error) = crate::host_window_guard::start_remote_engine(&handle) {
-                    tracing::warn!(%error, "Remote host WebView unavailable, using the main WebView");
+                    tracing::warn!(%error, "Remote host engine unavailable");
                 }
             }
 

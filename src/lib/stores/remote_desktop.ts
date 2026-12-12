@@ -6,6 +6,7 @@ import { raydropApi, type RemoteDesktopSettings } from '../utils/tauri-ipc';
 import { appSettings } from './state';
 import { contacts } from './contacts';
 import { playAppSound } from './presence';
+import { createRemotePointerQueue } from '../utils/remote-pointer-queue';
 
 let engineTurnServer: RTCIceServer | null = null;
 
@@ -149,7 +150,7 @@ function connectToHostEngine() {
   void raydropApi.listenEvent('remote_host_engine_unavailable', () => {
     applyIsolatedHostState({
       session: null, auth: null, sharing: false, status: 'disconnected',
-      error: 'Windows Remote Desktop host process stopped. A new connection can use the main window.',
+      error: 'Remote Desktop host engine stopped. Reconnect to restart the engine.',
     });
     isolatedRemoteHostReady.set(false);
   });
@@ -340,6 +341,9 @@ export async function initRemoteDesktopListener() {
   }>(remoteHostEngineRuntime ? 'remote_host_engine_signal' : 'meeting_signal_received', async (event) => {
     const { from_device_id, session_id, payload } = event;
     if (!session_id || !session_id.startsWith('remote:') || !payload) return;
+    // Windows sessions must never start in the UI renderer during engine startup.
+    if (!remoteHostEngineRuntime && /Win|Mac|Linux/i.test(navigator.platform || navigator.userAgent) && !/Android|iPhone|iPad/i.test(navigator.userAgent)
+        && payload.type === 'remote_request_auth') return;
 
     const rawSessionId = session_id.replace(/^remote:/, '');
     const currentSession = get(activeRemoteSession);
@@ -533,6 +537,7 @@ export function stopBackgroundKeepAlive() {
 
 let nativeCanvasEl: HTMLCanvasElement | null = null;
 let nativeCanvasCtx: CanvasRenderingContext2D | null = null;
+let nativeCanvasTrack: CanvasCaptureMediaStreamTrack | null = null;
 let nativeTrackGenerator: any = null;
 let nativeTrackWriter: WritableStreamDefaultWriter<VideoFrame> | null = null;
 let nativeTrackGeneration = 0;
@@ -541,6 +546,7 @@ let nativeFrameWriteStartedAt = 0;
 let lastNativeFrameAt = 0;
 let nativeCaptureCommand = Promise.resolve();
 let captureLifecycle = 0;
+let lastHostCaptureError: string | null = null;
 
 function queueNativeCapture(operation: () => Promise<void>): Promise<void> {
   const next = nativeCaptureCommand.catch(() => {}).then(operation);
@@ -586,6 +592,7 @@ async function pullNativeFrames(
             nativeCanvasCtx.imageSmoothingEnabled = false;
           }
           nativeCanvasCtx.drawImage(bitmap, 0, 0);
+          nativeCanvasTrack?.requestFrame?.();
         }
       } finally {
         bitmap.close();
@@ -597,6 +604,7 @@ async function pullNativeFrames(
 }
 
 async function startNativeCanvasStream(isCurrent = () => true): Promise<MediaStream | null> {
+  lastHostCaptureError = null;
   try {
     const generation = ++nativeTrackGeneration;
     const current = () => isCurrent() && generation === nativeTrackGeneration;
@@ -615,7 +623,7 @@ async function startNativeCanvasStream(isCurrent = () => true): Promise<MediaStr
     } else if (!nativeCanvasEl) {
       const [sw, sh] = await raydropApi.getHostScreenSize().catch(() => [1600, 900]);
       if (!current()) return null;
-      const scale = sw > 1600 ? 1600 / sw : 1;
+      const scale = sw > 3840 ? 3840 / sw : 1;
       nativeCanvasEl = document.createElement('canvas');
       nativeCanvasEl.width = Math.max(2, Math.round(sw * scale) & ~1);
       nativeCanvasEl.height = Math.max(2, Math.round(sh * scale) & ~1);
@@ -632,13 +640,23 @@ async function startNativeCanvasStream(isCurrent = () => true): Promise<MediaStr
       if (current()) captureGeneration = await raydropApi.startNativeScreenCapture();
     });
     if (!current() || captureGeneration === undefined) return null;
-    const stream = useTrackGenerator
-      ? new MediaStream([nativeTrackGenerator])
-      : nativeCanvasEl!.captureStream(30);
+    let stream: MediaStream;
+    if (useTrackGenerator) stream = new MediaStream([nativeTrackGenerator]);
+    else {
+      stream = nativeCanvasEl!.captureStream(0);
+      nativeCanvasTrack = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
+      if (typeof nativeCanvasTrack.requestFrame !== 'function') {
+        nativeCanvasTrack.stop();
+        stream = nativeCanvasEl!.captureStream(30);
+        nativeCanvasTrack = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
+      }
+    }
     lastNativeFrameAt = Date.now();
     void pullNativeFrames(captureGeneration, current, useTrackGenerator ? nativeTrackWriter : null);
     return stream;
   } catch (err) {
+    lastHostCaptureError = `Host capture unavailable: ${String(err)}. On macOS allow Screen Recording and Accessibility; on Wayland approve screen sharing and remote control.`;
+    remoteErrorMessage.set(lastHostCaptureError);
     console.warn('Native zero-prompt screen capture unavailable:', err);
     return null;
   }
@@ -691,7 +709,7 @@ let lastHostVideoRecoveryAt = 0;
 async function recoverStalledHostVideo(sender: RTCRtpSender) {
   const now = Date.now();
   if (sender !== activeVideoSender || switchingCaptureSource || now - lastHostVideoRecoveryAt < 8000) return;
-  if (!/Win/i.test(navigator.platform || navigator.userAgent)) return;
+  if (!/Win|Mac|Linux/i.test(navigator.platform || navigator.userAgent)) return;
   lastHostVideoRecoveryAt = now;
   await replaceHostCaptureWithNative(sender);
 }
@@ -734,7 +752,7 @@ function startSecureDesktopWatchdog() {
       const secure = await raydropApi.isSecureDesktopActive().catch(() => false);
       if (sender !== activeVideoSender || !hostUsingDisplayMedia) return;
       if (!secure && (!mutedSince || now - mutedSince < 3000)) return;
-      if (!/Win/i.test(navigator.platform || navigator.userAgent)) return;
+      if (!/Win|Mac|Linux/i.test(navigator.platform || navigator.userAgent)) return;
     } else {
       const decoderStalled = sender.track?.readyState === 'ended' || now - lastNativeFrameAt > 5000;
       const writerStalled = nativeFrameWritePending && now - nativeFrameWriteStartedAt > 3000;
@@ -1033,7 +1051,7 @@ async function proceedHostAcceptRemote(
     void syncNativeHostActivity();
     sendRemoteSignal(clientDeviceId, sessionId, {
       type: 'remote_auth_rejected',
-      reason: 'Host screen capture could not be started or permission was cancelled.',
+      reason: lastHostCaptureError || 'Host screen capture could not be started or permission was cancelled.',
     });
     return;
   }
@@ -1214,10 +1232,10 @@ async function setupHostPeerConnection(
   } catch (_) {}
 
   // Adaptive bitrate tuned for smooth WAN & TURN relay without bufferbloat
-  const targetMaxKbps = isGame ? 15_000 : 6_000;
+  const targetMaxKbps = isGame ? 15_000 : 12_000;
   try {
     const params = sender.getParameters();
-    (params as any).degradationPreference = isGame ? 'maintain-framerate' : 'balanced';
+    (params as any).degradationPreference = isGame ? 'maintain-framerate' : 'maintain-resolution';
     if (params.encodings && params.encodings.length > 0) {
       params.encodings[0].maxBitrate = targetMaxKbps * 1000;
       params.encodings[0].minBitrate = isGame ? 400_000 : 200_000;
@@ -1567,24 +1585,10 @@ function setupHostDataChannel(dc: RTCDataChannel) {
   };
 
   let monitorChange = Promise.resolve();
-  const pointerQueue: { move: boolean; run: () => Promise<void> }[] = [];
-  let pointerBusy = false;
-  async function enqueuePointer(move: boolean, run: () => Promise<void>) {
-    const last = pointerQueue.at(-1);
-    if (move && last?.move) last.run = run;
-    else pointerQueue.push({ move, run });
-    if (pointerBusy) return;
-
-    pointerBusy = true;
-    try {
-      while (pointerQueue.length && dc === activeDataChannel && dc.readyState === 'open') {
-        await pointerQueue.shift()!.run().catch(reportInputFailure);
-      }
-    } finally {
-      pointerBusy = false;
-      if (dc !== activeDataChannel || dc.readyState !== 'open') pointerQueue.length = 0;
-    }
-  }
+  const enqueuePointer = createRemotePointerQueue(
+    () => dc === activeDataChannel && dc.readyState === 'open',
+    reportInputFailure,
+  );
 
   dc.onmessage = async (event) => {
     lastClientPingAt = Date.now();
@@ -1631,9 +1635,9 @@ function setupHostDataChannel(dc: RTCDataChannel) {
         if (activeVideoSender) {
           try {
             const p = activeVideoSender.getParameters();
-            (p as any).degradationPreference = isGameNow ? 'maintain-framerate' : 'balanced';
+            (p as any).degradationPreference = isGameNow ? 'maintain-framerate' : 'maintain-resolution';
             if (p.encodings && p.encodings.length > 0) {
-              p.encodings[0].maxBitrate = isGameNow ? 15_000_000 : 6_000_000;
+              p.encodings[0].maxBitrate = isGameNow ? 15_000_000 : 12_000_000;
               p.encodings[0].minBitrate = isGameNow ? 400_000 : 200_000;
               p.encodings[0].maxFramerate = isGameNow ? 60 : 30;
             }
@@ -1654,7 +1658,11 @@ function setupHostDataChannel(dc: RTCDataChannel) {
       if (data.t === 'mc') {
         void enqueuePointer(false, async () => {
           if (typeof data.x === 'number' && typeof data.y === 'number') {
-            await raydropApi.simulateRemoteMouseMove(data.x, data.y).catch(reportInputFailure);
+            const move = raydropApi.simulateRemoteMouseMove(data.x, data.y);
+            // Never press at a stale position after a rejected move. A release
+            // must still be delivered so an existing drag cannot stay stuck.
+            if (data.a === 'up') await move.catch(reportInputFailure);
+            else await move;
           }
           if (dc !== activeDataChannel || dc.readyState !== 'open') return;
           await raydropApi.simulateRemoteMouseClick(
@@ -1666,7 +1674,9 @@ function setupHostDataChannel(dc: RTCDataChannel) {
 
       // Explicit release modifiers
       if (data.t === 'release_modifiers') {
-        raydropApi.releaseRemoteModifiers().catch(reportInputFailure);
+        // A focus-loss reset must follow pending downs, otherwise a queued
+        // down can run after the reset and leave the host dragging forever.
+        void enqueuePointer(false, () => raydropApi.releaseRemoteModifiers());
         return;
       }
 
@@ -2446,6 +2456,7 @@ export function stopHostScreenCapture() {
   }
   nativeCanvasEl = null;
   nativeCanvasCtx = null;
+  nativeCanvasTrack = null;
   if (nativeTrackWriter) {
     try { nativeTrackWriter.abort().catch(() => {}); } catch (_) {}
     nativeTrackWriter = null;

@@ -295,8 +295,9 @@ impl Drop for InputDesktopRestoreGuard {
     }
 }
 
-/// Executes input on a short-lived thread bound to the secure input desktop.
-/// Tauri worker threads are reused and must not be left attached to Winlogon.
+/// Serialize native input on a thread that never owns a window or hook.
+/// Always bind to the active input desktop, including the normal user desktop;
+/// Tauri's reusable workers may have desktop state left by unrelated operations.
 pub fn with_active_input_desktop<T, F>(operation: F) -> Result<T, String>
 where
     T: Send + 'static,
@@ -304,53 +305,33 @@ where
 {
     #[cfg(target_os = "windows")]
     {
-        if !is_winlogon_desktop_active() {
-            return Ok(operation());
-        }
-
-        return std::thread::Builder::new()
-            .name("raydrop-secure-input".to_string())
-            .spawn(move || unsafe {
-                let mut h_desk = win32::OpenInputDesktop(0, 0, win32::DESKTOP_ALL_ACCESS);
-                if h_desk == 0 {
-                    h_desk = win32::OpenInputDesktop(0, 0, 0x0101 | 0x0002);
-                }
-                if h_desk == 0 {
-                    return Err(format!(
-                        "Could not open the active Windows input desktop: {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-
-                let original = win32::GetThreadDesktop(win32::GetCurrentThreadId());
-                if original == 0 || win32::SetThreadDesktop(h_desk) == 0 {
-                    let error = std::io::Error::last_os_error();
-                    let _ = win32::CloseDesktop(h_desk);
-                    return Err(format!("Could not switch to the Windows input desktop: {error}"));
-                }
-
-                let result = operation();
-                let restored = win32::SetThreadDesktop(original) != 0;
-                let closed = win32::CloseDesktop(h_desk) != 0;
-                if !restored {
-                    return Err(format!(
-                        "Could not restore the input worker desktop: {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                if !closed {
-                    return Err(format!(
-                        "Could not release the Windows input desktop handle: {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                Ok(result)
-            })
-            .map_err(|error| format!("Could not start secure input worker: {error}"))?
-            .join()
-            .map_err(|_| "Secure input worker terminated unexpectedly".to_string())?;
+        type Job = Box<dyn FnOnce() + Send>;
+        static WORKER: std::sync::OnceLock<Result<std::sync::mpsc::SyncSender<Job>, String>> =
+            std::sync::OnceLock::new();
+        let worker = WORKER.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(256);
+            std::thread::Builder::new()
+                .name("raydrop-native-input".to_string())
+                .spawn(move || {
+                    for job in rx {
+                        job();
+                    }
+                })
+                .map_err(|error| format!("Could not start native input worker: {error}"))?;
+            Ok(tx)
+        }).as_ref().map_err(Clone::clone)?;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        worker.send(Box::new(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Restore and close the owned handle even on error or panic.
+                let _desktop = InputDesktopRestoreGuard::new();
+                switch_to_active_input_desktop()?;
+                Ok(operation())
+            })).unwrap_or_else(|_| Err("Native input operation panicked".to_string()));
+            let _ = tx.send(result);
+        })).map_err(|_| "Native input worker is unavailable".to_string())?;
+        rx.recv().map_err(|_| "Native input worker dropped its response".to_string())?
     }
-
     #[cfg(not(target_os = "windows"))]
     {
         Ok(operation())
@@ -359,6 +340,51 @@ where
 
 #[cfg(target_os = "windows")]
 static mut SERVICE_STATUS_HANDLE: win32::Handle = 0;
+
+#[cfg(all(test, target_os = "windows"))]
+mod native_input_tests {
+    use super::*;
+
+    #[test]
+    fn input_uses_one_dedicated_thread_for_concurrent_callers() {
+        let caller = std::thread::current().id();
+        let jobs: Vec<_> = (0..8).map(|_| std::thread::spawn(|| {
+            with_active_input_desktop(|| std::thread::current().id()).unwrap()
+        })).collect();
+        let ids: Vec<_> = jobs.into_iter().map(|job| job.join().unwrap()).collect();
+        assert_ne!(ids[0], caller);
+        assert!(ids.iter().all(|id| *id == ids[0]));
+    }
+
+    #[test]
+    fn input_worker_survives_operation_panic() {
+        assert!(with_active_input_desktop(|| panic!("test injection panic")).is_err());
+        assert_eq!(with_active_input_desktop(|| 42).unwrap(), 42);
+    }
+
+    #[test]
+    fn input_rebinds_to_the_active_desktop_on_every_operation() {
+        for _ in 0..3 {
+            let (current, active) = with_active_input_desktop(|| unsafe {
+                fn name(desktop: win32::Hdesk) -> Vec<u16> {
+                    let mut text = [0u16; 256];
+                    let mut needed = 0;
+                    let ok = unsafe { win32::GetUserObjectInformationW(
+                        desktop, 2, text.as_mut_ptr().cast(), 512, &mut needed,
+                    ) };
+                    assert_ne!(ok, 0);
+                    text.into_iter().take_while(|c| *c != 0).collect()
+                }
+                let active = win32::OpenInputDesktop(0, 0, 1);
+                assert_ne!(active, 0);
+                let names = (name(win32::GetThreadDesktop(win32::GetCurrentThreadId())), name(active));
+                win32::CloseDesktop(active);
+                names
+            }).unwrap();
+            assert_eq!(current, active);
+        }
+    }
+}
 #[cfg(target_os = "windows")]
 static SERVICE_STOP_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

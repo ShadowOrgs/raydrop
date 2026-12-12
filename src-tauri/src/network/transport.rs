@@ -165,14 +165,29 @@ pub(super) fn emit_meeting_signal(app: &AppHandle, peer: &str, session_id: &str,
             return;
         }
     }
-    #[cfg(all(feature = "desktop", target_os = "windows"))]
+    #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
     if remote_kind == Some("remote_request_auth") {
         let handle = app.clone();
+        let peer = peer.to_string();
+        let session_id = session_id.to_string();
+        let payload = payload.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(window) = handle.get_webview_window("main") {
-                crate::host_window_guard::reconcile(&window);
-            }
+            let _ = crate::host_window_guard::start_remote_engine(&handle);
         });
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..100 {
+                if crate::host_window_guard::engine_is_ready() {
+                    let _ = handle.emit("remote_host_engine_signal", serde_json::json!({
+                        "from_device_id": peer, "session_id": session_id, "payload": payload,
+                    }));
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            tracing::error!("Remote host engine did not become ready within 10 seconds");
+        });
+        return;
     }
     let _ = remote_kind;
     let _ = app.emit("meeting_signal_received", serde_json::json!({

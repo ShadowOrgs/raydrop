@@ -616,6 +616,7 @@
   });
 
   onDestroy(() => {
+    handleWindowBlur();
     for (const t of autoKeyboardCheckTimers) clearTimeout(t);
     autoKeyboardCheckTimers = [];
     raydropApi.setClientKeyboardLock(false).catch(() => {});
@@ -661,6 +662,7 @@
 
   function handleFullscreenChange() {
     const nowFs = !!(document.fullscreenElement || (document as any).webkitFullscreenElement);
+    if (nowFs !== isFullscreen) handleWindowBlur();
     if (nowFs && !isFullscreen) {
       prevLockBeforeFullscreen = lockKeyboardToHost;
       lockKeyboardToHost = true;
@@ -1199,8 +1201,17 @@
     };
   }
 
+  const remoteMouseButtons = new Set<number>();
+
+  function captureRemotePointer(e: PointerEvent) {
+    if (!isClientConnected || e.pointerType !== "mouse") return;
+    // Keep receiving the release even if the drag leaves the viewer window.
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
   function handleMouseDown(e: MouseEvent) {
     if (!isClientConnected || isSyntheticMouseAfterTouch()) return;
+    remoteMouseButtons.add(e.button);
     resumeClientAudio();
     if ($remoteSessionMode === "game") {
       showToolbar = false;
@@ -1224,7 +1235,9 @@
   }
 
   function handleMouseUp(e: MouseEvent) {
-    if (!isClientConnected || isSyntheticMouseAfterTouch()) return;
+    // Window-level mouseup also covers releases outside the video, including
+    // toolbar/fullscreen transitions. Only release buttons pressed remotely.
+    if (!remoteMouseButtons.delete(e.button) || !isClientConnected) return;
     const button =
       e.button === 0 ? "left" : e.button === 2 ? "right" : "middle";
     const coords =
@@ -1244,6 +1257,7 @@
   }
 
   function handleWindowBlur() {
+    remoteMouseButtons.clear();
     if (!isClientConnected) return;
     // Release all modifiers when viewer window loses focus so Alt/Ctrl never get stuck on host
     sendInputToHost({
@@ -1608,8 +1622,10 @@
   on:keydown={handleKeyDown}
   on:keyup={handleKeyUp}
   on:blur={handleWindowBlur}
+  on:mouseup={handleMouseUp}
 />
 <svelte:document
+  on:visibilitychange={() => { if (document.hidden) handleWindowBlur(); }}
   on:pointerlockchange={() => {
     const wasLocked = isPointerLocked;
     isPointerLocked = !!videoCanvasWrapEl && document.pointerLockElement === videoCanvasWrapEl;
@@ -1617,6 +1633,7 @@
       pointerLockedAt = performance.now();
     }
     if (wasLocked && !isPointerLocked) {
+      handleWindowBlur();
       showToolbar = true;
     }
   }}
@@ -1985,8 +2002,10 @@
         class="flex-1 w-full h-full flex items-center justify-center bg-black overflow-hidden relative"
         style="cursor: {hideLocalCursor || isPointerLocked ? 'none' : $remoteCursorShape};"
         on:mousemove={handleMouseMove}
+        on:pointerdown={captureRemotePointer}
+        on:pointercancel={handleWindowBlur}
+        on:lostpointercapture={() => { if (remoteMouseButtons.size) handleWindowBlur(); }}
         on:mousedown={handleMouseDown}
-        on:mouseup={handleMouseUp}
         on:wheel={handleWheel}
         on:contextmenu={handleContextMenu}
         on:touchstart={handleTouchStart}

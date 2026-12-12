@@ -250,7 +250,29 @@ pub fn start_native_screen_capture(app: AppHandle) -> Result<u64, String> {
         Ok(my_gen)
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let _ = app;
+        let (ready, started) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new().name("raydrop-native-capture".into()).spawn(move || {
+            if let Err(error) = run_portable_capture_loop(my_gen, ready) {
+                tracing::warn!(%error, "Native desktop capture stopped");
+            }
+            if CAPTURE_GEN.load(Ordering::Acquire) == my_gen {
+                CAPTURE_ACTIVE.store(false, Ordering::Release);
+                screen_frames().send_replace(None);
+            }
+        }).map_err(|e| e.to_string())?;
+        match started.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(Ok(())) => Ok(my_gen),
+            result => {
+                if CAPTURE_GEN.load(Ordering::Acquire) == my_gen { stop_native_screen_capture(); }
+                Err(match result { Ok(Err(e)) => e, _ => "Desktop sharing permission or capture startup timed out".into() })
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = (app, my_gen);
         CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
@@ -258,7 +280,58 @@ pub fn start_native_screen_capture(app: AppHandle) -> Result<u64, String> {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn run_portable_capture_loop(generation: u64, ready: std::sync::mpsc::SyncSender<Result<(), String>>) -> Result<(), String> {
+    use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+    use std::time::Duration;
+    let mut bounds = CAPTURE_BOUNDS.lock().map_err(|e| e.to_string())?.to_owned();
+    let mut recording = match crate::remote_portable::Recording::start(bounds) {
+        Ok(recording) => recording,
+        Err(e) => { let _ = ready.send(Err(e.clone())); return Err(e); }
+    };
+    let _ = ready.send(Ok(()));
+    let mut sequence = 0u32;
+    let mut previous_hash = None;
+    let mut last_publish = std::time::Instant::now() - Duration::from_secs(2);
+    while CAPTURE_ACTIVE.load(Ordering::Acquire) && CAPTURE_GEN.load(Ordering::Acquire) == generation {
+        let target = *CAPTURE_BOUNDS.lock().map_err(|e| e.to_string())?;
+        if target != bounds {
+            drop(recording);
+            recording = crate::remote_portable::Recording::start(target)?;
+            bounds = target;
+            previous_hash = None;
+        }
+        let mut frame = match recording.frames.recv_timeout(Duration::from_millis(200)) {
+            Ok(frame) => frame,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        // Prefer the newest image when compression is slower than capture.
+        while let Ok(newer) = recording.frames.try_recv() { frame = newer; }
+        let image = image::RgbaImage::from_raw(frame.width, frame.height, frame.raw)
+            .ok_or("Invalid native frame dimensions")?;
+        let rgb = image::DynamicImage::ImageRgba8(image).to_rgb8();
+        let hash = blake3::hash(rgb.as_raw());
+        let force = RESET_FRAME_HASH.swap(false, Ordering::AcqRel);
+        if previous_hash == Some(hash) && !force && last_publish.elapsed() < Duration::from_secs(1) {
+            continue;
+        }
+        previous_hash = Some(hash);
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 92).encode(&rgb, frame.width, frame.height, ExtendedColorType::Rgb8)
+            .map_err(|e| e.to_string())?;
+        if CAPTURE_GEN.load(Ordering::Acquire) != generation { break; }
+        sequence = sequence.wrapping_add(1);
+        screen_frames().send_replace(Some(Arc::new(ScreenFrame { generation, sequence, jpeg })));
+        last_publish = std::time::Instant::now();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 pub fn stop_native_screen_capture() {
+    #[cfg(target_os = "linux")]
+    crate::remote_portable::wayland::close();
     CAPTURE_GEN.fetch_add(1, Ordering::SeqCst);
     CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
     set_capture_bounds(None);
@@ -476,9 +549,9 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
             },
         };
 
-        // Cap at 1600px width for fast, low-lag 30fps capture over WAN while keeping sharp text
-        let scale = if src_w > 1600 {
-            1600.0 / src_w as f32
+        // Preserve desktop pixels up to 4K; let WebRTC adapt frame rate to bandwidth
+        let scale = if src_w > 3840 {
+            3840.0 / src_w as f32
         } else {
             1.0
         };
@@ -642,7 +715,7 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
                                     dst_px[2] = px[0]; // B
                                 }
 
-                                let jpeg_q = if frame_changed { 72 } else { 90 };
+                                let jpeg_q = if frame_changed { 90 } else { 95 };
                                 jpeg_buf.clear();
                                 let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_q);
                                 if encoder
@@ -752,8 +825,8 @@ pub fn spawn_second_screen_gdi_capture(
                     },
                 };
 
-                let scale = if src_w > 1600 {
-                    1600.0 / src_w as f32
+                let scale = if src_w > 3840 {
+                    3840.0 / src_w as f32
                 } else {
                     1.0
                 };
@@ -895,7 +968,7 @@ pub fn spawn_second_screen_gdi_capture(
 
                                         jpeg_buf.clear();
                                         let mut encoder =
-                                            JpegEncoder::new_with_quality(&mut jpeg_buf, 76);
+                                            JpegEncoder::new_with_quality(&mut jpeg_buf, 90);
                                         if encoder
                                             .encode(
                                                 &rgb,

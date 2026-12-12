@@ -1,0 +1,59 @@
+name: Remote desktop platform checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src-tauri/**'
+      - 'src/lib/stores/remote_desktop.ts'
+      - 'src/lib/components/RemoteDesktopView.svelte'
+      - 'scripts/*input*'
+      - 'scripts/portable-backend-tests/**'
+      - '.github/workflows/remote-desktop-checks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  portable-backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scripts/portable-backend-tests
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxcb1-dev libpipewire-0.3-dev libclang-dev libwayland-dev libdbus-1-dev libegl-dev libgbm-dev libgl-dev xvfb xdotool
+      - name: Compile and unit test production backend
+        run: cargo test --manifest-path scripts/portable-backend-tests/Cargo.toml --locked
+      - name: X11 native capture and input integration
+        if: runner.os == 'Linux'
+        run: env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 xvfb-run -a cargo test --manifest-path scripts/portable-backend-tests/Cargo.toml --locked native_mouse_and_capture_round_trip -- --ignored
+      - name: Wayland denied permissions
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- env WAYLAND_DISPLAY=raydrop-test XDG_SESSION_TYPE=wayland cargo test --manifest-path scripts/portable-backend-tests/Cargo.toml --locked wayland_denial_never_falls_back_to_x11_input -- --ignored
+      - name: Check complete desktop application
+        if: runner.os == 'macOS'
+        run: cargo check --manifest-path src-tauri/Cargo.toml --lib --locked
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: node --test scripts/remote-input.test.mjs
+      - run: npm run build
+      - run: cargo check --manifest-path src-tauri/Cargo.toml --lib --locked

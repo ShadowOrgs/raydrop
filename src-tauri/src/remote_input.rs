@@ -1,5 +1,7 @@
-//! Raydrop Remote Desktop Input Simulation Engine
-//! Provides native low-overhead mouse and keyboard injection for remote control.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::remote_portable as portable;
+// Raydrop Remote Desktop Input Simulation Engine
+// Provides native low-overhead mouse and keyboard injection for remote control.
 
 use std::sync::Mutex;
 
@@ -26,6 +28,30 @@ pub struct ExtendPlatformInfo {
 }
 
 static TARGET_MONITOR_BOUNDS: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+
+/// Send mouse transitions as one native batch. Unlike mouse_event, SendInput
+/// reports rejected injection (for example, an elevated foreground window).
+#[cfg(target_os = "windows")]
+unsafe fn send_mouse_inputs(flags: &[u32], data: u32) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
+    };
+    let inputs: Vec<INPUT> = flags.iter().map(|&flag| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT {
+            dx: 0, dy: 0, mouseData: data, dwFlags: flag,
+            time: 0, dwExtraInfo: 0,
+        } },
+    }).collect();
+    let sent = SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+    if sent != inputs.len() as u32 {
+        return Err(format!(
+            "Windows accepted {sent}/{} remote mouse events. Check host permissions and the active desktop. OS error: {}",
+            inputs.len(), std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(())
+}
 #[cfg(target_os = "linux")]
 static LINUX_VIRTUAL_OUTPUT: Mutex<Option<(String, String)>> = Mutex::new(None);
 
@@ -395,36 +421,16 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
         }
         monitors
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let monitors = list_xrandr_monitors();
-        if !monitors.is_empty() {
-            return monitors;
-        }
-        vec![MonitorInfo {
-            index: 0,
-            name: "Display 1 (Primary)".to_string(),
-            device_name: String::new(),
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-            is_primary: true,
-        }]
+        portable::displays().unwrap_or_default().into_iter().enumerate().map(|(index, m)| MonitorInfo {
+            index, name: m.name, device_name: m.id,
+            x: m.bounds.0, y: m.bounds.1, width: m.bounds.2, height: m.bounds.3, is_primary: m.primary,
+        }).collect()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        vec![MonitorInfo {
-            index: 0,
-            name: "Display 1 (Primary)".to_string(),
-            device_name: String::new(),
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-            is_primary: true,
-        }]
-    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { Vec::new() }
+
 }
 
 #[cfg(target_os = "linux")]
@@ -969,10 +975,10 @@ pub fn get_screen_size() -> (u32, u32) {
         let height = if h > 0 { h as u32 } else { 1080 };
         (width, height)
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        (1920, 1080)
-    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    { portable::primary_bounds().map(|(_, _, w, h)| (w as u32, h as u32)).unwrap_or((0, 0)) }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { (0, 0) }
 }
 
 #[cfg(target_os = "windows")]
@@ -987,8 +993,18 @@ fn move_cursor_in_bounds(
     let target_x = ox + ((norm_x * screen_w as f32).round() as i32).clamp(0, screen_w - 1);
     let target_y = oy + ((norm_y * screen_h as f32).round() as i32).clamp(0, screen_h - 1);
     crate::win_service::with_active_input_desktop(move || unsafe {
-        win_user32::SetCursorPos(target_x, target_y);
-    })
+        windows_sys::Win32::Foundation::SetLastError(0);
+        if win_user32::SetCursorPos(target_x, target_y) == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(0) {
+                Err("Windows rejected remote cursor movement on the active input desktop without an error code".to_string())
+            } else {
+                Err(format!("Could not move the remote cursor: {error}"))
+            }
+        } else {
+            Ok(())
+        }
+    })?
 }
 
 /// Moves cursor to normalized coordinates [0.0, 1.0] mapped strictly to a specific monitor index
@@ -1014,11 +1030,15 @@ pub fn simulate_mouse_move_on_monitor(
         };
         move_cursor_in_bounds(ox, oy, screen_w, screen_h, norm_x, norm_y)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let _ = (monitor_index, norm_x, norm_y);
-        Err("Mouse movement simulation currently supported on Windows host".to_string())
+        let monitors = portable::displays()?;
+        let display = monitors.get(monitor_index.max(0) as usize).ok_or("Invalid display index")?;
+        portable::move_absolute(display.bounds, norm_x, norm_y)
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { Err("This device supports remote viewing, not desktop hosting".into()) }
+
 }
 
 /// Moves cursor to normalized coordinates [0.0, 1.0] mapped to active monitor bounds
@@ -1035,11 +1055,13 @@ pub fn simulate_mouse_move(norm_x: f32, norm_y: f32) -> Result<(), String> {
         };
         move_cursor_in_bounds(ox, oy, screen_w, screen_h, norm_x, norm_y)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let _ = (norm_x, norm_y);
-        Err("Mouse movement simulation currently supported on Windows host".to_string())
+        portable::move_absolute(TARGET_MONITOR_BOUNDS.lock().map_err(|e| e.to_string())?.unwrap_or(portable::primary_bounds()?), norm_x, norm_y)
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { Err("This device supports remote viewing, not desktop hosting".into()) }
+
 }
 
 /// Moves cursor relatively by `(dx, dy)` pixels (for Game Mode FPS/3D camera look)
@@ -1053,11 +1075,13 @@ pub fn simulate_mouse_move_relative(dx: i32, dy: i32) -> Result<(), String> {
             win_user32::mouse_event(0x0001, dx as u32, dy as u32, 0, 0);
         })
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let _ = (dx, dy);
-        Err("Relative mouse movement currently supported on Windows host".to_string())
+        portable::move_relative(dx, dy)
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { Err("This device supports remote viewing, not desktop hosting".into()) }
+
 }
 
 #[cfg(target_os = "windows")]
@@ -1298,17 +1322,22 @@ pub fn simulate_gamepad_input(
     }
 }
 
-/// Releases all modifier keys (Alt, Ctrl, Shift, Windows) to prevent stuck keys
+/// Resets remote modifiers and mouse buttons on focus loss or disconnect.
+/// Keep the command name for compatibility with older viewers.
 pub fn release_all_modifiers() -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return portable::reset();
     #[cfg(target_os = "windows")]
     crate::win_service::with_active_input_desktop(|| unsafe {
+        let mouse_reset = send_mouse_inputs(&[0x0004, 0x0010, 0x0040], 0);
         // Release VK_MENU (Alt 0x12), VK_CONTROL (0x11), VK_SHIFT (0x10), VK_LWIN (0x5B), VK_RWIN (0x5C)
         win_user32::keybd_event(0x12, 0, 0x0002, 0);
         win_user32::keybd_event(0x11, 0, 0x0002, 0);
         win_user32::keybd_event(0x10, 0, 0x0002, 0);
         win_user32::keybd_event(0x5B, 0, 0x0002, 0);
         win_user32::keybd_event(0x5C, 0, 0x0002, 0);
-    })?;
+        mouse_reset
+    })??;
     Ok(())
 }
 
@@ -1383,22 +1412,22 @@ pub fn simulate_mouse_click(
             }
 
             match action.as_str() {
-                "down" => win_user32::mouse_event(down_flag, 0, 0, 0, 0),
-                "up" => win_user32::mouse_event(up_flag, 0, 0, 0, 0),
-                "click" => {
-                    win_user32::mouse_event(down_flag, 0, 0, 0, 0);
-                    win_user32::mouse_event(up_flag, 0, 0, 0, 0);
-                }
-                _ => {}
+                "down" => send_mouse_inputs(&[down_flag], 0),
+                "up" => send_mouse_inputs(&[up_flag], 0),
+                "click" => send_mouse_inputs(&[down_flag, up_flag], 0),
+                _ => Err(format!("Unsupported remote mouse action: {action}")),
             }
-        })?;
+        })??;
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let _ = (button, action, alt, ctrl, shift, meta);
-        Err("Mouse click simulation currently supported on Windows host".to_string())
+        let _ = (alt, ctrl, shift, meta);
+        portable::button(button, action)
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { Err("This device supports remote viewing, not desktop hosting".into()) }
+
 }
 
 /// Simulates mouse vertical wheel scrolling
@@ -1408,15 +1437,17 @@ pub fn simulate_mouse_wheel(delta_y: i32) -> Result<(), String> {
         // Windows wheel delta: 120 per notch, inverted delta from browser
         let win_delta = (delta_y * -1) as u32;
         crate::win_service::with_active_input_desktop(move || unsafe {
-            win_user32::mouse_event(0x0800, 0, 0, win_delta, 0); // MOUSEEVENTF_WHEEL
-        })?;
+            send_mouse_inputs(&[0x0800], win_delta) // MOUSEEVENTF_WHEEL
+        })??;
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let _ = delta_y;
-        Err("Mouse wheel simulation currently supported on Windows host".to_string())
+        portable::wheel(delta_y)
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { Err("This device supports remote viewing, not desktop hosting".into()) }
+
 }
 
 /// Maps common JavaScript key and code names to Windows Virtual Key codes (VK)
@@ -1579,11 +1610,13 @@ pub fn simulate_keyboard_key(key: &str, code: &str, action: &str) -> Result<(), 
             Ok(())
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let _ = (key, code, action);
-        Err("Keyboard simulation currently supported on Windows host".to_string())
+        portable::key(key, code, action)
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { Err("This device supports remote viewing, not desktop hosting".into()) }
+
 }
 
 /// Simulates common multi-key desktop shortcuts
@@ -1663,11 +1696,13 @@ pub fn simulate_shortcut(shortcut: &str) -> Result<(), String> {
         })?;
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let _ = shortcut;
-        Err("Shortcut simulation currently supported on Windows host".to_string())
+        portable::shortcut(shortcut)
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { Err("This device supports remote viewing, not desktop hosting".into()) }
+
 }
 
 /// Executes system power actions on the host machine (lock, sleep, restart, shutdown)
