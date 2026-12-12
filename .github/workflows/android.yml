@@ -50,6 +50,11 @@ jobs:
       - name: Setup Gradle & Cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Configure Maven Central mirror
+        run: |
+          mkdir -p "$GRADLE_USER_HOME/init.d"
+          cp scripts/android-ci-repositories.gradle "$GRADLE_USER_HOME/init.d/raydrop-repositories.gradle"
+
       - name: Install frontend dependencies
         run: npm ci
 
@@ -68,7 +73,21 @@ jobs:
 
       - name: Build Android APK (ARM64)
         run: |
-          npx @tauri-apps/cli android build --apk --target aarch64 --ci
+          set -o pipefail
+          BUILD_LOG=$(mktemp)
+          for attempt in 1 2 3; do
+            if npx @tauri-apps/cli android build --apk --target aarch64 --ci 2>&1 | tee "$BUILD_LOG"; then
+              exit 0
+            fi
+            # Compiler errors must fail immediately; retries only help transport errors.
+            if grep -Eq 'error\[E[0-9]+\]|could not compile' "$BUILD_LOG" ||
+               ! grep -Eqi 'status code (429|502|503|504)|timed out|connection reset' "$BUILD_LOG" ||
+               [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Dependency download failed; retrying in 15s (attempt $attempt/3)."
+            sleep 15
+          done
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_HOME: ${{ env.ANDROID_HOME || '/usr/local/lib/android/sdk' }}

@@ -1,0 +1,20 @@
+// Also applies to the generated buildSrc build. Prefer the documented Google
+// Cloud mirror for Central artifacts before the Plugin Portal can redirect to
+// rate-limited repo.maven.apache.org. Keep the Plugin Portal for its own plugins.
+def centralMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+gradle.beforeSettings { settings ->
+    settings.pluginManagement.repositories.maven { url = uri(centralMirror) }
+}
+
+gradle.beforeProject { project ->
+    project.buildscript.repositories.maven { url = uri(centralMirror) }
+    [project.repositories, project.buildscript.repositories].each { repositories ->
+        repositories.configureEach { repository ->
+            if (repository instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
+                repository.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                repository.url = uri(centralMirror)
+            }
+        }
+    }
+}
