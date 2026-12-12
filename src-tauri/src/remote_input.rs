@@ -33,25 +33,36 @@ static TARGET_MONITOR_BOUNDS: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(N
 /// reports rejected injection (for example, an elevated foreground window).
 #[cfg(target_os = "windows")]
 unsafe fn send_mouse_inputs(flags: &[u32], data: u32) -> Result<(), String> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
-    };
-    let inputs: Vec<INPUT> = flags.iter().map(|&flag| INPUT {
+    let packets: Vec<_> = flags.iter().map(|&flags| crate::remote_mouse_packet::MousePacket { x: 0, y: 0, flags, data }).collect();
+    send_mouse_packets(&packets)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn send_mouse_packets(packets: &[crate::remote_mouse_packet::MousePacket]) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT};
+    let inputs: Vec<INPUT> = packets.iter().map(|p| INPUT {
         r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 { mi: MOUSEINPUT {
-            dx: 0, dy: 0, mouseData: data, dwFlags: flag,
-            time: 0, dwExtraInfo: 0,
-        } },
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: p.x, dy: p.y, mouseData: p.data,
+            dwFlags: p.flags, time: 0, dwExtraInfo: 0 } },
     }).collect();
+    windows_sys::Win32::Foundation::SetLastError(0);
     let sent = SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
     if sent != inputs.len() as u32 {
-        return Err(format!(
-            "Windows accepted {sent}/{} remote mouse events. Check host permissions and the active desktop. OS error: {}",
-            inputs.len(), std::io::Error::last_os_error(),
-        ));
+        let error = std::io::Error::last_os_error();
+        let context = crate::win_service::input_desktop_diagnostics();
+        tracing::warn!(sent, expected = inputs.len(), %error, %context, "Native mouse injection rejected");
+        return Err(format!("SendInput accepted {sent}/{} mouse events; OS code {:?}; {context}. Windows may block input across integrity levels or a desktop transition.", inputs.len(), error.raw_os_error()));
     }
     Ok(())
 }
+
+#[cfg(target_os = "windows")]
+unsafe fn absolute_mouse_packet(bounds: (i32, i32, i32, i32), x: f32, y: f32) -> Result<crate::remote_mouse_packet::MousePacket, String> {
+    let desktop = (win_user32::GetSystemMetrics(76), win_user32::GetSystemMetrics(77),
+        win_user32::GetSystemMetrics(78), win_user32::GetSystemMetrics(79));
+    crate::remote_mouse_packet::absolute_move(bounds, desktop, x, y)
+}
+
 #[cfg(target_os = "linux")]
 static LINUX_VIRTUAL_OUTPUT: Mutex<Option<(String, String)>> = Mutex::new(None);
 
@@ -78,7 +89,6 @@ mod win_user32 {
 
     #[link(name = "user32")]
     extern "system" {
-        pub fn SetCursorPos(x: i32, y: i32) -> i32;
         pub fn mouse_event(dw_flags: u32, dx: u32, dy: u32, dw_data: u32, dw_extra_info: usize);
         pub fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
         pub fn MapVirtualKeyA(u_code: u32, u_map_type: u32) -> u32;
@@ -990,21 +1000,11 @@ fn move_cursor_in_bounds(
     norm_x: f32,
     norm_y: f32,
 ) -> Result<(), String> {
-    let target_x = ox + ((norm_x * screen_w as f32).round() as i32).clamp(0, screen_w - 1);
-    let target_y = oy + ((norm_y * screen_h as f32).round() as i32).clamp(0, screen_h - 1);
     crate::win_service::with_active_input_desktop(move || unsafe {
-        windows_sys::Win32::Foundation::SetLastError(0);
-        if win_user32::SetCursorPos(target_x, target_y) == 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() == Some(0) {
-                Err("Windows rejected remote cursor movement on the active input desktop without an error code".to_string())
-            } else {
-                Err(format!("Could not move the remote cursor: {error}"))
-            }
-        } else {
-            Ok(())
-        }
+        let packet = absolute_mouse_packet((ox, oy, screen_w, screen_h), norm_x, norm_y)?;
+        send_mouse_packets(&[packet])
     })?
+
 }
 
 /// Moves cursor to normalized coordinates [0.0, 1.0] mapped strictly to a specific monitor index
@@ -1387,15 +1387,18 @@ pub fn simulate_mouse_click(
     shift: Option<bool>,
     meta: Option<bool>,
 ) -> Result<(), String> {
+    simulate_mouse_click_at(button, action, alt, ctrl, shift, meta, None, None)
+}
+
+pub fn simulate_mouse_click_at(button: &str, action: &str, alt: Option<bool>, ctrl: Option<bool>,
+    shift: Option<bool>, meta: Option<bool>, norm_x: Option<f32>, norm_y: Option<f32>) -> Result<(), String> {
+
     #[cfg(target_os = "windows")]
     {
         let action = action.to_lowercase();
-        let (down_flag, up_flag) = match button.to_lowercase().as_str() {
-            "left" | "0" => (0x0002, 0x0004),   // MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
-            "right" | "2" => (0x0008, 0x0010),  // MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
-            "middle" | "1" => (0x0020, 0x0040), // MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
-            _ => (0x0002, 0x0004),
-        };
+        let button = button.to_lowercase();
+        let bounds = TARGET_MONITOR_BOUNDS.lock().map_err(|e| e.to_string())?.to_owned()
+            .unwrap_or_else(|| { let (w, h) = get_screen_size(); (0, 0, w as i32, h as i32) });
         crate::win_service::with_active_input_desktop(move || unsafe {
             // Synchronize modifier states with client to prevent phantom stuck keys (e.g. Alt + Click opening file properties)
             if alt == Some(false) {
@@ -1411,18 +1414,23 @@ pub fn simulate_mouse_click(
                 win_user32::keybd_event(0x5B, 0, 0x0002, 0); // Win up
             }
 
-            match action.as_str() {
-                "down" => send_mouse_inputs(&[down_flag], 0),
-                "up" => send_mouse_inputs(&[up_flag], 0),
-                "click" => send_mouse_inputs(&[down_flag, up_flag], 0),
-                _ => Err(format!("Unsupported remote mouse action: {action}")),
-            }
+            let position = match (norm_x, norm_y) {
+                (Some(x), Some(y)) => Some(absolute_mouse_packet(bounds, x, y)),
+                (None, None) => None,
+                _ => Some(Err("Both pointer coordinates are required".into())),
+            };
+            let packets = crate::remote_mouse_packet::button_packets(&button, &action, position)?;
+            send_mouse_packets(&packets)
         })??;
         Ok(())
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let _ = (alt, ctrl, shift, meta);
+        if let (Some(x), Some(y)) = (norm_x, norm_y) {
+            let movement = simulate_mouse_move(x, y);
+            if action != "up" { movement?; }
+        }
         portable::button(button, action)
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]

@@ -4728,8 +4728,10 @@ pub async fn simulate_remote_mouse_click(
     ctrl: Option<bool>,
     shift: Option<bool>,
     meta: Option<bool>,
+    norm_x: Option<f32>,
+    norm_y: Option<f32>,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || crate::remote_input::simulate_mouse_click(&button, &action, alt, ctrl, shift, meta))
+    tokio::task::spawn_blocking(move || crate::remote_input::simulate_mouse_click_at(&button, &action, alt, ctrl, shift, meta, norm_x, norm_y))
         .await.map_err(|error| error.to_string())?
 }
 

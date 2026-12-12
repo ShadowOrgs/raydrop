@@ -119,6 +119,8 @@ mod win32 {
         pub fn WTSGetActiveConsoleSessionId() -> Dword;
         pub fn GetCurrentProcess() -> Handle;
         pub fn GetCurrentThreadId() -> Dword;
+        pub fn GetCurrentProcessId() -> Dword;
+        pub fn ProcessIdToSessionId(process_id: Dword, session_id: *mut Dword) -> Bool;
         pub fn CloseHandle(h_object: Handle) -> Bool;
         pub fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: Dword) -> Dword;
         pub fn TerminateProcess(h_process: Handle, u_exit_code: u32) -> Bool;
@@ -133,6 +135,8 @@ mod win32 {
         pub fn SetThreadDesktop(h_desktop: Hdesk) -> Bool;
         pub fn CloseDesktop(h_desktop: Hdesk) -> Bool;
         pub fn GetThreadDesktop(dw_thread_id: Dword) -> Hdesk;
+        pub fn GetForegroundWindow() -> Handle;
+        pub fn GetWindowThreadProcessId(window: Handle, process_id: *mut Dword) -> Dword;
         pub fn GetUserObjectInformationW(
             h_obj: Hdesk,
             n_index: i32,
@@ -266,6 +270,30 @@ thread_local! {
 }
 
 pub struct InputDesktopRestoreGuard;
+
+/// Diagnostic metadata only: no window titles, typed keys, or PINs are collected.
+#[cfg(target_os = "windows")]
+pub fn input_desktop_diagnostics() -> String {
+    unsafe fn name(handle: win32::Hdesk) -> String {
+        let mut text = [0u16; 256];
+        let mut needed = 0;
+        if handle == 0 || win32::GetUserObjectInformationW(handle, 2, text.as_mut_ptr().cast(), 512, &mut needed) == 0 {
+            return "unavailable".into();
+        }
+        String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())])
+    }
+    unsafe {
+        let thread = name(win32::GetThreadDesktop(win32::GetCurrentThreadId()));
+        let input = win32::OpenInputDesktop(0, 0, 1);
+        let input_name = name(input);
+        if input != 0 { win32::CloseDesktop(input); }
+        let mut session = u32::MAX;
+        win32::ProcessIdToSessionId(win32::GetCurrentProcessId(), &mut session);
+        let mut foreground_pid = 0;
+        win32::GetWindowThreadProcessId(win32::GetForegroundWindow(), &mut foreground_pid);
+        format!("thread_desktop={thread}; input_desktop={input_name}; session={session}; foreground_pid={foreground_pid}")
+    }
+}
 
 impl InputDesktopRestoreGuard {
     pub fn new() -> Self {

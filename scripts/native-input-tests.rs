@@ -19,3 +19,6 @@ mod db {
 #[allow(dead_code)]
 #[path = "../src-tauri/src/win_service.rs"]
 mod win_service;
+
+#[path = "../src-tauri/src/remote_mouse_packet.rs"]
+mod remote_mouse_packet;

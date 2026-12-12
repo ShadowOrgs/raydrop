@@ -3,6 +3,7 @@
 export function createRemotePointerQueue(
   isActive: () => boolean,
   reportError: (error: unknown) => void,
+  onApplied: () => void = () => {},
 ) {
   const queue: { move: boolean; run: () => Promise<void> }[] = [];
   let busy = false;
@@ -14,7 +15,7 @@ export function createRemotePointerQueue(
     busy = true;
     try {
       while (queue.length && isActive()) {
-        await queue.shift()!.run().catch(reportError);
+        await queue.shift()!.run().then(onApplied).catch(reportError);
       }
     } finally {
       busy = false;

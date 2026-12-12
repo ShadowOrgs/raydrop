@@ -34,6 +34,8 @@ pub mod remote_capture;
 pub mod remote_fs;
 #[cfg(feature = "desktop")]
 pub mod remote_input;
+#[cfg(all(feature = "desktop", target_os = "windows"))]
+mod remote_mouse_packet;
 #[cfg(all(feature = "desktop", any(target_os = "macos", target_os = "linux")))]
 pub mod remote_portable;
 #[cfg(feature = "desktop")]

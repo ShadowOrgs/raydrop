@@ -1,0 +1,37 @@
+name: Windows input recovery candidate
+
+on:
+  push:
+    branches: [codex/windows-input-recovery]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - run: npm ci
+      - run: node --test scripts/remote-input.test.mjs
+      - name: Native packet and worker tests
+        shell: pwsh
+        run: |
+          rustc --edition=2021 --test scripts/native-input-tests.rs -o native-input-tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./native-input-tests.exe
+      - run: npm run tauri -- build --bundles msi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Raydrop-Windows-input-candidate
+          path: src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error

@@ -49,3 +49,13 @@ test('disconnect discards queued clicks from the old session', async () => {
   await enqueue(true, async () => {});
   assert.equal(clicks, 0);
 });
+
+test('recovery is acknowledged only after a native operation succeeds', async () => {
+  const events = [];
+  const enqueue = createRemotePointerQueue(() => true,
+    () => events.push('failed'), () => events.push('applied'));
+  await enqueue(true, async () => { throw new Error('Windows rejected movement'); });
+  assert.deepEqual(events, ['failed']);
+  await enqueue(true, async () => {});
+  assert.deepEqual(events, ['failed', 'applied']);
+});

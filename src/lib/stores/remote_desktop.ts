@@ -1568,7 +1568,9 @@ function setupHostDataChannel(dc: RTCDataChannel) {
     if (get(activeRemoteSession)?.isHost) endRemoteSession('Host control channel closed.');
   };
 
+  let inputFailurePending = false;
   const reportInputFailure = (error: unknown) => {
+    inputFailurePending = true;
     const now = Date.now();
     if (now - lastRemoteInputWarningAt < 3000) return;
     lastRemoteInputWarningAt = now;
@@ -1588,6 +1590,14 @@ function setupHostDataChannel(dc: RTCDataChannel) {
   const enqueuePointer = createRemotePointerQueue(
     () => dc === activeDataChannel && dc.readyState === 'open',
     reportInputFailure,
+    () => {
+      if (!inputFailurePending) return;
+      inputFailurePending = false;
+      remoteInputWarning.set(null);
+      if (dc.readyState === 'open') {
+        try { dc.send(JSON.stringify({ t: 'input_recovered' })); } catch (_) {}
+      }
+    },
   );
 
   dc.onmessage = async (event) => {
@@ -1657,16 +1667,12 @@ function setupHostDataChannel(dc: RTCDataChannel) {
       // Mouse Click (move to exact click coordinate first if provided so clicks never miss)
       if (data.t === 'mc') {
         void enqueuePointer(false, async () => {
-          if (typeof data.x === 'number' && typeof data.y === 'number') {
-            const move = raydropApi.simulateRemoteMouseMove(data.x, data.y);
-            // Never press at a stale position after a rejected move. A release
-            // must still be delivered so an existing drag cannot stay stuck.
-            if (data.a === 'up') await move.catch(reportInputFailure);
-            else await move;
-          }
           if (dc !== activeDataChannel || dc.readyState !== 'open') return;
+          // The native host positions and presses in one batch. A separate
+          // positioning IPC must never prevent delivery of the button event.
           await raydropApi.simulateRemoteMouseClick(
             data.b, data.a, data.alt, data.ctrl, data.shift, data.meta,
+            data.x, data.y,
           );
         });
         return;
@@ -2203,6 +2209,10 @@ function setupClientDataChannel(dc: RTCDataChannel) {
       const data = JSON.parse(event.data);
       if (!data) return;
 
+      if (data.t === 'input_recovered') {
+        remoteInputWarning.set(null);
+        return;
+      }
       if (data.t === 'input_error') {
         remoteInputWarning.set(String(data.message || 'Host rejected remote input').slice(0, 300));
         return;

@@ -899,9 +899,11 @@ export const raydropApi = {
     alt?: boolean,
     ctrl?: boolean,
     shift?: boolean,
-    meta?: boolean
+    meta?: boolean,
+    normX?: number,
+    normY?: number
   ) =>
-    invoke<void>('simulate_remote_mouse_click', { button, action, alt, ctrl, shift, meta }),
+    invoke<void>('simulate_remote_mouse_click', { button, action, alt, ctrl, shift, meta, normX, normY }),
   simulateRemoteMouseWheel: (deltaY: number) =>
     invoke<void>('simulate_remote_mouse_wheel', { deltaY }),
   simulateRemoteKeyboardKey: (key: string, code: string, action: string) =>
