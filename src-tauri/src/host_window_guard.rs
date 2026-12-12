@@ -355,15 +355,24 @@ pub fn on_close_requested(_win: &WebviewWindow) -> bool {
     false
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn minimize(win: &WebviewWindow) {
     let _ = win.minimize();
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn restore(win: &WebviewWindow) {
     let _ = win.set_skip_taskbar(false);
     let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn minimize(_win: &WebviewWindow) {}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn restore(win: &WebviewWindow) {
     let _ = win.show();
     let _ = win.set_focus();
 }

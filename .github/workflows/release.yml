@@ -68,7 +68,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: 'ubuntu-22.04'
+          # libspa 0.10 needs newer SPA headers than Ubuntu 22.04 provides.
+          - platform: 'ubuntu-24.04'
             args: '--bundles deb,appimage'
           - platform: 'macos-latest'
             args: '--target universal-apple-darwin --bundles dmg'
@@ -79,10 +80,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libxkbcommon-dev libxcb1-dev libpipewire-0.3-dev libclang-dev libwayland-dev libdbus-1-dev libegl-dev libgbm-dev libgl-dev libasound2-dev xvfb dbus-x11
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxkbcommon-dev libxcb1-dev libpipewire-0.3-dev libclang-dev libwayland-dev libdbus-1-dev libegl-dev libgbm-dev libgl-dev libasound2-dev xvfb dbus-x11
+          pkg-config --atleast-version=0.3.65 libpipewire-0.3
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -107,7 +109,7 @@ jobs:
         run: cargo test --manifest-path scripts/portable-backend-tests/Cargo.toml --locked
 
       - name: X11 capture and input integration
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 xvfb-run -a cargo test --manifest-path scripts/portable-backend-tests/Cargo.toml --locked native_mouse_and_capture_round_trip -- --ignored
 
       - name: Disable Spotlight on macOS (prevents hdiutil Resource busy)

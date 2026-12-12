@@ -68,16 +68,7 @@ jobs:
 
       - name: Build Android APK (ARM64)
         run: |
-          SUCCESS=0
-          for i in 1 2 3; do
-            if npx @tauri-apps/cli android build --apk --target aarch64 --ci; then
-              SUCCESS=1
-              break
-            fi
-            echo "Android build attempt $i failed (e.g. Maven 429 rate limit). Retrying in 15s..."
-            sleep 15
-          done
-          [ "$SUCCESS" -eq 1 ]
+          npx @tauri-apps/cli android build --apk --target aarch64 --ci
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_HOME: ${{ env.ANDROID_HOME || '/usr/local/lib/android/sdk' }}
