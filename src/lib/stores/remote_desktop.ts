@@ -1674,7 +1674,7 @@ function setupHostDataChannel(dc: RTCDataChannel) {
             data.b, data.a, data.alt, data.ctrl, data.shift, data.meta,
             data.x, data.y,
           );
-        });
+        }, data.a !== 'up');
         return;
       }
 
@@ -1682,7 +1682,7 @@ function setupHostDataChannel(dc: RTCDataChannel) {
       if (data.t === 'release_modifiers') {
         // A focus-loss reset must follow pending downs, otherwise a queued
         // down can run after the reset and leave the host dragging forever.
-        void enqueuePointer(false, () => raydropApi.releaseRemoteModifiers());
+        void enqueuePointer(false, () => raydropApi.releaseRemoteModifiers(), false);
         return;
       }
 

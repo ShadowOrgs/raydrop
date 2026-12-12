@@ -5,17 +5,18 @@ export function createRemotePointerQueue(
   reportError: (error: unknown) => void,
   onApplied: () => void = () => {},
 ) {
-  const queue: { move: boolean; run: () => Promise<void> }[] = [];
+  const queue: { move: boolean; run: () => Promise<void>; acknowledge: boolean }[] = [];
   let busy = false;
-  return async (move: boolean, run: () => Promise<void>) => {
+  return async (move: boolean, run: () => Promise<void>, acknowledge = true) => {
     const last = queue.at(-1);
-    if (move && last?.move) last.run = run;
-    else queue.push({ move, run });
+    if (move && last?.move) { last.run = run; last.acknowledge = acknowledge; }
+    else queue.push({ move, run, acknowledge });
     if (busy) return;
     busy = true;
     try {
       while (queue.length && isActive()) {
-        await queue.shift()!.run().then(onApplied).catch(reportError);
+        const operation = queue.shift()!;
+        await operation.run().then(() => { if (operation.acknowledge) onApplied(); }).catch(reportError);
       }
     } finally {
       busy = false;

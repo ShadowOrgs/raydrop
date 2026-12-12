@@ -22,3 +22,6 @@ mod win_service;
 
 #[path = "../src-tauri/src/remote_mouse_packet.rs"]
 mod remote_mouse_packet;
+
+#[path = "native-input-delivery.rs"]
+mod native_delivery;

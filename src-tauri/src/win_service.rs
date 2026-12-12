@@ -135,6 +135,11 @@ mod win32 {
         pub fn SetThreadDesktop(h_desktop: Hdesk) -> Bool;
         pub fn CloseDesktop(h_desktop: Hdesk) -> Bool;
         pub fn GetThreadDesktop(dw_thread_id: Dword) -> Hdesk;
+        pub fn SetThreadDpiAwarenessContext(context: isize) -> isize;
+        pub fn GetThreadDpiAwarenessContext() -> isize;
+        pub fn GetAwarenessFromDpiAwarenessContext(context: isize) -> i32;
+        pub fn AreDpiAwarenessContextsEqual(first: isize, second: isize) -> i32;
+        pub fn GetProcessWindowStation() -> Handle;
         pub fn GetForegroundWindow() -> Handle;
         pub fn GetWindowThreadProcessId(window: Handle, process_id: *mut Dword) -> Dword;
         pub fn GetUserObjectInformationW(
@@ -271,6 +276,25 @@ thread_local! {
 
 pub struct InputDesktopRestoreGuard;
 
+/// Monitor rectangles and injection coordinates must share physical-pixel units.
+/// Never change the process-wide DPI mode or leave a Tauri caller in a new mode.
+#[cfg(target_os = "windows")]
+pub struct PhysicalDpiGuard(isize);
+#[cfg(target_os = "windows")]
+impl PhysicalDpiGuard {
+    pub fn new() -> Self {
+        unsafe {
+            let mut previous = win32::SetThreadDpiAwarenessContext(-4); // per-monitor V2
+            if previous == 0 { previous = win32::SetThreadDpiAwarenessContext(-3); }
+            Self(previous)
+        }
+    }
+}
+#[cfg(target_os = "windows")]
+impl Drop for PhysicalDpiGuard {
+    fn drop(&mut self) { if self.0 != 0 { unsafe { win32::SetThreadDpiAwarenessContext(self.0); } } }
+}
+
 /// Diagnostic metadata only: no window titles, typed keys, or PINs are collected.
 #[cfg(target_os = "windows")]
 pub fn input_desktop_diagnostics() -> String {
@@ -291,7 +315,9 @@ pub fn input_desktop_diagnostics() -> String {
         win32::ProcessIdToSessionId(win32::GetCurrentProcessId(), &mut session);
         let mut foreground_pid = 0;
         win32::GetWindowThreadProcessId(win32::GetForegroundWindow(), &mut foreground_pid);
-        format!("thread_desktop={thread}; input_desktop={input_name}; session={session}; foreground_pid={foreground_pid}")
+        let station = name(win32::GetProcessWindowStation());
+        let dpi = win32::GetAwarenessFromDpiAwarenessContext(win32::GetThreadDpiAwarenessContext());
+        format!("thread={thread}; input={input_name}; station={station}; session={session}; dpi={dpi}; foreground_pid={foreground_pid}")
     }
 }
 
@@ -353,6 +379,7 @@ where
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Restore and close the owned handle even on error or panic.
                 let _desktop = InputDesktopRestoreGuard::new();
+                let _dpi = PhysicalDpiGuard::new();
                 switch_to_active_input_desktop()?;
                 Ok(operation())
             })).unwrap_or_else(|_| Err("Native input operation panicked".to_string()));
@@ -372,6 +399,26 @@ static mut SERVICE_STATUS_HANDLE: win32::Handle = 0;
 #[cfg(all(test, target_os = "windows"))]
 mod native_input_tests {
     use super::*;
+
+    #[test]
+    fn dpi_scope_restores_the_callers_original_context() {
+        unsafe {
+            let before = win32::GetThreadDpiAwarenessContext();
+            {
+                let _dpi = PhysicalDpiGuard::new();
+                assert_eq!(win32::GetAwarenessFromDpiAwarenessContext(win32::GetThreadDpiAwarenessContext()), 2);
+            }
+            assert_ne!(win32::AreDpiAwarenessContextsEqual(before, win32::GetThreadDpiAwarenessContext()), 0);
+        }
+    }
+
+    #[test]
+    fn input_worker_uses_physical_pixel_context() {
+        let awareness = with_active_input_desktop(|| unsafe {
+            win32::GetAwarenessFromDpiAwarenessContext(win32::GetThreadDpiAwarenessContext())
+        }).unwrap();
+        assert_eq!(awareness, 2);
+    }
 
     #[test]
     fn input_uses_one_dedicated_thread_for_concurrent_callers() {

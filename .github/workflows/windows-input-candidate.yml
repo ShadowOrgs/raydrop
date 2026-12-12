@@ -23,12 +23,18 @@ jobs:
           workspaces: './src-tauri -> target'
       - run: npm ci
       - run: node --test scripts/remote-input.test.mjs
+      - name: Install browser input test dependency
+        run: npm install --prefix scripts/browser-input-tests --ignore-scripts --no-package-lock --no-audit --no-fund
+      - name: Browser mouse event integration tests
+        run: node --test scripts/remote-mouse-browser.test.mjs
       - name: Native packet and worker tests
         shell: pwsh
         run: |
           rustc --edition=2021 --test scripts/native-input-tests.rs -o native-input-tests.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./native-input-tests.exe
+      - name: Win32 click delivery on isolated runner desktop
+        run: ./native-input-tests.exe --exact native_delivery::click_messages_survive_host_window_state_changes --ignored
       - run: npm run tauri -- build --bundles msi
       - uses: actions/upload-artifact@v4
         with:

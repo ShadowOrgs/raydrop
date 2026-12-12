@@ -1,0 +1,5 @@
+{
+  "name": "raydrop-browser-input-tests",
+  "private": true,
+  "dependencies": { "playwright": "1.58.2" }
+}

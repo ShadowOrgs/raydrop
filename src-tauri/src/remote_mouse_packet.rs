@@ -7,6 +7,18 @@ pub struct MousePacket {
     pub data: u32,
 }
 
+pub fn desktop_bounds(displays: &[(i32, i32, i32, i32)]) -> Result<(i32, i32, i32, i32), String> {
+    if displays.is_empty() || displays.iter().any(|d| d.2 <= 0 || d.3 <= 0) {
+        return Err("No valid physical display geometry".into());
+    }
+    let left = displays.iter().map(|d| i64::from(d.0)).min().unwrap();
+    let top = displays.iter().map(|d| i64::from(d.1)).min().unwrap();
+    let right = displays.iter().map(|d| i64::from(d.0) + i64::from(d.2)).max().unwrap();
+    let bottom = displays.iter().map(|d| i64::from(d.1) + i64::from(d.3)).max().unwrap();
+    Ok((left as i32, top as i32, (right - left).try_into().map_err(|_| "Display width overflow")?,
+        (bottom - top).try_into().map_err(|_| "Display height overflow")?))
+}
+
 pub fn absolute_move(
     target: (i32, i32, i32, i32),
     desktop: (i32, i32, i32, i32),
@@ -58,6 +70,11 @@ pub fn button_packets(button: &str, action: &str, position: Option<Result<MouseP
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_is_derived_from_the_same_monitor_rectangles_as_the_target() {
+        assert_eq!(desktop_bounds(&[(-2560, 0, 2560, 1440), (0, 0, 3840, 2160)]).unwrap(), (-2560, 0, 6400, 2160));
+        assert!(desktop_bounds(&[]).is_err());
+    }
     #[test]
     fn virtual_desktop_mapping_round_trips_pixel_centres() {
         let desktop = (-2560, -1080, 6400, 3240);

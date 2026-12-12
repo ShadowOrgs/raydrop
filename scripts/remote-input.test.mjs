@@ -59,3 +59,15 @@ test('recovery is acknowledged only after a native operation succeeds', async ()
   await enqueue(true, async () => {});
   assert.deepEqual(events, ['failed', 'applied']);
 });
+
+test('a successful reset or button release cannot hide a pointer failure', async () => {
+  const events = [];
+  const enqueue = createRemotePointerQueue(() => true,
+    () => events.push('failed'), () => events.push('recovered'));
+  await enqueue(true, async () => { throw new Error('invalid pointer geometry'); });
+  await enqueue(false, async () => {}, false); // modifier/button reset
+  await enqueue(false, async () => {}, false); // button up
+  assert.deepEqual(events, ['failed']);
+  await enqueue(true, async () => {});
+  assert.deepEqual(events, ['failed', 'recovered']);
+});

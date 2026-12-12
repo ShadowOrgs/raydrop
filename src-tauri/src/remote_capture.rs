@@ -155,8 +155,8 @@ pub fn capture_screenshot_png_base64() -> Result<String, String> {
         const HALFTONE: i32 = 4;
 
         crate::win_service::with_active_input_desktop(|| unsafe {
-            let src_w = win_gdi::GetSystemMetrics(0).max(1280);
-            let src_h = win_gdi::GetSystemMetrics(1).max(720);
+            let (src_w, src_h) = crate::remote_input::get_screen_size();
+            let (src_w, src_h) = (src_w as i32, src_h as i32);
             let scale = if src_w > 1920 { 1920.0 / src_w as f32 } else { 1.0 };
             let dst_w = ((src_w as f32 * scale).round() as i32).max(2) & !1;
             let dst_h = ((src_h as f32 * scale).round() as i32).max(2) & !1;
@@ -509,6 +509,7 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
     use image::ExtendedColorType;
 
     let _desktop_restore = crate::win_service::InputDesktopRestoreGuard::new();
+    let _dpi = crate::win_service::PhysicalDpiGuard::new();
     const SRCCOPY: u32 = 0x00CC0020;
 
     let mut bgra: Vec<u8> = Vec::new();
@@ -543,8 +544,8 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
         let (src_x, src_y, src_w, src_h) = match custom_bounds {
             Some((x, y, w, h)) if w > 0 && h > 0 => (x, y, w, h),
             _ => unsafe {
-                let w = win_gdi::GetSystemMetrics(0).max(1280);
-                let h = win_gdi::GetSystemMetrics(1).max(720);
+                let (w, h) = crate::remote_input::get_screen_size();
+                let (w, h) = (w as i32, h as i32);
                 (0, 0, w, h)
             },
         };
@@ -819,8 +820,8 @@ pub fn spawn_second_screen_gdi_capture(
                 let (src_x, src_y, src_w, src_h) = match target_mon {
                     Some(m) if m.width > 0 && m.height > 0 => (m.x, m.y, m.width, m.height),
                     _ => unsafe {
-                        let w = win_gdi::GetSystemMetrics(0).max(1280);
-                        let h = win_gdi::GetSystemMetrics(1).max(720);
+                        let (w, h) = crate::remote_input::get_screen_size();
+                        let (w, h) = (w as i32, h as i32);
                         (0, 0, w, h)
                     },
                 };

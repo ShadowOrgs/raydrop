@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
+  import { installRemoteMouseEvents } from "../utils/remote-mouse-events";
   import {
     Monitor,
     Shield,
@@ -1201,17 +1202,23 @@
     };
   }
 
-  const remoteMouseButtons = new Set<number>();
-
-  function captureRemotePointer(e: PointerEvent) {
-    if (!isClientConnected || e.pointerType !== "mouse") return;
-    // Keep receiving the release even if the drag leaves the viewer window.
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  let remoteMouseController: ReturnType<typeof installRemoteMouseEvents> | null = null;
+  function remoteMouseInput(node: HTMLElement) {
+    const controller = installRemoteMouseEvents(node, {
+      allow: () => isClientConnected && !isSyntheticMouseAfterTouch(),
+      down: handleMouseDown,
+      up: handleMouseUp,
+      cancel: handleWindowBlur,
+    });
+    remoteMouseController = controller;
+    return { destroy() {
+      controller.destroy();
+      if (remoteMouseController === controller) remoteMouseController = null;
+    } };
   }
 
   function handleMouseDown(e: MouseEvent) {
     if (!isClientConnected || isSyntheticMouseAfterTouch()) return;
-    remoteMouseButtons.add(e.button);
     resumeClientAudio();
     if ($remoteSessionMode === "game") {
       showToolbar = false;
@@ -1237,7 +1244,7 @@
   function handleMouseUp(e: MouseEvent) {
     // Window-level mouseup also covers releases outside the video, including
     // toolbar/fullscreen transitions. Only release buttons pressed remotely.
-    if (!remoteMouseButtons.delete(e.button) || !isClientConnected) return;
+    if (!isClientConnected) return;
     const button =
       e.button === 0 ? "left" : e.button === 2 ? "right" : "middle";
     const coords =
@@ -1257,7 +1264,7 @@
   }
 
   function handleWindowBlur() {
-    remoteMouseButtons.clear();
+    remoteMouseController?.clear();
     if (!isClientConnected) return;
     // Release all modifiers when viewer window loses focus so Alt/Ctrl never get stuck on host
     sendInputToHost({
@@ -1622,7 +1629,6 @@
   on:keydown={handleKeyDown}
   on:keyup={handleKeyUp}
   on:blur={handleWindowBlur}
-  on:mouseup={handleMouseUp}
 />
 <svelte:document
   on:visibilitychange={() => { if (document.hidden) handleWindowBlur(); }}
@@ -2002,10 +2008,7 @@
         class="flex-1 w-full h-full flex items-center justify-center bg-black overflow-hidden relative"
         style="cursor: {hideLocalCursor || isPointerLocked ? 'none' : $remoteCursorShape};"
         on:mousemove={handleMouseMove}
-        on:pointerdown={captureRemotePointer}
-        on:pointercancel={handleWindowBlur}
-        on:lostpointercapture={() => { if (remoteMouseButtons.size) handleWindowBlur(); }}
-        on:mousedown={handleMouseDown}
+        use:remoteMouseInput
         on:wheel={handleWheel}
         on:contextmenu={handleContextMenu}
         on:touchstart={handleTouchStart}

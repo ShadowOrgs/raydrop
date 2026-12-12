@@ -58,8 +58,8 @@ unsafe fn send_mouse_packets(packets: &[crate::remote_mouse_packet::MousePacket]
 
 #[cfg(target_os = "windows")]
 unsafe fn absolute_mouse_packet(bounds: (i32, i32, i32, i32), x: f32, y: f32) -> Result<crate::remote_mouse_packet::MousePacket, String> {
-    let desktop = (win_user32::GetSystemMetrics(76), win_user32::GetSystemMetrics(77),
-        win_user32::GetSystemMetrics(78), win_user32::GetSystemMetrics(79));
+    let rectangles: Vec<_> = list_monitors().into_iter().map(|m| (m.x, m.y, m.width, m.height)).collect();
+    let desktop = crate::remote_mouse_packet::desktop_bounds(&rectangles)?;
     crate::remote_mouse_packet::absolute_move(bounds, desktop, x, y)
 }
 
@@ -407,6 +407,7 @@ unsafe extern "system" fn monitor_enum_callback(
 pub fn list_monitors() -> Vec<MonitorInfo> {
     #[cfg(target_os = "windows")]
     {
+        let _dpi = crate::win_service::PhysicalDpiGuard::new();
         let mut monitors: Vec<MonitorInfo> = Vec::new();
         unsafe {
             win_user32::EnumDisplayMonitors(
@@ -417,7 +418,8 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
             );
         }
         if monitors.is_empty() {
-            let (w, h) = get_screen_size();
+            let w = unsafe { win_user32::GetSystemMetrics(0).max(1) } as u32;
+            let h = unsafe { win_user32::GetSystemMetrics(1).max(1) } as u32;
             monitors.push(MonitorInfo {
                 index: 0,
                 name: "Display 1 (Primary)".to_string(),
@@ -979,11 +981,9 @@ pub fn set_target_monitor(monitor_index: Option<i32>) -> Result<(), String> {
 pub fn get_screen_size() -> (u32, u32) {
     #[cfg(target_os = "windows")]
     {
-        let w = unsafe { win_user32::GetSystemMetrics(0) }; // SM_CXSCREEN
-        let h = unsafe { win_user32::GetSystemMetrics(1) }; // SM_CYSCREEN
-        let width = if w > 0 { w as u32 } else { 1920 };
-        let height = if h > 0 { h as u32 } else { 1080 };
-        (width, height)
+        let monitors = list_monitors();
+        monitors.iter().find(|m| m.is_primary).or(monitors.first())
+            .map(|m| (m.width as u32, m.height as u32)).unwrap_or((0, 0))
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     { portable::primary_bounds().map(|(_, _, w, h)| (w as u32, h as u32)).unwrap_or((0, 0)) }
