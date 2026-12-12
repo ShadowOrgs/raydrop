@@ -43,7 +43,7 @@ jobs:
         run: dbus-run-session -- env WAYLAND_DISPLAY=raydrop-test XDG_SESSION_TYPE=wayland cargo test --manifest-path scripts/portable-backend-tests/Cargo.toml --locked wayland_denial_never_falls_back_to_x11_input -- --ignored
       - name: Check complete desktop application
         if: runner.os == 'macOS'
-        run: cargo check --manifest-path src-tauri/Cargo.toml --lib --locked
+        run: cargo check --manifest-path src-tauri/Cargo.toml --lib --locked --no-default-features --features desktop
       - uses: actions/setup-node@v4
         if: runner.os == 'Linux'
         with:

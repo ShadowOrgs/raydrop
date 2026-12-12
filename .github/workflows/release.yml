@@ -44,20 +44,13 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Remote desktop host isolation and native input/capture improvements.
+            Android and Linux build compatibility fixes, including Windows remote-input improvements from v1.3.10.
 
-            - Desktop host sessions now use the dedicated remote engine instead of the main UI.
-            - Improved mouse/key release recovery and desktop text quality.
-            - Added native macOS/X11 capture and input, plus a consented Wayland portal session.
-            - macOS hosting requires macOS 12.3+, Screen Recording and Accessibility permissions.
-            - Wayland hosting requires local screen-sharing and remote-control approval.
+            - Mobile builds exclude desktop-only window management APIs.
+            - Linux desktop packages use compatible PipeWire/SPA headers and target Ubuntu 24.04 or newer compatible distributions.
+            - Build validation does not establish real-device remote-session or Windows PIN behavior.
 
-            Validation: Windows build, Linux desktop check and X11 integration tests,
-            Wayland denial tests, and macOS backend cross-compilation passed locally.
-            Real-device macOS/Wayland sessions and Windows pre-login/PIN regression
-            still require verification. These changes are not a guarantee against all freezes.
-
-            The Windows MSI is available first; other platform assets appear when their builds finish.
+            Platform assets appear as their build jobs finish.
           releaseDraft: false
           prerelease: false
           args: '--bundles msi'
@@ -124,20 +117,13 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Remote desktop host isolation and native input/capture improvements.
+            Android and Linux build compatibility fixes, including Windows remote-input improvements from v1.3.10.
 
-            - Desktop host sessions now use the dedicated remote engine instead of the main UI.
-            - Improved mouse/key release recovery and desktop text quality.
-            - Added native macOS/X11 capture and input, plus a consented Wayland portal session.
-            - macOS hosting requires macOS 12.3+, Screen Recording and Accessibility permissions.
-            - Wayland hosting requires local screen-sharing and remote-control approval.
+            - Mobile builds exclude desktop-only window management APIs.
+            - Linux desktop packages use compatible PipeWire/SPA headers and target Ubuntu 24.04 or newer compatible distributions.
+            - Build validation does not establish real-device remote-session or Windows PIN behavior.
 
-            Validation: Windows build, Linux desktop check and X11 integration tests,
-            Wayland denial tests, and macOS backend cross-compilation passed locally.
-            Real-device macOS/Wayland sessions and Windows pre-login/PIN regression
-            still require verification. These changes are not a guarantee against all freezes.
-
-            The Windows MSI is available first; other platform assets appear when their builds finish.
+            Platform assets appear as their build jobs finish.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
