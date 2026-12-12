@@ -180,6 +180,11 @@ $bodyText = @"
 "@
 
 # 7. Create or Get GitHub Release
+$releaseNotesPath = Join-Path $repoRoot ".github/release-notes/$tag.md"
+if (Test-Path $releaseNotesPath) {
+    $bodyText = Read-Utf8 $releaseNotesPath
+}
+
 try {
     $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $headers -Method Get
     Write-Host "Found existing release: $($release.html_url)" -ForegroundColor Green

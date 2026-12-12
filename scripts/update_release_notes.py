@@ -3,6 +3,7 @@ import json
 import subprocess
 import urllib.request
 import sys
+from pathlib import Path
 
 def get_git_token():
     cred_proc = subprocess.Popen(
@@ -130,4 +131,8 @@ if __name__ == "__main__":
 - Restored remote keyboard and mouse input on the Windows lock screen, including PIN entry.
 - Improved Windows install, upgrade, and uninstall cleanup; the installer stops Raydrop processes and services and restarts the service after installation.
 """
+    notes_path = Path(__file__).resolve().parent.parent / ".github" / "release-notes" / f"{tag}.md"
+    if notes_path.is_file():
+        body = notes_path.read_text(encoding="utf-8")
+        title = f"Raydrop {tag}"
     update_release(tag=tag, title=title, body=body, wait_for_assets=wait_flag)
