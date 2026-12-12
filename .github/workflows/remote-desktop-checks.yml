@@ -31,7 +31,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxcb1-dev libpipewire-0.3-dev libclang-dev libwayland-dev libdbus-1-dev libegl-dev libgbm-dev libgl-dev xvfb xdotool
+          sudo apt-get install -y libxkbcommon-dev libxcb1-dev libpipewire-0.3-dev libclang-dev libwayland-dev libdbus-1-dev libegl-dev libgbm-dev libgl-dev xvfb xdotool libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libasound2-dev
+          pkg-config --atleast-version=0.3.65 libpipewire-0.3
       - name: Compile and unit test production backend
         run: cargo test --manifest-path scripts/portable-backend-tests/Cargo.toml --locked
       - name: X11 native capture and input integration
@@ -43,6 +44,24 @@ jobs:
       - name: Check complete desktop application
         if: runner.os == 'macOS'
         run: cargo check --manifest-path src-tauri/Cargo.toml --lib --locked
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 20
+          cache: npm
+      - name: Build complete Linux desktop packages
+        if: runner.os == 'Linux'
+        run: |
+          npm ci
+          npm run tauri -- build --bundles deb,appimage
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: Raydrop-Linux-validation
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
 
   windows:
     runs-on: windows-latest
