@@ -112,134 +112,8 @@ fn extract_magnet_url(args: &[String]) -> Option<String> {
     None
 }
 
-/// Keeps the main WebView "visible" (just parked off-screen) while this PC is hosting a Remote
-/// Desktop session. Hiding / minimizing the window makes WebView2 suspend rendering and JS
-/// timers, which froze the WebRTC capture pipeline running inside it.
 #[cfg(feature = "desktop")]
-pub mod host_window_guard {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    use std::sync::Mutex;
-    use tauri::{Manager, WebviewWindow};
-
-    const NONE: u8 = 0;
-    const FROM_HIDDEN: u8 = 1;
-    const FROM_MINIMIZED: u8 = 2;
-
-    static STATE: AtomicU8 = AtomicU8::new(NONE);
-    static SAVED_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
-
-    fn is_system_agent() -> bool {
-        std::env::args().any(|a| a == "--system-agent")
-    }
-
-    #[cfg(target_os = "windows")]
-    fn park(win: &WebviewWindow, mode: u8) {
-        if STATE.load(Ordering::SeqCst) != NONE {
-            return;
-        }
-        if let Ok(p) = win.outer_position() {
-            if p.x > -30000 && p.y > -30000 {
-                if let Ok(mut g) = SAVED_POS.lock() {
-                    *g = Some((p.x, p.y));
-                }
-            } else if let Ok(mut g) = SAVED_POS.lock() {
-                *g = None;
-            }
-        }
-        STATE.store(mode, Ordering::SeqCst);
-        let _ = win.set_ignore_cursor_events(true);
-        let _ = win.set_skip_taskbar(true);
-        let _ = win.unminimize();
-        let _ = win.set_position(tauri::PhysicalPosition::new(-32000, -32000));
-        let _ = win.show();
-    }
-
-    #[cfg(target_os = "windows")]
-    fn unpark_position(win: &WebviewWindow) {
-        let _ = win.set_ignore_cursor_events(false);
-        let saved = SAVED_POS.lock().ok().and_then(|g| *g);
-        match saved {
-            Some((x, y)) => {
-                let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
-            }
-            None => {
-                let _ = win.center();
-            }
-        }
-    }
-
-    /// Called on window close request. Returns true if the close was converted to "park".
-    pub fn on_close_requested(win: &WebviewWindow) -> bool {
-        #[cfg(target_os = "windows")]
-        {
-            if crate::remote_capture::is_remote_host_session_active() {
-                park(win, FROM_HIDDEN);
-                return true;
-            }
-        }
-        let _ = win;
-        false
-    }
-
-    /// Bring the main window back to the user (tray click, notification, dashboard menu).
-    pub fn restore(win: &WebviewWindow) {
-        #[cfg(target_os = "windows")]
-        {
-            if STATE.swap(NONE, Ordering::SeqCst) != NONE {
-                unpark_position(win);
-            }
-        }
-        let _ = win.set_skip_taskbar(false);
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
-
-    /// Background watcher: parks the window while hosting, restores previous state afterwards.
-    pub fn start_watchdog(app: tauri::AppHandle) {
-        #[cfg(target_os = "windows")]
-        {
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                let Some(win) = app.get_webview_window("main") else {
-                    continue;
-                };
-                let hosting = crate::remote_capture::is_remote_host_session_active();
-                let state = STATE.load(Ordering::SeqCst);
-                if hosting {
-                    if state == NONE {
-                        let hidden = !win.is_visible().unwrap_or(true);
-                        let minimized = win.is_minimized().unwrap_or(false);
-                        if hidden {
-                            park(&win, FROM_HIDDEN);
-                        } else if minimized {
-                            park(&win, FROM_MINIMIZED);
-                        }
-                    }
-                } else if state != NONE {
-                    let prev = STATE.swap(NONE, Ordering::SeqCst);
-                    unpark_position(&win);
-                    if !is_system_agent() {
-                        let _ = win.set_skip_taskbar(false);
-                    }
-                    match prev {
-                        FROM_HIDDEN => {
-                            let _ = win.hide();
-                        }
-                        FROM_MINIMIZED => {
-                            let _ = win.minimize();
-                        }
-                        _ => {}
-                    }
-                }
-            });
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = app;
-        }
-    }
-}
+pub mod host_window_guard;
 
 pub fn allocate_dynamic_port() -> u16 {
     StdTcpListener::bind("0.0.0.0:0")
@@ -680,6 +554,11 @@ pub fn run() {
             // Show & focus main window on startup (desktop only)
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "windows")]
+                crate::host_window_guard::set_remote_access_enabled(
+                    commands::remote_desktop_access_enabled(&state_for_setup.db),
+                );
+                crate::host_window_guard::install(&main_win);
                 if let Ok(win_img) =
                     tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))
                 {
@@ -689,7 +568,9 @@ pub fn run() {
                     if is_system_agent {
                         let _ = main_win.set_skip_taskbar(true);
                     }
-                    let _ = main_win.hide();
+                    if !crate::host_window_guard::on_close_requested(&main_win) {
+                        let _ = main_win.hide();
+                    }
                 } else {
                     let _ = main_win.show();
                     let _ = main_win.unminimize();
@@ -699,7 +580,6 @@ pub fn run() {
                     }
                 }
                 let win_clone = main_win.clone();
-                crate::host_window_guard::start_watchdog(handle.clone());
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
@@ -712,17 +592,23 @@ pub fn run() {
                 });
             }
 
+            #[cfg(target_os = "windows")]
+            if !is_system_agent && commands::remote_desktop_access_enabled(&state_for_setup.db) {
+                if let Err(error) = crate::host_window_guard::start_remote_engine(&handle) {
+                    tracing::warn!(%error, "Remote host WebView unavailable, using the main WebView");
+                }
+            }
+
             // Background Periodic Torrent Stats Broadcast (UI session only)
             if !is_system_agent {
             let handle_for_torrents = handle.clone();
             let state_for_torrents = state_for_setup.clone();
             tauri::async_runtime::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_millis(2000));
                 let mut recorded_completed = std::collections::HashSet::<String>::new();
                 let mut initialized = false;
                 loop {
-                    interval.tick().await;
                     let tasks = state_for_torrents.torrent_manager.list_torrents().await;
+                    let poll_delay_ms = if tasks.is_empty() { 5_000 } else { 2_000 };
                     if !initialized {
                         for task in &tasks {
                             if task.status == "completed" {
@@ -748,6 +634,7 @@ pub fn run() {
                         }
                         let _ = handle_for_torrents.emit("torrent_stats_update", &tasks);
                     }
+                    tokio::time::sleep(std::time::Duration::from_millis(poll_delay_ms)).await;
                 }
             });
 
@@ -755,11 +642,10 @@ pub fn run() {
             let handle_for_http = handle.clone();
             let state_for_http = state_for_setup.clone();
             tauri::async_runtime::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_millis(1500));
                 let mut recorded_completed = std::collections::HashSet::<String>::new();
                 loop {
-                    interval.tick().await;
                     let tasks = state_for_http.http_downloader.list_tasks().await;
+                    let poll_delay_ms = if tasks.is_empty() { 5_000 } else { 1_500 };
                     if !tasks.is_empty() {
                         for task in &tasks {
                             if task.status == "completed" && !recorded_completed.contains(&task.id) {
@@ -799,6 +685,7 @@ pub fn run() {
                         }
                         let _ = handle_for_http.emit("http_download_stats_update", &tasks);
                     }
+                    tokio::time::sleep(std::time::Duration::from_millis(poll_delay_ms)).await;
                 }
             });
             }
@@ -828,14 +715,6 @@ pub fn run() {
                     ai_cfg.mcp_auth_token.clone(),
                 );
                 crate::telegram_bot::restart_telegram_bot(handle.clone(), state_for_setup.clone());
-                #[cfg(desktop)]
-                {
-                    let handle_ytdlp = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-                        let _ = crate::media_player::ensure_ytdlp_installed(Some(&handle_ytdlp)).await;
-                    });
-                }
                 let handle_llm = handle.clone();
                 let state_llm = state_for_setup.clone();
                 tauri::async_runtime::spawn(async move {
@@ -1022,6 +901,9 @@ pub fn run() {
             commands::get_host_screen_size,
             commands::set_host_cursor_hidden,
             commands::set_remote_host_session_active,
+            commands::mark_remote_host_engine_ready,
+            commands::remote_host_engine_ready,
+            commands::minimize_remote_host_window,
             commands::get_host_monitors,
             commands::set_host_target_monitor,
             commands::get_monitor_resolutions,
@@ -1042,7 +924,7 @@ pub fn run() {
             commands::open_system_display_settings,
             commands::start_native_screen_capture,
             commands::stop_native_screen_capture,
-            commands::ack_native_screen_frame,
+            commands::next_native_screen_frame,
             commands::is_secure_desktop_active,
             commands::check_unattended_boot_service,
             commands::install_unattended_boot_service,

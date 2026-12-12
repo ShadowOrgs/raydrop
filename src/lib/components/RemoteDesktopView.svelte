@@ -54,6 +54,8 @@
     remoteErrorMessage,
     remoteLatencyMs,
     remoteStreamFps,
+    remoteVideoRecovering,
+    isolatedRemoteHostReady,
     remoteStreamMbps,
     remoteHostMonitors,
     activeMonitorIndex,
@@ -352,6 +354,9 @@
   // Svelte action to reliably attach MediaStream to video DOM element with autoplay & unfreeze handling
   function attachStream(node: HTMLVideoElement, stream: MediaStream | null) {
     node.srcObject = stream;
+    let lastPresentedAt = Date.now();
+    let lastPlaybackResetAt = 0;
+    let frameCallback: number | undefined;
 
     const playSafe = () => {
       if (node && node.srcObject) {
@@ -369,6 +374,27 @@
 
     if (stream) {
       playSafe();
+    }
+
+    // Receiving/decoding frames and presenting them in the video element are separate.
+    const onFrame = () => {
+      lastPresentedAt = Date.now();
+      frameCallback = node.requestVideoFrameCallback(onFrame);
+    };
+    let playbackWatchdog: ReturnType<typeof setInterval> | undefined;
+    if (typeof node.requestVideoFrameCallback === "function") {
+      frameCallback = node.requestVideoFrameCallback(onFrame);
+      playbackWatchdog = setInterval(() => {
+        const attached = node.srcObject;
+        const now = Date.now();
+        if (!attached || document.hidden || $remoteStreamFps <= 0
+            || now - lastPresentedAt < 4000 || now - lastPlaybackResetAt < 10000) return;
+        if (!node.getClientRects().length && document.pictureInPictureElement !== node) return;
+        lastPlaybackResetAt = now;
+        node.srcObject = null;
+        node.srcObject = attached;
+        playSafe();
+      }, 2000);
     }
 
     // Auto-resume playback if paused by browser on maximize, minimize, resize, or tab blur
@@ -402,6 +428,7 @@
     return {
       update(newStream: MediaStream | null) {
         if (node.srcObject !== newStream) {
+          lastPresentedAt = Date.now();
           node.srcObject = newStream;
         }
         if (newStream) {
@@ -409,6 +436,8 @@
         }
       },
       destroy() {
+        if (playbackWatchdog !== undefined) clearInterval(playbackWatchdog);
+        if (frameCallback !== undefined) node.cancelVideoFrameCallback(frameCallback);
         for (const t of fsResumeTimers) clearTimeout(t);
         fsResumeTimers = [];
         node.removeEventListener("pause", handlePause);
@@ -1986,6 +2015,11 @@
           style="transform: translate({panX}px, {panY}px) scale({zoomScale}); transform-origin: center center;"
           class="{isSecondDisplayFill ? 'w-full h-full object-fill' : 'max-w-full max-h-full object-contain'} pointer-events-none select-none shadow-2xl transition-transform duration-75 ease-out"
         ></video>
+        {#if $remoteVideoRecovering}
+          <div role="status" class="pointer-events-none absolute bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-lg bg-slate-950/90 px-3 py-2 text-xs text-slate-200">
+            { $remoteLatencyMs > 0 ? 'Menyambungkan ulang video...' : 'Menunggu respons kontrol dari host...' }
+          </div>
+        {/if}
         {#if zoomScale > 1.05}
           <button
             type="button"
@@ -2186,25 +2220,30 @@
             class="px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer {$remoteSessionMode === 'game'
               ? 'bg-purple-500/25 text-purple-300 border border-purple-500/40'
               : 'text-slate-400 hover:text-white border border-transparent'}"
-            title="Game Mode: 60 FPS GPU capture, 35 Mbps & Virtual Xbox 360 Gamepad"
+            title="Game Mode: relative mouse input and virtual Xbox 360 gamepad"
           >
             <Gamepad2 class="w-3 h-3" />
-            <span>Game Mode (60 FPS)</span>
+            <span>Game Mode</span>
           </button>
         </div>
 
-        <!-- GPU DXGI Capture Toggle -->
-        <button
+        {#if $isolatedRemoteHostReady}
+          <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold border bg-slate-900 text-slate-400 border-slate-700/80">
+            Native Windows Capture
+          </span>
+        {:else}
+          <button
           type="button"
           on:click={() => remotePreferGpuCapture.update((v) => !v)}
           class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition cursor-pointer flex items-center gap-1.5 {$remotePreferGpuCapture
             ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
             : 'bg-slate-900 text-slate-400 border-slate-700/80 hover:text-white'}"
-          title="Optional: use Browser DisplayMedia screen picker (60fps) instead of automatic Zero-Prompt Rust DXGI capture"
+          title="Use the browser screen picker instead of native Windows capture"
         >
           <span class="w-1.5 h-1.5 rounded-full {$remotePreferGpuCapture ? 'bg-amber-400' : 'bg-emerald-400'}"></span>
-          <span>{$remotePreferGpuCapture ? "Browser Picker: ON" : "Auto DXGI (Zero-Prompt)"}</span>
-        </button>
+          <span>{$remotePreferGpuCapture ? "Browser Picker: ON" : "Native Windows Capture"}</span>
+          </button>
+        {/if}
 
         <!-- Host Ready / Disabled Badge -->
         <button

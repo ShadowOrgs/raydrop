@@ -463,13 +463,25 @@
     }
   }
 
-  // Update relative time strings every 15 seconds
-  const tickerInterval = setInterval(() => {
-    relativeTimeTicker += 1;
-  }, 15000);
+  let chatPageVisible = typeof document !== "undefined" && !document.hidden;
+  let tickerInterval: ReturnType<typeof setInterval> | null = null;
+
+  function updateRelativeTimePolling(visible: boolean) {
+    if (visible && tickerInterval === null) {
+      relativeTimeTicker += 1;
+      tickerInterval = setInterval(() => {
+        relativeTimeTicker += 1;
+      }, 15000);
+    } else if (!visible && tickerInterval !== null) {
+      clearInterval(tickerInterval);
+      tickerInterval = null;
+    }
+  }
+
+  $: updateRelativeTimePolling($activeMainTab === "chat" && chatPageVisible);
 
   onDestroy(() => {
-    clearInterval(tickerInterval);
+    updateRelativeTimePolling(false);
     cancelVoiceRecording();
     window.removeEventListener("paste", handleGlobalPaste);
   });
@@ -1597,6 +1609,8 @@
     }
   }
 </script>
+
+<svelte:document on:visibilitychange={() => (chatPageVisible = !document.hidden)} />
 
 <div
   class="flex h-full w-full bg-slate-900/40 border border-slate-800/80 rounded-2xl overflow-hidden backdrop-blur-xl"

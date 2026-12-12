@@ -1,9 +1,25 @@
 import { writable, get } from 'svelte/store';
 import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
+import { invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
 import { raydropApi, type RemoteDesktopSettings } from '../utils/tauri-ipc';
 import { appSettings } from './state';
 import { contacts } from './contacts';
 import { playAppSound } from './presence';
+
+let engineTurnServer: RTCIceServer | null = null;
+
+function readCustomTurn(): RTCIceServer | null {
+  try {
+    const urls = localStorage.getItem('raydrop_custom_turn_url')?.trim();
+    if (!urls) return null;
+    const username = localStorage.getItem('raydrop_custom_turn_user')?.trim();
+    const credential = localStorage.getItem('raydrop_custom_turn_pass')?.trim();
+    return { urls, ...(username ? { username } : {}), ...(credential ? { credential } : {}) };
+  } catch {
+    return null;
+  }
+}
 
 // ICE Servers for WebRTC peer connection (Raydrop coturn on :3479 + live public STUN + optional custom TURN)
 function getIceConfig(): RTCConfiguration {
@@ -24,20 +40,8 @@ function getIceConfig(): RTCConfiguration {
       credential: 'raydrop_turn_2026',
     },
   ];
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const turnUrl = localStorage.getItem('raydrop_custom_turn_url')?.trim();
-      const turnUser = localStorage.getItem('raydrop_custom_turn_user')?.trim();
-      const turnPass = localStorage.getItem('raydrop_custom_turn_pass')?.trim();
-      if (turnUrl) {
-        iceServers.unshift({
-          urls: turnUrl,
-          ...(turnUser ? { username: turnUser } : {}),
-          ...(turnPass ? { credential: turnPass } : {}),
-        });
-      }
-    }
-  } catch {}
+  const customTurn = remoteHostEngineRuntime ? engineTurnServer : readCustomTurn();
+  if (customTurn) iceServers.unshift(customTurn);
   return {
     iceServers,
     iceCandidatePoolSize: 4,
@@ -86,6 +90,7 @@ export const remoteConnectionStatus = writable<
 export const remoteErrorMessage = writable<string | null>(null);
 export const remoteLatencyMs = writable<number>(0);
 export const remoteStreamFps = writable<number>(0);
+export const remoteVideoRecovering = writable(false);
 export const remoteStreamMbps = writable<number>(0);
 export const remoteQualityMode = writable<'60fps' | 'balanced' | 'low_bandwidth'>('60fps');
 export const remoteHostMonitors = writable<
@@ -98,6 +103,116 @@ export const remoteSessionMode = writable<'desktop' | 'game'>('desktop');
 export const activeGamepadCount = writable<number>(0);
 export const remoteDebugInfo = writable<string>('');
 export const remoteInputWarning = writable<string | null>(null);
+export const isolatedRemoteHostReady = writable(false);
+
+type RemoteHostState = {
+  session: RemoteSessionInfo | null;
+  auth: RemoteAuthRequest | null;
+  sharing: boolean;
+  status: 'idle' | 'connecting' | 'verifying_pin' | 'connected' | 'disconnected' | 'error';
+  error: string | null;
+};
+
+type RemoteHostAction =
+  | { type: 'approve' | 'reject'; sessionId: string }
+  | { type: 'disconnect' | 'start-capture' | 'stop-capture' }
+  | { type: 'sync'; alias: string; turn: RTCIceServer | null };
+
+let remoteHostEngineRuntime = false;
+let engineHostAlias = '';
+let isolatedHostState: RemoteHostState | null = null;
+
+function sendHostEngineAction(action: RemoteHostAction) {
+  return emit('remote_host_engine_action', action);
+}
+
+function applyIsolatedHostState(state: RemoteHostState) {
+  isolatedHostState = state;
+  const session = get(activeRemoteSession);
+  pendingRemoteAuthRequest.set(state.auth);
+  isHostSharingScreen.set(state.sharing);
+  if (session?.isClient || (!session?.isHost && !state.session)) return;
+  activeRemoteSession.set(state.session);
+  remoteConnectionStatus.set(state.status);
+  remoteErrorMessage.set(state.error);
+}
+
+function connectToHostEngine() {
+  const sync = () => sendHostEngineAction({
+    type: 'sync', alias: get(appSettings).alias_name, turn: readCustomTurn(),
+  }).catch(() => {});
+  const ready = () => {
+    isolatedRemoteHostReady.set(true);
+    void sync();
+  };
+  void raydropApi.listenEvent<RemoteHostState>('remote_host_engine_state', applyIsolatedHostState);
+  void raydropApi.listenEvent('remote_host_engine_unavailable', () => {
+    applyIsolatedHostState({
+      session: null, auth: null, sharing: false, status: 'disconnected',
+      error: 'Windows Remote Desktop host process stopped. A new connection can use the main window.',
+    });
+    isolatedRemoteHostReady.set(false);
+  });
+  void raydropApi.listenEvent('remote_host_engine_ready', ready).then(async () => {
+    if (await invoke<boolean>('remote_host_engine_ready')) ready();
+  }).catch(() => {});
+  window.addEventListener('storage', (event) => {
+    if (get(isolatedRemoteHostReady) && event.key?.startsWith('raydrop_custom_turn_')) void sync();
+  });
+  let alias = get(appSettings).alias_name;
+  appSettings.subscribe((settings) => {
+    if (settings.alias_name === alias) return;
+    alias = settings.alias_name;
+    if (get(isolatedRemoteHostReady)) void sync();
+  });
+}
+
+export async function startRemoteHostEngine() {
+  if (getCurrentWindow().label !== 'remote-engine') return;
+  remoteHostEngineRuntime = true;
+  let publishScheduled = false;
+  const publish = () => {
+    if (publishScheduled) return;
+    publishScheduled = true;
+    queueMicrotask(() => {
+      publishScheduled = false;
+      void emit<RemoteHostState>('remote_host_engine_state', {
+        session: get(activeRemoteSession), auth: get(pendingRemoteAuthRequest),
+        sharing: get(isHostSharingScreen), status: get(remoteConnectionStatus), error: get(remoteErrorMessage),
+      }).catch(() => {});
+    });
+  };
+  await raydropApi.listenEvent<RemoteHostAction>('remote_host_engine_action', (action) => {
+    switch (action.type) {
+      case 'sync':
+        engineHostAlias = action.alias || '';
+        engineTurnServer = action.turn;
+        publish();
+        break;
+      case 'approve':
+        if (get(pendingRemoteAuthRequest)?.sessionId === action.sessionId) void acceptPendingRemoteRequest();
+        break;
+      case 'reject':
+        if (get(pendingRemoteAuthRequest)?.sessionId === action.sessionId) rejectPendingRemoteRequest();
+        break;
+      case 'disconnect': disconnectRemoteSession(); break;
+      case 'stop-capture':
+        if (get(activeRemoteSession)?.isHost || pendingHostSession) disconnectRemoteSession();
+        else stopHostScreenCapture();
+        break;
+      case 'start-capture': void startHostScreenCapture(); break;
+    }
+  });
+  await initRemoteDesktopListener();
+  activeRemoteSession.subscribe(publish);
+  pendingRemoteAuthRequest.subscribe(publish);
+  isHostSharingScreen.subscribe(publish);
+  remoteConnectionStatus.subscribe(publish);
+  remoteErrorMessage.subscribe(publish);
+  while (!(await invoke<boolean>('mark_remote_host_engine_ready'))) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
 
 let activePeerConnection: RTCPeerConnection | null = null;
 let activeDataChannel: RTCDataChannel | null = null;
@@ -108,19 +223,36 @@ let authRetryTimer: any = null;
 let pendingIceCandidates: RTCIceCandidateInit[] = [];
 let isListenerInitialized = false;
 let authTimeoutTimer: any = null;
-let authRetryTimer2: any = null;
 let offerWaitTimer: any = null;
 let iceWatchdogTimer: any = null;
+let peerDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let lastRemoteInputWarningAt = 0;
 const recentSignalKeys = new Set<string>();
 const seenIceCandidates = new Set<string>();
+const hostAuthReplies = new Map<string, { type: string; reason?: string; hostAlias?: string }>();
+const hostVideoOffers = new Map<string, RTCSessionDescriptionInit>();
+let pendingHostSession: RemoteSessionInfo | null = null;
+let nativeHostActive: boolean | null = null;
+let nativeHostActivity = Promise.resolve();
+
+function syncNativeHostActivity(): Promise<void> {
+  const active = !!pendingHostSession || !!get(activeRemoteSession)?.isHost;
+  if (active === nativeHostActive) return nativeHostActivity;
+  nativeHostActive = active;
+  nativeHostActivity = nativeHostActivity.then(() => raydropApi.setRemoteHostSessionActive(active))
+    .catch((error) => {
+      if (nativeHostActive === active) nativeHostActive = null;
+      console.warn('Failed to notify native host-window guard:', error);
+    });
+  return nativeHostActivity;
+}
 
 function isDuplicateSignal(sessionId: string, type: string): boolean {
   if (type === 'remote_webrtc_candidate') return false;
   const key = `${sessionId}:${type}`;
   if (recentSignalKeys.has(key)) return true;
   recentSignalKeys.add(key);
-  setTimeout(() => recentSignalKeys.delete(key), 30_000);
+  setTimeout(() => recentSignalKeys.delete(key), 60_000);
   return false;
 }
 
@@ -132,10 +264,6 @@ function clearAuthTimer() {
   if (authRetryTimer) {
     clearTimeout(authRetryTimer);
     authRetryTimer = null;
-  }
-  if (authRetryTimer2) {
-    clearTimeout(authRetryTimer2);
-    authRetryTimer2 = null;
   }
   if (offerWaitTimer) {
     clearTimeout(offerWaitTimer);
@@ -170,6 +298,19 @@ export async function saveRemoteDesktopSettings(enabled: boolean, pin: string, u
 
 // Send remote signal via LAN TCP or WAN relay
 function sendRemoteSignal(targetDeviceId: string, sessionId: string, payload: any) {
+  const key = `${targetDeviceId}:${sessionId}`;
+  if (payload.type === 'remote_webrtc_offer') {
+    hostVideoOffers.set(key, payload.sdp);
+    setTimeout(() => {
+      if (hostVideoOffers.get(key) === payload.sdp) hostVideoOffers.delete(key);
+    }, 60_000);
+  }
+  if (payload.type === 'remote_auth_accepted' || payload.type === 'remote_auth_rejected') {
+    hostAuthReplies.set(key, payload);
+    setTimeout(() => {
+      if (hostAuthReplies.get(key) === payload) hostAuthReplies.delete(key);
+    }, 60_000);
+  }
   raydropApi
     .sendMeetingSignal(targetDeviceId, `remote:${sessionId}`, payload)
     .catch((err) => {
@@ -181,35 +322,53 @@ function sendRemoteSignal(targetDeviceId: string, sessionId: string, payload: an
 }
 
 // ----------------- Global Remote Signal Listener -----------------
-export function initRemoteDesktopListener() {
+export async function initRemoteDesktopListener() {
   if (isListenerInitialized) return;
   isListenerInitialized = true;
+  if (!remoteHostEngineRuntime) connectToHostEngine();
 
   // Tell the native side whenever this PC is hosting a remote session so closing /
   // minimizing the window never suspends the WebView that runs the WebRTC pipeline.
-  let lastHostFlag: boolean | null = null;
-  activeRemoteSession.subscribe((s) => {
-    const isHosting = !!(s && s.isHost);
-    if (isHosting === lastHostFlag) return;
-    lastHostFlag = isHosting;
-    raydropApi.setRemoteHostSessionActive(isHosting).catch((error) => {
-      console.warn('Failed to notify native host-window guard:', error);
-    });
+  activeRemoteSession.subscribe(() => {
+    if (remoteHostEngineRuntime || !get(isolatedRemoteHostReady)) void syncNativeHostActivity();
   });
 
-  raydropApi.listenEvent<{
+  await raydropApi.listenEvent<{
     from_device_id: string;
     session_id: string;
     payload: any;
-  }>('meeting_signal_received', async (event) => {
+  }>(remoteHostEngineRuntime ? 'remote_host_engine_signal' : 'meeting_signal_received', async (event) => {
     const { from_device_id, session_id, payload } = event;
     if (!session_id || !session_id.startsWith('remote:') || !payload) return;
 
     const rawSessionId = session_id.replace(/^remote:/, '');
     const currentSession = get(activeRemoteSession);
+    if (!remoteHostEngineRuntime && get(isolatedRemoteHostReady) && currentSession?.isHost) return;
+
+    if (payload.type === 'remote_video_stalled') {
+      if (currentSession?.isHost && currentSession.sessionId === rawSessionId
+          && currentSession.peerDeviceId === from_device_id && activeVideoSender) {
+        await recoverStalledHostVideo(activeVideoSender);
+      }
+      return;
+    }
 
     // Deduplicate dual-path (WAN Relay + LAN TCP) signaling packets
-    if (isDuplicateSignal(rawSessionId, payload.type)) {
+    if (isDuplicateSignal(`${from_device_id}:${rawSessionId}`, payload.type)) {
+      if (payload.type === 'remote_request_auth') {
+        const key = `${from_device_id}:${rawSessionId}`;
+        const reply = hostAuthReplies.get(key);
+        if (reply) sendRemoteSignal(from_device_id, rawSessionId, reply);
+        const offer = hostVideoOffers.get(key);
+        if (offer && currentSession?.isHost && currentSession.sessionId === rawSessionId
+            && currentSession.peerDeviceId === from_device_id) {
+          const local = activePeerConnection?.localDescription;
+          sendRemoteSignal(from_device_id, rawSessionId, {
+            type: 'remote_webrtc_offer',
+            sdp: local?.type === 'offer' ? { type: local.type, sdp: local.sdp } : offer,
+          });
+        }
+      }
       return;
     }
 
@@ -221,7 +380,8 @@ export function initRemoteDesktopListener() {
 
     // 2. Client receives authentication rejection
     if (payload.type === 'remote_auth_rejected') {
-      if (currentSession && currentSession.sessionId !== rawSessionId) return;
+      if (!currentSession?.isClient || currentSession.sessionId !== rawSessionId
+          || currentSession.peerDeviceId !== from_device_id) return;
       clearAuthTimer();
       cleanupPeerConnection();
       activeRemoteSession.set(null);
@@ -232,8 +392,8 @@ export function initRemoteDesktopListener() {
 
     // 3. Client receives authentication acceptance -> awaiting WebRTC offer
     if (payload.type === 'remote_auth_accepted') {
-      if (!currentSession || currentSession.sessionId !== rawSessionId) return;
-      clearAuthTimer();
+      if (!currentSession?.isClient || currentSession.sessionId !== rawSessionId
+          || currentSession.peerDeviceId !== from_device_id) return;
       // Guard against dual-path out-of-order delivery: if offer/track already arrived and set 'connected', don't revert to 'connecting'
       if (get(remoteConnectionStatus) !== 'connected' && !activePeerConnection?.remoteDescription) {
         remoteDebugInfo.set('Auth accepted, waiting for host video offer...');
@@ -245,6 +405,7 @@ export function initRemoteDesktopListener() {
             get(remoteConnectionStatus) === 'connecting' &&
             !activePeerConnection?.remoteDescription
           ) {
+            sendRemoteSignal(from_device_id, rawSessionId, { type: 'remote_session_ended' });
             cleanupPeerConnection();
             activeRemoteSession.set(null);
             remoteConnectionStatus.set('error');
@@ -257,11 +418,14 @@ export function initRemoteDesktopListener() {
 
     // 4. Client receives WebRTC offer from host
     if (payload.type === 'remote_webrtc_offer') {
-      if (currentSession && currentSession.sessionId !== rawSessionId) return;
+      if (!currentSession?.isClient || currentSession.sessionId !== rawSessionId
+          || currentSession.peerDeviceId !== from_device_id) return;
       clearAuthTimer();
       try {
         await handleIncomingOffer(from_device_id, rawSessionId, payload.sdp);
       } catch (err: any) {
+        const session = get(activeRemoteSession);
+        if (session?.sessionId !== rawSessionId || session.peerDeviceId !== from_device_id) return;
         console.error('Failed to handle remote WebRTC offer:', err);
         cleanupPeerConnection();
         activeRemoteSession.set(null);
@@ -273,7 +437,8 @@ export function initRemoteDesktopListener() {
 
     // 5. Host receives WebRTC answer from client
     if (payload.type === 'remote_webrtc_answer') {
-      if (currentSession && currentSession.sessionId !== rawSessionId) return;
+      if (!currentSession?.isHost || currentSession.sessionId !== rawSessionId
+          || currentSession.peerDeviceId !== from_device_id) return;
       try {
         await handleIncomingAnswer(payload.sdp);
       } catch (err: any) {
@@ -284,7 +449,8 @@ export function initRemoteDesktopListener() {
 
     // 6. ICE candidate exchange
     if (payload.type === 'remote_webrtc_candidate') {
-      if (currentSession && currentSession.sessionId !== rawSessionId) return;
+      const session = currentSession ?? pendingHostSession;
+      if (!session || session.sessionId !== rawSessionId || session.peerDeviceId !== from_device_id) return;
       const candKey = `${rawSessionId}:${payload.candidate?.candidate || ''}:${payload.candidate?.sdpMid || ''}:${payload.candidate?.sdpMLineIndex ?? ''}`;
       if (seenIceCandidates.has(candKey)) return;
       seenIceCandidates.add(candKey);
@@ -294,8 +460,10 @@ export function initRemoteDesktopListener() {
 
     // 7. Session terminated by peer (only if it matches the currently active session)
     if (payload.type === 'remote_session_ended') {
-      if (currentSession && currentSession.sessionId === rawSessionId) {
-        disconnectRemoteSession();
+      const session = currentSession ?? pendingHostSession;
+      if (session?.sessionId === rawSessionId && session.peerDeviceId === from_device_id) {
+        const reason = typeof payload.reason === 'string' ? payload.reason.slice(0, 300) : undefined;
+        endRemoteSession(reason, false);
       }
       return;
     }
@@ -329,6 +497,7 @@ export function initRemoteDesktopListener() {
       } catch (_) { }
     }
   });
+  await getCurrentWindow().listen('remote_host_window_layout_changed', checkHostVideoAfterLayout);
 }
 
 // ----------------- Host Handling Logic -----------------
@@ -364,228 +533,113 @@ export function stopBackgroundKeepAlive() {
 
 let nativeCanvasEl: HTMLCanvasElement | null = null;
 let nativeCanvasCtx: CanvasRenderingContext2D | null = null;
-let isNativeFrameListenerSet = false;
-let pendingFrameDraw = false;
-let pendingFrameStartedAt = 0;
 let nativeTrackGenerator: any = null;
-let nativeTrackWriter: WritableStreamDefaultWriter<any> | null = null;
-let lastNativeBitmap: ImageBitmap | null = null;
-let nativeKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
+let nativeTrackWriter: WritableStreamDefaultWriter<VideoFrame> | null = null;
 let nativeTrackGeneration = 0;
 let nativeFrameWritePending = false;
+let nativeFrameWriteStartedAt = 0;
+let lastNativeFrameAt = 0;
+let nativeCaptureCommand = Promise.resolve();
+let captureLifecycle = 0;
 
-function clearNativeKeepAliveTimer() {
-  if (nativeKeepAliveTimer !== null) {
-    clearInterval(nativeKeepAliveTimer);
-    nativeKeepAliveTimer = null;
+function queueNativeCapture(operation: () => Promise<void>): Promise<void> {
+  const next = nativeCaptureCommand.catch(() => {}).then(operation);
+  nativeCaptureCommand = next;
+  return next;
+}
+
+const pauseCapturePull = () => new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+async function pullNativeFrames(
+  captureGeneration: number,
+  current: () => boolean,
+  writer: WritableStreamDefaultWriter<VideoFrame> | null,
+) {
+  let after = 0;
+  while (current()) {
+    try {
+      const packet = await raydropApi.nextNativeScreenFrame(captureGeneration, after);
+      if (!current()) return;
+      if (packet.byteLength <= 4) {
+        await pauseCapturePull();
+        continue;
+      }
+      after = new DataView(packet).getUint32(0, true);
+      if (writer && (nativeFrameWritePending || (writer.desiredSize ?? 0) <= 0)) continue;
+
+      const bitmap = await createImageBitmap(new Blob([packet.slice(4)], { type: 'image/jpeg' }));
+      try {
+        if (!current()) return;
+        lastNativeFrameAt = Date.now();
+        if (writer) {
+          const frame = new VideoFrame(bitmap, { timestamp: performance.now() * 1000 });
+          nativeFrameWritePending = true;
+          nativeFrameWriteStartedAt = Date.now();
+          void writer.write(frame).catch(() => {}).finally(() => {
+            frame.close();
+            if (current()) nativeFrameWritePending = false;
+          });
+        } else if (nativeCanvasEl && nativeCanvasCtx) {
+          if (nativeCanvasEl.width !== bitmap.width || nativeCanvasEl.height !== bitmap.height) {
+            nativeCanvasEl.width = bitmap.width;
+            nativeCanvasEl.height = bitmap.height;
+            nativeCanvasCtx.imageSmoothingEnabled = false;
+          }
+          nativeCanvasCtx.drawImage(bitmap, 0, 0);
+        }
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      await pauseCapturePull();
+    }
   }
 }
 
-async function startNativeCanvasStream(): Promise<MediaStream | null> {
+async function startNativeCanvasStream(isCurrent = () => true): Promise<MediaStream | null> {
   try {
-    clearNativeKeepAliveTimer();
     const generation = ++nativeTrackGeneration;
+    const current = () => isCurrent() && generation === nativeTrackGeneration;
     nativeFrameWritePending = false;
+    nativeFrameWriteStartedAt = 0;
+
     const GeneratorCtor = (window as any).MediaStreamTrackGenerator;
     const useTrackGenerator =
-      typeof GeneratorCtor === 'function' && typeof (window as any).VideoFrame === 'function';
+      typeof GeneratorCtor === 'function' && typeof VideoFrame === 'function';
 
     if (useTrackGenerator) {
-      if (nativeTrackWriter) {
-        try { nativeTrackWriter.abort().catch(() => { }); } catch (_) { }
-        nativeTrackWriter = null;
-      }
-      if (nativeTrackGenerator) {
-        try { nativeTrackGenerator.stop(); } catch (_) { }
-        nativeTrackGenerator = null;
-      }
+      void nativeTrackWriter?.abort().catch(() => {});
+      nativeTrackGenerator?.stop();
       nativeTrackGenerator = new GeneratorCtor({ kind: 'video' });
       nativeTrackWriter = nativeTrackGenerator.writable.getWriter();
     } else if (!nativeCanvasEl) {
-      let initW = 1600;
-      let initH = 900;
-      try {
-        const [sw, sh] = await raydropApi.getHostScreenSize();
-        if (sw > 0 && sh > 0) {
-          const scale = sw > 1600 ? 1600 / sw : 1;
-          initW = Math.max(2, Math.round(sw * scale) & ~1);
-          initH = Math.max(2, Math.round(sh * scale) & ~1);
-        }
-      } catch (_) {}
+      const [sw, sh] = await raydropApi.getHostScreenSize().catch(() => [1600, 900]);
+      if (!current()) return null;
+      const scale = sw > 1600 ? 1600 / sw : 1;
       nativeCanvasEl = document.createElement('canvas');
-      nativeCanvasEl.width = initW;
-      nativeCanvasEl.height = initH;
+      nativeCanvasEl.width = Math.max(2, Math.round(sw * scale) & ~1);
+      nativeCanvasEl.height = Math.max(2, Math.round(sh * scale) & ~1);
       nativeCanvasEl.style.cssText =
         'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0.001;pointer-events:none;';
       document.body.appendChild(nativeCanvasEl);
       nativeCanvasCtx = nativeCanvasEl.getContext('2d', { alpha: false });
-      if (nativeCanvasCtx) {
-        nativeCanvasCtx.imageSmoothingEnabled = false;
-        nativeCanvasCtx.fillStyle = '#000000';
-        nativeCanvasCtx.fillRect(0, 0, initW, initH);
-      }
-    } else if (!nativeCanvasCtx) {
-      nativeCanvasCtx = nativeCanvasEl.getContext('2d', { alpha: false });
+      if (!nativeCanvasCtx) return null;
+      nativeCanvasCtx.imageSmoothingEnabled = false;
     }
 
-    if (!isNativeFrameListenerSet) {
-      isNativeFrameListenerSet = true;
-      await raydropApi.listenEvent<string>('host_screen_frame', async (b64) => {
-        const frameGeneration = nativeTrackGeneration;
-        if (pendingFrameDraw && Date.now() - pendingFrameStartedAt > 250) {
-          pendingFrameDraw = false;
-        }
-        if ((!nativeTrackWriter && !nativeCanvasEl) || pendingFrameDraw || nativeFrameWritePending || !b64) {
-          raydropApi.ackNativeScreenFrame().catch(() => { });
-          return;
-        }
-        pendingFrameDraw = true;
-        pendingFrameStartedAt = Date.now();
-
-        if (nativeTrackWriter && typeof (window as any).VideoFrame === 'function') {
-          const writer = nativeTrackWriter;
-          try {
-            const mime = b64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
-            const binStr = atob(b64);
-            const bytes = new Uint8Array(binStr.length);
-            for (let i = 0; i < binStr.length; i++) {
-              bytes[i] = binStr.charCodeAt(i);
-            }
-            const blob = new Blob([bytes], { type: mime });
-            const bmp = await createImageBitmap(blob);
-            if (frameGeneration !== nativeTrackGeneration || writer !== nativeTrackWriter) {
-              bmp.close();
-              return;
-            }
-            if (lastNativeBitmap) {
-              try { lastNativeBitmap.close(); } catch (_) { }
-            }
-            lastNativeBitmap = bmp;
-            if (writer.desiredSize !== null && writer.desiredSize > 0 && !nativeFrameWritePending) {
-              const vf = new (window as any).VideoFrame(bmp, { timestamp: performance.now() * 1000 });
-              nativeFrameWritePending = true;
-              try {
-                writer.write(vf).catch(() => { }).finally(() => {
-                  vf.close();
-                  if (frameGeneration === nativeTrackGeneration) {
-                    nativeFrameWritePending = false;
-                  }
-                });
-              } catch (error) {
-                nativeFrameWritePending = false;
-                vf.close();
-                throw error;
-              }
-            }
-          } catch (_) {
-            // fallback handled on next frame
-          } finally {
-            pendingFrameDraw = false;
-            raydropApi.ackNativeScreenFrame().catch(() => { });
-          }
-          return;
-        }
-
-        const img = new Image();
-        img.onload = () => {
-          if (nativeCanvasEl) {
-            if (nativeCanvasEl.width !== img.width || nativeCanvasEl.height !== img.height) {
-              nativeCanvasEl.width = img.width;
-              nativeCanvasEl.height = img.height;
-              nativeCanvasCtx = nativeCanvasEl.getContext('2d', { alpha: false });
-              if (nativeCanvasCtx) {
-                nativeCanvasCtx.imageSmoothingEnabled = false;
-              }
-            }
-            if (nativeCanvasCtx) {
-              nativeCanvasCtx.drawImage(img, 0, 0);
-            }
-          }
-          img.onload = null;
-          img.onerror = null;
-          img.src = '';
-          pendingFrameDraw = false;
-          raydropApi.ackNativeScreenFrame().catch(() => { });
-        };
-        img.onerror = () => {
-          img.onload = null;
-          img.onerror = null;
-          img.src = '';
-          pendingFrameDraw = false;
-          raydropApi.ackNativeScreenFrame().catch(() => { });
-        };
-        img.src = (b64.startsWith('iVBOR') ? 'data:image/png;base64,' : 'data:image/jpeg;base64,') + b64;
-      });
-    }
-
-    pendingFrameDraw = false;
-    pendingFrameStartedAt = 0;
-    await raydropApi.stopNativeScreenCapture().catch(() => { });
-    await raydropApi.startNativeScreenCapture();
-
-    if (useTrackGenerator && nativeTrackGenerator) {
-      const stream = new MediaStream([nativeTrackGenerator]);
-      const writer = nativeTrackWriter;
-      const track = nativeTrackGenerator;
-      const keepAliveTimer = setInterval(() => {
-        if (
-          generation !== nativeTrackGeneration ||
-          !writer ||
-          writer !== nativeTrackWriter ||
-          track !== nativeTrackGenerator ||
-          track.readyState === 'ended'
-        ) {
-          clearInterval(keepAliveTimer);
-          if (nativeKeepAliveTimer === keepAliveTimer) {
-            nativeKeepAliveTimer = null;
-          }
-          return;
-        }
-        if (
-          pendingFrameDraw ||
-          nativeFrameWritePending ||
-          !lastNativeBitmap ||
-          writer.desiredSize === null ||
-          writer.desiredSize <= 0
-        ) return;
-        try {
-          const vf = new (window as any).VideoFrame(lastNativeBitmap, { timestamp: performance.now() * 1000 });
-          nativeFrameWritePending = true;
-          try {
-            writer.write(vf).catch(() => { }).finally(() => {
-              vf.close();
-              if (generation === nativeTrackGeneration) {
-                nativeFrameWritePending = false;
-              }
-            });
-          } catch (_) {
-            nativeFrameWritePending = false;
-            vf.close();
-            throw _;
-          }
-        } catch (_) {}
-      }, 750);
-      nativeKeepAliveTimer = keepAliveTimer;
-      return stream;
-    }
-
-    const stream = nativeCanvasEl!.captureStream(30);
-    // Keep canvas stream alive during static desktop frames without burning encoder CPU
-    const keepAliveTimer = setInterval(() => {
-      if (!nativeCanvasEl || !nativeCanvasCtx || pendingFrameDraw || nativeCanvasEl.width === 0) return;
-      if (stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
-        clearInterval(keepAliveTimer);
-        if (nativeKeepAliveTimer === keepAliveTimer) {
-          nativeKeepAliveTimer = null;
-        }
-        return;
-      }
-      nativeCanvasCtx.drawImage(nativeCanvasEl, 0, 0);
-    }, 750);
-    nativeKeepAliveTimer = keepAliveTimer;
+    let captureGeneration: number | undefined;
+    await queueNativeCapture(async () => {
+      if (current()) captureGeneration = await raydropApi.startNativeScreenCapture();
+    });
+    if (!current() || captureGeneration === undefined) return null;
+    const stream = useTrackGenerator
+      ? new MediaStream([nativeTrackGenerator])
+      : nativeCanvasEl!.captureStream(30);
+    lastNativeFrameAt = Date.now();
+    void pullNativeFrames(captureGeneration, current, useTrackGenerator ? nativeTrackWriter : null);
     return stream;
   } catch (err) {
-    console.warn('Native zero-prompt screen capture unavailable, falling back to browser picker:', err);
+    console.warn('Native zero-prompt screen capture unavailable:', err);
     return null;
   }
 }
@@ -595,56 +649,109 @@ let monitorOverrideNative = false;
 let secureDesktopWatchdog: any = null;
 let switchingCaptureSource = false;
 
+async function replaceHostCaptureWithNative(sender: RTCRtpSender) {
+  if (switchingCaptureSource || sender !== activeVideoSender) return;
+  const lifecycle = captureLifecycle;
+  const current = () => lifecycle === captureLifecycle && sender === activeVideoSender;
+  switchingCaptureSource = true;
+  const oldStream = get(hostScreenStream);
+  // A generator can end when its writer is aborted. That is part of recovery.
+  if (!hostUsingDisplayMedia && sender.track) sender.track.onended = null;
+  try {
+    const stream = await startNativeCanvasStream(current);
+    const track = stream?.getVideoTracks()[0];
+    if (!current() || !stream || !track) return;
+    track.contentHint = 'text';
+    await sender.replaceTrack(track);
+    if (!current()) {
+      track.stop();
+      return;
+    }
+    hostUsingDisplayMedia = false;
+    track.onended = () => {
+      if (sender.track === track) void recoverStalledHostVideo(sender);
+    };
+    hostScreenStream.set(stream);
+    oldStream?.getTracks().forEach((oldTrack) => {
+      oldTrack.onended = null;
+      oldTrack.stop();
+    });
+  } catch (error) {
+    if (current()) {
+      console.warn('Could not recover remote desktop video:', error);
+    }
+  } finally {
+    if (current()) switchingCaptureSource = false;
+  }
+}
+
+let hostLayoutCheck = 0;
+let lastHostVideoRecoveryAt = 0;
+
+async function recoverStalledHostVideo(sender: RTCRtpSender) {
+  const now = Date.now();
+  if (sender !== activeVideoSender || switchingCaptureSource || now - lastHostVideoRecoveryAt < 8000) return;
+  if (!/Win/i.test(navigator.platform || navigator.userAgent)) return;
+  lastHostVideoRecoveryAt = now;
+  await replaceHostCaptureWithNative(sender);
+}
+
+async function checkHostVideoAfterLayout() {
+  const sender = activeVideoSender;
+  if (!sender || !get(activeRemoteSession)?.isHost) return;
+  const check = ++hostLayoutCheck;
+  const readFramesEncoded = async () => {
+    let frames: number | undefined;
+    (await sender.getStats()).forEach((report) => {
+      if (report.type === 'outbound-rtp' && report.kind === 'video' && typeof report.framesEncoded === 'number') {
+        frames = (frames ?? 0) + report.framesEncoded;
+      }
+    });
+    return frames;
+  };
+  try {
+    const before = await readFramesEncoded();
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    if (check !== hostLayoutCheck || sender !== activeVideoSender) return;
+    const after = await readFramesEncoded();
+    if (check === hostLayoutCheck && before !== undefined && after === before) {
+      await recoverStalledHostVideo(sender);
+    }
+  } catch (_) {}
+}
+
 function startSecureDesktopWatchdog() {
   if (secureDesktopWatchdog) return;
+  let mutedSince = 0;
+  let lastRecoveryAt = 0;
   secureDesktopWatchdog = setInterval(async () => {
-    if (!get(isHostSharingScreen) || switchingCaptureSource || !activeVideoSender) return;
-    try {
-      const isSecure = await raydropApi.isSecureDesktopActive().catch(() => false);
-      if (isSecure && hostUsingDisplayMedia) {
-        switchingCaptureSource = true;
-        try {
-          const oldStream = get(hostScreenStream);
-          if (oldStream) {
-            oldStream.getTracks().forEach((t) => {
-              t.onended = null;
-              t.stop();
-            });
-          }
-          hostScreenStream.set(null);
-          hostUsingDisplayMedia = false;
-          const nativeStream = await startNativeCanvasStream();
-          const newTrack = nativeStream?.getVideoTracks()[0];
-          if (newTrack && activeVideoSender) {
-            if ('contentHint' in newTrack) (newTrack as any).contentHint = 'text';
-            hostScreenStream.set(nativeStream);
-            await activeVideoSender.replaceTrack(newTrack).catch(() => {});
-          }
-        } finally {
-          switchingCaptureSource = false;
-        }
-      } else if (!isSecure && !hostUsingDisplayMedia && get(remotePreferGpuCapture) && !monitorOverrideNative) {
-        switchingCaptureSource = true;
-        try {
-          await raydropApi.stopNativeScreenCapture().catch(() => {});
-          hostScreenStream.set(null);
-          const gpuStream = await acquireHostScreenStream();
-          const newTrack = gpuStream?.getVideoTracks()[0];
-          if (newTrack && activeVideoSender) {
-            await activeVideoSender.replaceTrack(newTrack).catch(() => {});
-          }
-        } finally {
-          switchingCaptureSource = false;
-        }
-      }
-    } catch (_) {}
+    const sender = activeVideoSender;
+    if (!get(isHostSharingScreen) || !sender || switchingCaptureSource) return;
+    const now = Date.now();
+    if (now - lastRecoveryAt < 5000) return;
+    if (hostUsingDisplayMedia) {
+      mutedSince = sender.track?.muted ? mutedSince || now : 0;
+      const secure = await raydropApi.isSecureDesktopActive().catch(() => false);
+      if (sender !== activeVideoSender || !hostUsingDisplayMedia) return;
+      if (!secure && (!mutedSince || now - mutedSince < 3000)) return;
+      if (!/Win/i.test(navigator.platform || navigator.userAgent)) return;
+    } else {
+      const decoderStalled = sender.track?.readyState === 'ended' || now - lastNativeFrameAt > 5000;
+      const writerStalled = nativeFrameWritePending && now - nativeFrameWriteStartedAt > 3000;
+      if (!decoderStalled && !writerStalled) return;
+    }
+    lastRecoveryAt = now;
+    await replaceHostCaptureWithNative(sender);
   }, 700);
 }
 
 // Helper to acquire monitor screen stream safely without host cursor:
 // 1. Pre-login / Winlogon Lock Screen (--system-agent): Native Windows GDI Capture (switches thread to Winlogon desktop)
 // 2. Normal Logged-in Desktop: GPU-accelerated DXGI/WGC (default ON) with auto-fallback to Native GDI on Lock Screen/UAC or multi-monitor switch
-export async function acquireHostScreenStream(): Promise<MediaStream | null> {
+export async function acquireHostScreenStream(isCurrent = () => true): Promise<MediaStream | null> {
+  const lifecycle = captureLifecycle;
+  const current = () => lifecycle === captureLifecycle && isCurrent();
+  if (!current()) return null;
   let stream = get(hostScreenStream);
   if (stream && stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live') {
     raydropApi.setHostCursorHidden(true).catch(() => { });
@@ -656,12 +763,14 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
   raydropApi.setHostCursorHidden(true).catch(() => { });
   const mode = get(remoteSessionMode);
   const requireNativeWinlogonCapture = await raydropApi.isSecureDesktopActive().catch(() => false);
+  if (!current()) return null;
   const isWindowsHost =
     typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
   const preferGpu = get(remotePreferGpuCapture);
-  if (requireNativeWinlogonCapture || monitorOverrideNative || (isWindowsHost && !preferGpu)) {
+  if (remoteHostEngineRuntime || requireNativeWinlogonCapture || monitorOverrideNative || (isWindowsHost && !preferGpu)) {
     hostUsingDisplayMedia = false;
-    const nativeStream = await startNativeCanvasStream();
+    const nativeStream = await startNativeCanvasStream(current);
+    if (!current()) return null;
     if (nativeStream && nativeStream.getVideoTracks().length > 0) {
       const track = nativeStream.getVideoTracks()[0];
       if ('contentHint' in track) {
@@ -673,6 +782,7 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
       startSecureDesktopWatchdog();
       return nativeStream;
     }
+    if (remoteHostEngineRuntime) return null;
   }
 
   // Try GPU-accelerated Browser displayMedia (60fps DXGI/WGC for Game Mode, or fallback)
@@ -691,6 +801,7 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
       monitorTypeSurfaces: 'include',
     });
   } catch (err) {
+    if (!current()) return null;
     console.warn('Standard monitor displayMedia with audio failed, trying video-only fallback:', err);
     try {
       stream = await (navigator.mediaDevices as any).getDisplayMedia({
@@ -706,11 +817,16 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
       stream = null;
     }
   }
+  if (!current()) {
+    stream?.getTracks().forEach((track) => track.stop());
+    return null;
+  }
 
   // 2. Fallback to Native Windows GDI Capture (Pre-login Winlogon / Lock screen)
   if (!stream || stream.getVideoTracks().length === 0) {
     hostUsingDisplayMedia = false;
-    const nativeStream = await startNativeCanvasStream();
+    const nativeStream = await startNativeCanvasStream(current);
+    if (!current()) return null;
     if (nativeStream && nativeStream.getVideoTracks().length > 0) {
       const track = nativeStream.getVideoTracks()[0];
       if ('contentHint' in track) {
@@ -763,6 +879,10 @@ export async function acquireHostScreenStream(): Promise<MediaStream | null> {
 }
 
 export async function startHostScreenCapture(): Promise<boolean> {
+  if (!remoteHostEngineRuntime && get(isolatedRemoteHostReady)) {
+    await sendHostEngineAction({ type: 'start-capture' });
+    return true;
+  }
   const stream = await acquireHostScreenStream();
   return !!stream;
 }
@@ -772,14 +892,21 @@ async function handleIncomingAuthRequest(
   sessionId: string,
   payload: any
 ) {
-  if (!isSettingsLoaded) {
+  if (remoteHostEngineRuntime || !isSettingsLoaded) {
     await loadRemoteDesktopSettings();
+  }
+  if (!isSettingsLoaded) {
+    sendRemoteSignal(clientDeviceId, sessionId, {
+      type: 'remote_auth_rejected',
+      reason: 'Host security settings could not be loaded. Please retry.',
+    });
+    return;
   }
   if (payload.mode === 'game' || payload.mode === 'desktop') {
     remoteSessionMode.set(payload.mode);
   }
   const settings = get(remoteHostSettings);
-  const myAlias = get(appSettings).alias_name || 'Raydrop Host';
+  const myAlias = engineHostAlias || get(appSettings).alias_name || 'Raydrop Host';
 
   // Check if remote control is enabled
   if (!settings.enabled) {
@@ -816,12 +943,14 @@ async function handleIncomingAuthRequest(
       sessionId,
       fromAlias: payload.fromAlias || 'Remote Client',
     });
+    if (remoteHostEngineRuntime) {
+      await raydropApi.focusMainWindow().catch(() => {});
+      return;
+    }
     try {
       const win = getCurrentWindow();
       await win.setAlwaysOnTop(true);
-      await win.show();
-      await win.unminimize();
-      await win.setFocus();
+      await raydropApi.focusMainWindow();
       await win.requestUserAttention(UserAttentionType.Critical);
       setTimeout(() => {
         win.setAlwaysOnTop(false).catch(() => {});
@@ -841,8 +970,12 @@ async function handleIncomingAuthRequest(
 export async function acceptPendingRemoteRequest() {
   const req = get(pendingRemoteAuthRequest);
   if (!req) return;
+  if (!remoteHostEngineRuntime && get(isolatedRemoteHostReady)) {
+    await sendHostEngineAction({ type: 'approve', sessionId: req.sessionId });
+    return;
+  }
   pendingRemoteAuthRequest.set(null);
-  const myAlias = get(appSettings).alias_name || 'Raydrop Host';
+  const myAlias = engineHostAlias || get(appSettings).alias_name || 'Raydrop Host';
   sendRemoteSignal(req.clientDeviceId, req.sessionId, {
     type: 'remote_auth_accepted',
     hostAlias: myAlias,
@@ -854,6 +987,10 @@ export async function acceptPendingRemoteRequest() {
 export function rejectPendingRemoteRequest() {
   const req = get(pendingRemoteAuthRequest);
   if (!req) return;
+  if (!remoteHostEngineRuntime && get(isolatedRemoteHostReady)) {
+    void sendHostEngineAction({ type: 'reject', sessionId: req.sessionId });
+    return;
+  }
   pendingRemoteAuthRequest.set(null);
   sendRemoteSignal(req.clientDeviceId, req.sessionId, {
     type: 'remote_auth_rejected',
@@ -873,16 +1010,27 @@ async function proceedHostAcceptRemote(
     stopHostScreenCapture();
   }
   hostSetupGen = myGen;
+  pendingHostSession = {
+    isHost: true,
+    isClient: false,
+    peerDeviceId: clientDeviceId,
+    peerAlias: clientAlias,
+    sessionId,
+  };
+  await syncNativeHostActivity();
+  if (myGen !== hostSetupGen) return;
 
   // Ensure host screen stream is ready (auto-selects screen with cursor: 'never')
-  const stream = await acquireHostScreenStream();
+  const stream = await acquireHostScreenStream(() => myGen === hostSetupGen);
   if (myGen !== hostSetupGen) {
-    if (stream) {
-      stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
-    }
     return;
   }
+  const hostSession = pendingHostSession;
+  pendingHostSession = null;
+  if (!hostSession) return;
   if (!stream) {
+    stopHostScreenCapture();
+    void syncNativeHostActivity();
     sendRemoteSignal(clientDeviceId, sessionId, {
       type: 'remote_auth_rejected',
       reason: 'Host screen capture could not be started or permission was cancelled.',
@@ -891,13 +1039,7 @@ async function proceedHostAcceptRemote(
   }
 
   // Set active session
-  activeRemoteSession.set({
-    isHost: true,
-    isClient: false,
-    peerDeviceId: clientDeviceId,
-    peerAlias: clientAlias,
-    sessionId,
-  });
+  activeRemoteSession.set(hostSession);
   remoteConnectionStatus.set('connected');
 
   // In Desktop Mode, hide host OS cursor so screen capture frames have zero baked cursor (no double cursor).
@@ -911,6 +1053,7 @@ async function proceedHostAcceptRemote(
   try {
     await setupHostPeerConnection(clientDeviceId, sessionId, stream, myGen);
   } catch (err: any) {
+    if (myGen !== hostSetupGen) return;
     console.error('Failed to setup host peer connection:', err);
     stopHostScreenCapture();
     cleanupPeerConnection();
@@ -1041,7 +1184,8 @@ async function setupHostPeerConnection(
     }
     videoTrack.onended = () => {
       if (activePeerConnection === pc) {
-        disconnectRemoteSession();
+        if (hostUsingDisplayMedia) endRemoteSession('Host display sharing ended.');
+        else void recoverStalledHostVideo(sender);
       }
     };
   }
@@ -1100,8 +1244,8 @@ async function setupHostPeerConnection(
         clearTimeout(iceWatchdogTimer);
         iceWatchdogTimer = null;
       }
-    } else if (pc.iceConnectionState === 'failed') {
-      disconnectRemoteSession();
+    } else if (pc.iceConnectionState === 'failed' && activeDataChannel?.readyState !== 'connecting') {
+      waitForPeerRecovery(pc);
     }
   };
 
@@ -1115,22 +1259,18 @@ async function setupHostPeerConnection(
   pc.onconnectionstatechange = () => {
     if (activePeerConnection !== pc) return;
     if (pc.connectionState === 'connected') {
+      clearPeerRecoveryTimer();
       if (iceWatchdogTimer) {
         clearTimeout(iceWatchdogTimer);
         iceWatchdogTimer = null;
       }
-    } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-      disconnectRemoteSession();
-    } else if (pc.connectionState === 'disconnected') {
+    } else if (pc.connectionState === 'closed') {
+      endRemoteSession('Host WebRTC connection closed.');
+    } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
       // Restore host cursor immediately on connection drop so host isn't stuck with hidden cursor
       raydropApi.setHostCursorHidden(false).catch(() => { });
       raydropApi.releaseRemoteModifiers().catch(() => { });
-      try { pc.restartIce?.(); } catch (_) { }
-      setTimeout(() => {
-        if (activePeerConnection === pc && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')) {
-          disconnectRemoteSession();
-        }
-      }, 8000);
+      waitForPeerRecovery(pc);
     }
   };
 
@@ -1195,10 +1335,11 @@ function createAutoClipboardSync(dc: RTCDataChannel): ClipSyncController {
         const total = Math.ceil(content.length / chunkSize);
         const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
         for (let i = 0; i < total; i++) {
-          if (dc.readyState !== 'open' || stopped) return;
-          if (dc.bufferedAmount > 256_000) {
-            await new Promise((r) => setTimeout(r, 12));
+          // Leave room for input events on the shared, ordered channel.
+          while (!stopped && dc.readyState === 'open' && dc.bufferedAmount >= chunkSize) {
+            await new Promise((resolve) => setTimeout(resolve, 8));
           }
+          if (stopped || dc.readyState !== 'open') return;
           dc.send(
             JSON.stringify({
               t: 'clip_chunk',
@@ -1346,24 +1487,32 @@ export async function triggerLocalClipboardSyncNow(immediate = false, force = fa
 
 function setupHostDataChannel(dc: RTCDataChannel) {
   dc.onopen = async () => {
+    if (activeDataChannel !== dc || !get(activeRemoteSession)?.isHost) return;
     lastClientPingAt = Date.now();
     lastRemoteInputWarningAt = 0;
     remoteInputWarning.set(null);
     // Auto-minimize Host Raydrop window only after WebRTC DataChannel is open
     try {
-      getCurrentWindow().minimize().catch(() => { });
+      raydropApi.minimizeRemoteHostWindow().catch(() => { });
     } catch (_) { }
     if (hostWatchdogInterval) clearInterval(hostWatchdogInterval);
+    let lastCheck = Date.now();
+    let missedChecks = 0;
     hostWatchdogInterval = setInterval(() => {
       const sess = get(activeRemoteSession);
-      if (sess?.isHost && Date.now() - lastClientPingAt > 8000) {
+      if (!sess?.isHost || activeDataChannel !== dc) return;
+      const now = Date.now();
+      const sincePing = now - lastClientPingAt;
+      // After waking, give queued pings time to be processed before deciding the peer is gone.
+      missedChecks = now - lastCheck > 7000 || sincePing < 18000 ? 0 : missedChecks + 1;
+      lastCheck = now;
+      if (sincePing > 8000) {
         // Client stopped pinging (frozen/disconnected) -> restore cursor immediately
         raydropApi.setHostCursorHidden(false).catch(() => { });
         raydropApi.releaseRemoteModifiers().catch(() => { });
       }
-      if (sess?.isHost && Date.now() - lastClientPingAt > 18000) {
-        // Client gone >18s -> clean up stale host session so next remote attempt succeeds cleanly
-        disconnectRemoteSession();
+      if (missedChecks >= 5) {
+        endRemoteSession('The host stopped receiving keepalive messages from the client.');
       }
     }, 3000);
 
@@ -1373,6 +1522,7 @@ function setupHostDataChannel(dc: RTCDataChannel) {
         dc.send(JSON.stringify({ t: 'monitors_list', monitors }));
       }
     } catch (_) { }
+    if (activeDataChannel !== dc || dc.readyState !== 'open') return;
     // Start native WASAPI loopback audio streaming from host PC
     raydropApi.startHostAudioLoopback().catch((err) => {
       console.warn('Native host audio loopback start warning:', err);
@@ -1386,6 +1536,7 @@ function setupHostDataChannel(dc: RTCDataChannel) {
   };
 
   dc.onclose = () => {
+    if (activeDataChannel !== dc) return;
     if (hostWatchdogInterval) {
       clearInterval(hostWatchdogInterval);
       hostWatchdogInterval = null;
@@ -1396,6 +1547,7 @@ function setupHostDataChannel(dc: RTCDataChannel) {
     }
     raydropApi.setHostCursorHidden(false).catch(() => { });
     raydropApi.releaseRemoteModifiers().catch(() => { });
+    if (get(activeRemoteSession)?.isHost) endRemoteSession('Host control channel closed.');
   };
 
   const reportInputFailure = (error: unknown) => {
@@ -1414,6 +1566,26 @@ function setupHostDataChannel(dc: RTCDataChannel) {
     }
   };
 
+  let monitorChange = Promise.resolve();
+  const pointerQueue: { move: boolean; run: () => Promise<void> }[] = [];
+  let pointerBusy = false;
+  async function enqueuePointer(move: boolean, run: () => Promise<void>) {
+    const last = pointerQueue.at(-1);
+    if (move && last?.move) last.run = run;
+    else pointerQueue.push({ move, run });
+    if (pointerBusy) return;
+
+    pointerBusy = true;
+    try {
+      while (pointerQueue.length && dc === activeDataChannel && dc.readyState === 'open') {
+        await pointerQueue.shift()!.run().catch(reportInputFailure);
+      }
+    } finally {
+      pointerBusy = false;
+      if (dc !== activeDataChannel || dc.readyState !== 'open') pointerQueue.length = 0;
+    }
+  }
+
   dc.onmessage = async (event) => {
     lastClientPingAt = Date.now();
     try {
@@ -1422,7 +1594,7 @@ function setupHostDataChannel(dc: RTCDataChannel) {
 
       // Mouse Move (Absolute)
       if (data.t === 'mm') {
-        raydropApi.simulateRemoteMouseMove(data.x, data.y).catch(reportInputFailure);
+        void enqueuePointer(true, () => raydropApi.simulateRemoteMouseMove(data.x, data.y));
         return;
       }
 
@@ -1480,25 +1652,15 @@ function setupHostDataChannel(dc: RTCDataChannel) {
 
       // Mouse Click (move to exact click coordinate first if provided so clicks never miss)
       if (data.t === 'mc') {
-        const doClick = () =>
-          raydropApi
-            .simulateRemoteMouseClick(
-              data.b,
-              data.a,
-              data.alt,
-              data.ctrl,
-              data.shift,
-              data.meta
-            )
-            .catch(reportInputFailure);
-        if (typeof data.x === 'number' && typeof data.y === 'number') {
-          raydropApi
-            .simulateRemoteMouseMove(data.x, data.y)
-            .then(doClick)
-            .catch(doClick);
-        } else {
-          doClick();
-        }
+        void enqueuePointer(false, async () => {
+          if (typeof data.x === 'number' && typeof data.y === 'number') {
+            await raydropApi.simulateRemoteMouseMove(data.x, data.y).catch(reportInputFailure);
+          }
+          if (dc !== activeDataChannel || dc.readyState !== 'open') return;
+          await raydropApi.simulateRemoteMouseClick(
+            data.b, data.a, data.alt, data.ctrl, data.shift, data.meta,
+          );
+        });
         return;
       }
 
@@ -1588,34 +1750,22 @@ function setupHostDataChannel(dc: RTCDataChannel) {
         return;
       }
 
-      // Switch Target Monitor Bounds
+      if (data.t === 'video_stalled' && activeDataChannel === dc && get(activeRemoteSession)?.isHost && activeVideoSender) {
+        await recoverStalledHostVideo(activeVideoSender);
+        return;
+      }
+
+      // Keep monitor changes ordered independently of pointer input.
       if (data.t === 'switch_monitor') {
         const targetIdx = data.monitorIndex ?? 0;
-        await raydropApi.setHostTargetMonitor(targetIdx).catch(() => { });
-        if (hostUsingDisplayMedia && activeVideoSender && !switchingCaptureSource) {
-          switchingCaptureSource = true;
-          monitorOverrideNative = true;
-          try {
-            const oldStream = get(hostScreenStream);
-            if (oldStream) {
-              oldStream.getTracks().forEach((t) => {
-                t.onended = null;
-                t.stop();
-              });
-            }
-            hostScreenStream.set(null);
-            hostUsingDisplayMedia = false;
-            const nativeStream = await startNativeCanvasStream();
-            const newTrack = nativeStream?.getVideoTracks()[0];
-            if (newTrack && activeVideoSender) {
-              if ('contentHint' in newTrack) (newTrack as any).contentHint = 'text';
-              hostScreenStream.set(nativeStream);
-              await activeVideoSender.replaceTrack(newTrack).catch(() => {});
-            }
-          } finally {
-            switchingCaptureSource = false;
+        monitorChange = monitorChange.then(async () => {
+          if (dc !== activeDataChannel || dc.readyState !== 'open') return;
+          await raydropApi.setHostTargetMonitor(targetIdx);
+          if (activeDataChannel === dc && hostUsingDisplayMedia && activeVideoSender) {
+            monitorOverrideNative = true;
+            await replaceHostCaptureWithNative(activeVideoSender);
           }
-        }
+        }).catch(reportInputFailure);
         return;
       }
 
@@ -1660,13 +1810,17 @@ export async function connectToRemoteHost(targetDeviceId: string, pin: string) {
   // Timeout guard (45 seconds): Covers worst-case 25s signaling reconnect + retry + WebRTC handshake
   const timeoutMs = 45000;
   authTimeoutTimer = setTimeout(() => {
+    if (get(activeRemoteSession)?.sessionId !== sessionId) return;
     const status = get(remoteConnectionStatus);
     if (status === 'verifying_pin' || status === 'connecting') {
+      sendRemoteSignal(targetDeviceId, sessionId, { type: 'remote_session_ended' });
       cleanupPeerConnection();
       activeRemoteSession.set(null);
       remoteConnectionStatus.set('error');
       remoteErrorMessage.set(
-        pin.trim()
+        status === 'connecting'
+          ? 'Host accepted authentication, but the P2P video offer was not received in time. Please retry.'
+          : pin.trim()
           ? 'Connection timed out. Host did not respond. Please ensure Raydrop is running on the host device and Allow Remote Access is enabled.'
           : 'Request timed out. Host did not accept the remote control request.'
       );
@@ -1684,19 +1838,14 @@ export async function connectToRemoteHost(targetDeviceId: string, pin: string) {
   };
   sendRemoteSignal(targetDeviceId, sessionId, authPayload);
 
-  // Retry at 3s and 8s if still waiting on verifying_pin (guards against transient signaling reconnect)
-  authRetryTimer = setTimeout(() => {
+  // Keep retrying after PIN acceptance until the video offer actually arrives.
+  const retry = () => {
     const sess = get(activeRemoteSession);
-    if (sess?.sessionId === sessionId && get(remoteConnectionStatus) === 'verifying_pin') {
-      sendRemoteSignal(targetDeviceId, sessionId, authPayload);
-      authRetryTimer2 = setTimeout(() => {
-        const sess2 = get(activeRemoteSession);
-        if (sess2?.sessionId === sessionId && get(remoteConnectionStatus) === 'verifying_pin') {
-          sendRemoteSignal(targetDeviceId, sessionId, authPayload);
-        }
-      }, 5000);
-    }
-  }, 3000);
+    if (sess?.sessionId !== sessionId || activePeerConnection) return;
+    sendRemoteSignal(targetDeviceId, sessionId, authPayload);
+    authRetryTimer = setTimeout(retry, 5000);
+  };
+  authRetryTimer = setTimeout(retry, 3000);
 }
 
 async function handleIncomingOffer(
@@ -1713,12 +1862,14 @@ async function handleIncomingOffer(
   activePeerConnection = pc;
 
   pc.ondatachannel = (event) => {
+    if (activePeerConnection !== pc) return;
     const dc = event.channel;
     activeDataChannel = dc;
     setupClientDataChannel(dc);
   };
 
   pc.ontrack = (event) => {
+    if (activePeerConnection !== pc) return;
     let stream = event.streams && event.streams[0] ? event.streams[0] : null;
     if (!stream && event.track) {
       stream = new MediaStream([event.track]);
@@ -1750,7 +1901,9 @@ async function handleIncomingOffer(
   pc.oniceconnectionstatechange = () => {
     if (activePeerConnection !== pc) return;
     updateDebug();
-    if (pc.iceConnectionState === 'failed') {
+    if (pc.iceConnectionState === 'failed' && get(remoteConnectionStatus) === 'connected') {
+      waitForPeerRecovery(pc);
+    } else if (pc.iceConnectionState === 'failed') {
       if (iceWatchdogTimer) {
         clearTimeout(iceWatchdogTimer);
         iceWatchdogTimer = null;
@@ -1780,10 +1933,13 @@ async function handleIncomingOffer(
     if (activePeerConnection !== pc) return;
     updateDebug();
     if (pc.connectionState === 'connected' && activeDataChannel?.readyState === 'open') {
+      clearPeerRecoveryTimer();
       if (iceWatchdogTimer) {
         clearTimeout(iceWatchdogTimer);
         iceWatchdogTimer = null;
       }
+    } else if (pc.connectionState === 'failed' && get(remoteConnectionStatus) === 'connected') {
+      waitForPeerRecovery(pc);
     } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
       const wasConnected = get(remoteConnectionStatus) === 'connected';
       cleanupPeerConnection();
@@ -1795,17 +1951,12 @@ async function handleIncomingOffer(
         remoteErrorMessage.set('WebRTC peer connection failed. Please try reconnecting.');
       }
     } else if (pc.connectionState === 'disconnected') {
-      setTimeout(() => {
-        if (activePeerConnection === pc && pc.connectionState === 'disconnected') {
-          cleanupPeerConnection();
-          activeRemoteSession.set(null);
-          remoteConnectionStatus.set('disconnected');
-        }
-      }, 4000);
+      waitForPeerRecovery(pc);
     }
   };
 
   await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+  if (activePeerConnection !== pc) return;
 
   // Flush pending ICE candidates if any arrived before offer
   for (const c of pendingIceCandidates) {
@@ -1816,11 +1967,13 @@ async function handleIncomingOffer(
   pendingIceCandidates = [];
 
   const answer = await pc.createAnswer();
+  if (activePeerConnection !== pc) return;
   const boostedAnswer = {
     type: answer.type,
     sdp: boostSdpBitrate(answer.sdp || '', 15000),
   };
   await pc.setLocalDescription(boostedAnswer);
+  if (activePeerConnection !== pc) return;
 
   sendRemoteSignal(hostDeviceId, sessionId, {
     type: 'remote_webrtc_answer',
@@ -1935,7 +2088,9 @@ function playIncomingPcmChunk(b64: string) {
 }
 
 function setupClientDataChannel(dc: RTCDataChannel) {
+  let lastPongAt = 0;
   dc.onopen = () => {
+    lastPongAt = Date.now();
     remoteInputWarning.set(null);
     if (iceWatchdogTimer) {
       clearTimeout(iceWatchdogTimer);
@@ -1954,23 +2109,38 @@ function setupClientDataChannel(dc: RTCDataChannel) {
     let prevStatsBytes = 0;
     let prevStatsTime = 0;
     let prevFramesDecoded = 0;
+    let videoReportId: string | undefined;
+    let canTrackVideoFrames = true;
+    let lastVideoFrameAt = Date.now();
+    let lastRecoveryRequestAt = 0;
     pingInterval = setInterval(async () => {
-      if (dc.readyState === 'open') {
-        dc.send(JSON.stringify({ t: 'ping', time: Date.now() }));
-      }
-      if (activePeerConnection) {
+      if (activeDataChannel !== dc) return;
+      if (Date.now() - lastPongAt >= 6000) remoteLatencyMs.set(0);
+      try {
+        if (dc.readyState === 'open') dc.send(JSON.stringify({ t: 'ping', time: Date.now() }));
+      } catch (_) {}
+      const pc = activePeerConnection;
+      if (pc && activeDataChannel === dc) {
         try {
-          const stats = await activePeerConnection.getStats();
+          const stats = await pc.getStats();
+          if (pc !== activePeerConnection || activeDataChannel !== dc) return;
           stats.forEach((report) => {
             if (report.type === 'inbound-rtp' && report.kind === 'video') {
+              if (videoReportId !== report.id) {
+                videoReportId = report.id;
+                prevStatsTime = 0;
+                lastVideoFrameAt = Date.now();
+              }
               const bytes = Number(report.bytesReceived || 0);
               const ts = Number(report.timestamp || Date.now());
-              const decoded = Number((report as any).framesDecoded || 0);
+              const decoded = typeof report.framesDecoded === 'number' ? report.framesDecoded : undefined;
+              canTrackVideoFrames = decoded !== undefined;
               const reportedFps = typeof report.framesPerSecond === 'number' ? Math.round(report.framesPerSecond) : 0;
               if (prevStatsTime > 0 && ts > prevStatsTime) {
                 const dtSec = (ts - prevStatsTime) / 1000;
-                const decodedFps = decoded >= prevFramesDecoded ? Math.round((decoded - prevFramesDecoded) / dtSec) : 0;
-                remoteStreamFps.set(Math.max(reportedFps, decodedFps));
+                if (decoded !== undefined && decoded !== prevFramesDecoded) lastVideoFrameAt = Date.now();
+                const decodedFps = decoded === undefined ? reportedFps : Math.max(0, Math.round((decoded - prevFramesDecoded) / dtSec));
+                remoteStreamFps.set(decodedFps);
                 if (bytes >= prevStatsBytes) {
                   const mbps = ((bytes - prevStatsBytes) * 8) / dtSec / 1_000_000;
                   remoteStreamMbps.set(Math.round(mbps * 10) / 10);
@@ -1980,9 +2150,27 @@ function setupClientDataChannel(dc: RTCDataChannel) {
               }
               prevStatsBytes = bytes;
               prevStatsTime = ts;
-              prevFramesDecoded = decoded;
+              prevFramesDecoded = decoded ?? 0;
             }
           });
+          const now = Date.now();
+          if (canTrackVideoFrames && get(clientRemoteStream) && !document.hidden && dc.readyState === 'open'
+              && now - lastVideoFrameAt >= 5000 && now - lastRecoveryRequestAt >= 10_000) {
+            lastRecoveryRequestAt = now;
+            remoteStreamFps.set(0);
+            remoteVideoRecovering.set(true);
+            remoteDebugInfo.set('Video stopped receiving frames. Recovering stream...');
+            const session = get(activeRemoteSession);
+            if (now - lastPongAt >= 6000 && session?.isClient) {
+              sendRemoteSignal(session.peerDeviceId, session.sessionId, { type: 'remote_video_stalled' });
+            } else {
+              dc.send(JSON.stringify({ t: 'video_stalled' }));
+            }
+          } else if (canTrackVideoFrames && now - lastVideoFrameAt < 5000
+              && get(remoteVideoRecovering)) {
+            remoteVideoRecovering.set(false);
+            remoteDebugInfo.set('Connected');
+          }
         } catch (_) {}
       }
     }, 2000);
@@ -2018,7 +2206,8 @@ function setupClientDataChannel(dc: RTCDataChannel) {
 
       // Pong latency measurement
       if (data.t === 'pong' && data.time) {
-        const rtt = Math.max(1, Date.now() - data.time);
+        lastPongAt = Date.now();
+        const rtt = Math.max(1, lastPongAt - data.time);
         remoteLatencyMs.set(rtt);
         return;
       }
@@ -2059,13 +2248,9 @@ function setupClientDataChannel(dc: RTCDataChannel) {
   };
 
   dc.onclose = () => {
-    if (pingInterval) clearInterval(pingInterval);
-    if (stopClientClipboardSync) {
-      stopClientClipboardSync();
-      stopClientClipboardSync = null;
+    if (activeDataChannel === dc && get(activeRemoteSession)?.isClient) {
+      endRemoteSession('Client control channel closed.');
     }
-    triggerClientClipboardCheck = null;
-    sendClientClipboardContent = null;
   };
 }
 
@@ -2101,7 +2286,7 @@ export function sendInputToHost(eventData: any) {
 function rawSendInputToHost(eventData: any) {
   if (activeDataChannel && activeDataChannel.readyState === 'open') {
     // Drop high-frequency mouse moves when DataChannel buffer is backed up; never drop clicks/keys
-    if (eventData?.t === 'mm' && activeDataChannel.bufferedAmount > 128 * 1024) {
+    if (eventData?.t === 'mm' && activeDataChannel.bufferedAmount > 8 * 1024) {
       return;
     }
     activeDataChannel.send(JSON.stringify(eventData));
@@ -2230,7 +2415,11 @@ export function sendPowerActionToHost(action: 'lock' | 'sleep' | 'restart' | 'sh
 // ----------------- Cleanup & Teardown -----------------
 
 export function stopHostScreenCapture() {
-  clearNativeKeepAliveTimer();
+  if (!remoteHostEngineRuntime && get(isolatedRemoteHostReady)) {
+    void sendHostEngineAction({ type: 'stop-capture' });
+    return;
+  }
+  captureLifecycle += 1;
   nativeTrackGeneration += 1;
   nativeFrameWritePending = false;
   if (secureDesktopWatchdog) {
@@ -2241,7 +2430,7 @@ export function stopHostScreenCapture() {
   monitorOverrideNative = false;
   switchingCaptureSource = false;
   raydropApi.setHostCursorHidden(false).catch(() => { });
-  raydropApi.stopNativeScreenCapture().catch(() => { });
+  queueNativeCapture(() => raydropApi.stopNativeScreenCapture()).catch(() => { });
   stopBackgroundKeepAlive();
   const stream = get(hostScreenStream);
   if (stream) {
@@ -2257,8 +2446,6 @@ export function stopHostScreenCapture() {
   }
   nativeCanvasEl = null;
   nativeCanvasCtx = null;
-  pendingFrameDraw = false;
-  pendingFrameStartedAt = 0;
   if (nativeTrackWriter) {
     try { nativeTrackWriter.abort().catch(() => {}); } catch (_) {}
     nativeTrackWriter = null;
@@ -2267,22 +2454,21 @@ export function stopHostScreenCapture() {
     try { nativeTrackGenerator.stop(); } catch (_) {}
     nativeTrackGenerator = null;
   }
-  if (lastNativeBitmap) {
-    try { lastNativeBitmap.close(); } catch (_) {}
-    lastNativeBitmap = null;
-  }
 }
 
 function cleanupPeerConnection() {
   clearAuthTimer();
+  clearPeerRecoveryTimer();
   if (iceWatchdogTimer) {
     clearTimeout(iceWatchdogTimer);
     iceWatchdogTimer = null;
   }
   stopClientGamepadPolling();
-  raydropApi.setHostCursorHidden(false).catch(() => { });
-  raydropApi.releaseRemoteModifiers().catch(() => { });
-  raydropApi.stopHostAudioLoopback().catch(() => { });
+  if (remoteHostEngineRuntime || !get(isolatedRemoteHostReady)) {
+    raydropApi.setHostCursorHidden(false).catch(() => { });
+    raydropApi.releaseRemoteModifiers().catch(() => { });
+    raydropApi.stopHostAudioLoopback().catch(() => { });
+  }
   if (hostWatchdogInterval) {
     clearInterval(hostWatchdogInterval);
     hostWatchdogInterval = null;
@@ -2298,19 +2484,30 @@ function cleanupPeerConnection() {
     clearInterval(pingInterval);
     pingInterval = null;
   }
+  stopHostClipboardSync?.();
+  stopHostClipboardSync = null;
+  stopClientClipboardSync?.();
+  stopClientClipboardSync = null;
+  triggerClientClipboardCheck = null;
+  sendClientClipboardContent = null;
   if (activeDataChannel) {
-    try {
-      activeDataChannel.close();
-    } catch (_) { }
+    const channel = activeDataChannel;
     activeDataChannel = null;
+    try {
+      channel.close();
+    } catch (_) { }
   }
   if (activePeerConnection) {
-    try {
-      activePeerConnection.close();
-    } catch (_) { }
+    const connection = activePeerConnection;
     activePeerConnection = null;
+    try {
+      connection.close();
+    } catch (_) { }
   }
   activeVideoSender = null;
+  remoteVideoRecovering.set(false);
+  hostLayoutCheck += 1;
+  lastHostVideoRecoveryAt = 0;
   clientRemoteStream.set(null);
   remoteCursorShape.set('default');
   remoteDebugInfo.set('');
@@ -2319,30 +2516,67 @@ function cleanupPeerConnection() {
   seenIceCandidates.clear();
 }
 
+function clearPeerRecoveryTimer() {
+  if (peerDisconnectTimer !== null) {
+    clearTimeout(peerDisconnectTimer);
+    peerDisconnectTimer = null;
+  }
+}
+
+function waitForPeerRecovery(pc: RTCPeerConnection) {
+  if (peerDisconnectTimer !== null) return;
+  peerDisconnectTimer = setTimeout(() => {
+    peerDisconnectTimer = null;
+    if (activePeerConnection === pc && ['disconnected', 'failed'].includes(pc.connectionState)) {
+      endRemoteSession(`WebRTC transport did not recover (${pc.connectionState}).`);
+    }
+  }, 30_000);
+}
+
 export function disconnectRemoteSession() {
-  raydropApi.setHostCursorHidden(false).catch(() => { });
+  if (!remoteHostEngineRuntime && get(isolatedRemoteHostReady) && get(activeRemoteSession)?.isHost) {
+    void sendHostEngineAction({ type: 'disconnect' });
+    return;
+  }
+  endRemoteSession();
+}
+
+function endRemoteSession(reason?: string, notifyPeer = true) {
+  hostSetupGen += 1;
+  if (remoteHostEngineRuntime || !get(isolatedRemoteHostReady)) {
+    raydropApi.setHostCursorHidden(false).catch(() => { });
+  }
   stopBackgroundKeepAlive();
   clearAuthTimer();
-  const session = get(activeRemoteSession);
+  const session = get(activeRemoteSession) ?? pendingHostSession;
+  pendingHostSession = null;
   if (session) {
+    const key = `${session.peerDeviceId}:${session.sessionId}`;
+    hostVideoOffers.delete(key);
+    hostAuthReplies.delete(key);
     if (get(remoteConnectionStatus) === 'connected') {
       playAppSound('remote_disconnect');
     }
     if (session.isHost) {
       stopHostScreenCapture();
     }
-    sendRemoteSignal(session.peerDeviceId, session.sessionId, {
-      type: 'remote_session_ended',
-    });
+    if (notifyPeer) {
+      sendRemoteSignal(session.peerDeviceId, session.sessionId, {
+        type: 'remote_session_ended',
+        reason,
+      });
+    }
   }
 
   const prevStatus = get(remoteConnectionStatus);
   cleanupPeerConnection();
   activeRemoteSession.set(null);
   remoteConnectionStatus.set(
-    prevStatus === 'verifying_pin' || prevStatus === 'connecting' ? 'idle' : 'disconnected'
+    reason ? 'error' : prevStatus === 'verifying_pin' || prevStatus === 'connecting' ? 'idle' : 'disconnected'
   );
+  if (reason) remoteErrorMessage.set(reason);
   remoteLatencyMs.set(0);
   remoteStreamFps.set(0);
   remoteStreamMbps.set(0);
+  if (!remoteHostEngineRuntime && isolatedHostState?.session) applyIsolatedHostState(isolatedHostState);
 }

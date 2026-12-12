@@ -98,7 +98,11 @@
   let shareStatusMsg = "";
   let shareErrorMsg = "";
   let vcWaveCanvas: HTMLCanvasElement | null = null;
+  export let active = true;
+
   let vcWaveRaf: number | null = null;
+  let pageVisible = typeof document !== "undefined" && !document.hidden;
+  let waveData = new Uint8Array(0);
   let voiceNoteStatusMsg = "";
   let isSavePresetModalOpen = false;
   let newPresetName = "";
@@ -412,7 +416,10 @@
           const w = canvas.width;
           const h = canvas.height;
           ctx.clearRect(0, 0, w, h);
-          const data = new Uint8Array(analyser.frequencyBinCount);
+          if (waveData.length !== analyser.frequencyBinCount) {
+            waveData = new Uint8Array(analyser.frequencyBinCount);
+          }
+          const data = waveData;
           analyser.getByteFrequencyData(data);
           const bars = 32;
           const step = Math.max(1, Math.floor(data.length / bars));
@@ -432,8 +439,11 @@
     vcWaveRaf = requestAnimationFrame(render);
   }
 
-  $: if (activeViewMode === "voicechanger" && $voiceChangerEnabled) {
+  $: if (active && pageVisible && activeViewMode === "voicechanger" && $voiceChangerEnabled) {
     startVcVisualizerLoop();
+  } else if (vcWaveRaf !== null) {
+    cancelAnimationFrame(vcWaveRaf);
+    vcWaveRaf = null;
   }
 
   async function handleSaveRecordingToSoundboard() {
@@ -720,6 +730,8 @@
     }
   });
 </script>
+
+<svelte:document on:visibilitychange={() => (pageVisible = !document.hidden)} />
 
 <div class="h-full w-full flex flex-col bg-[#0b1120] rounded-[22px] border border-white/[0.1] overflow-hidden relative select-none">
   <!-- Top Bar (matching reference design) -->

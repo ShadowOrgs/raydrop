@@ -27,6 +27,8 @@ pub struct LlmBridgeProvider {
     pub api_key: String,
     pub default_model: String,
     pub available_models: Vec<String>,
+    #[serde(default)]
+    pub model_details: Vec<CodexModel>,
     pub supports_image_gen: bool,
     #[serde(default)]
     pub is_public: bool,
@@ -37,6 +39,41 @@ pub struct LlmBridgeProvider {
     pub cli_installed: bool,
     pub running: bool,
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexModel {
+    pub model: String,
+    pub display_name: String,
+    pub is_default: bool,
+    pub default_reasoning_effort: String,
+    pub supported_reasoning_efforts: Vec<CodexReasoningEffort>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexReasoningEffort {
+    pub reasoning_effort: String,
+}
+
+fn is_legacy_codex_model(model: &str) -> bool {
+    matches!(model, "gpt-5-codex" | "gpt-5" | "o4-mini" | "o3")
+}
+
+fn apply_codex_catalog(provider: &mut LlmBridgeProvider, models: Vec<CodexModel>) {
+    provider.available_models = models.iter().map(|info| info.model.clone()).collect();
+    if (models.is_empty() && is_legacy_codex_model(&provider.default_model))
+        || (!models.is_empty() && !provider.available_models.contains(&provider.default_model))
+    {
+        provider.default_model = models
+            .iter()
+            .find(|info| info.is_default)
+            .or_else(|| models.first())
+            .map(|info| info.model.clone())
+            .unwrap_or_else(|| "default".to_string());
+    }
+    provider.model_details = models;
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +156,7 @@ fn default_providers() -> Vec<LlmBridgeProvider> {
                 "gpt-oss-120b-medium".to_string(),
                 "agy-default".to_string(),
             ],
+            model_details: Vec::new(),
             supports_image_gen: true,
             is_public: false,
             execution_mode: default_execution_mode(),
@@ -142,6 +180,7 @@ fn default_providers() -> Vec<LlmBridgeProvider> {
                 "sonnet".to_string(),
                 "opus".to_string(),
             ],
+            model_details: Vec::new(),
             supports_image_gen: false,
             is_public: false,
             execution_mode: default_execution_mode(),
@@ -157,13 +196,9 @@ fn default_providers() -> Vec<LlmBridgeProvider> {
             enabled: false,
             port: 48813,
             api_key: generate_api_key("codex"),
-            default_model: "gpt-5-codex".to_string(),
-            available_models: vec![
-                "gpt-5-codex".to_string(),
-                "gpt-5".to_string(),
-                "o4-mini".to_string(),
-                "o3".to_string(),
-            ],
+            default_model: "default".to_string(),
+            available_models: Vec::new(),
+            model_details: Vec::new(),
             supports_image_gen: false,
             is_public: false,
             execution_mode: default_execution_mode(),
@@ -185,6 +220,7 @@ fn default_providers() -> Vec<LlmBridgeProvider> {
                 "gemini-2.5-flash".to_string(),
                 "gemini-2.0-flash".to_string(),
             ],
+            model_details: Vec::new(),
             supports_image_gen: false,
             is_public: false,
             execution_mode: default_execution_mode(),
@@ -202,6 +238,7 @@ fn default_providers() -> Vec<LlmBridgeProvider> {
             api_key: generate_api_key("opencode"),
             default_model: "default".to_string(),
             available_models: vec!["default".to_string()],
+            model_details: Vec::new(),
             supports_image_gen: false,
             is_public: false,
             execution_mode: default_execution_mode(),
@@ -357,12 +394,20 @@ fn resolve_windows_cli_path(program: &str) -> Option<String> {
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    // Prefer native .exe over .cmd/.bat so multi-line prompts & JSON never pass through cmd.exe
-    candidates
-        .iter()
-        .find(|p| p.to_lowercase().ends_with(".exe"))
-        .cloned()
-        .or_else(|| candidates.into_iter().next())
+    if program.trim().eq_ignore_ascii_case("codex") {
+        // The standalone CLI can be newer than the executable bundled with Codex Desktop.
+        if let Some(shim) = candidates.iter().find(|path| path.to_ascii_lowercase().ends_with("\\codex.cmd")) {
+            return Some(shim.clone());
+        }
+    }
+    // Windows npm packages often ship an extensionless Unix script before the Windows shim.
+    // Prefer native executables, then batch shims, and ignore extensionless scripts.
+    for extension in [".exe", ".com", ".cmd", ".bat"] {
+        if let Some(candidate) = candidates.iter().find(|p| p.to_ascii_lowercase().ends_with(extension)) {
+            return Some(candidate.clone());
+        }
+    }
+    None
 }
 
 fn build_hidden_command(program: &str, args: &[&str]) -> std::process::Command {
@@ -382,7 +427,7 @@ fn build_hidden_command_inner(program: &str, args: &[&str], pipe_stdin: bool) ->
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let resolved = resolve_windows_cli_path(program).unwrap_or_else(|| program.to_string());
         let lower = resolved.to_lowercase();
-        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+        if (lower.ends_with(".cmd") || lower.ends_with(".bat")) && !program.eq_ignore_ascii_case("codex") {
             let mut cmd = std::process::Command::new("cmd");
             cmd.arg("/C").arg(&resolved);
             for a in args {
@@ -440,21 +485,13 @@ fn check_cli_installed(cli_command: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let fresh_path = get_fresh_system_path();
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("where")
-            .arg(trimmed)
-            .env("PATH", &fresh_path)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        resolve_windows_cli_path(trimmed).is_some()
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let fresh_path = get_fresh_system_path();
         std::process::Command::new("which")
             .arg(trimmed)
             .env("PATH", &fresh_path)
@@ -512,6 +549,9 @@ impl LlmBridgeManager {
                         }
                         if !p.default_model.is_empty() && !p.available_models.contains(&p.default_model) {
                             p.available_models.insert(0, p.default_model.clone());
+                        }
+                        if p.id == "codex" {
+                            apply_codex_catalog(p, s.model_details);
                         }
                         p.supports_image_gen = s.supports_image_gen;
                         p.is_public = s.is_public;
@@ -574,6 +614,9 @@ impl LlmBridgeManager {
                         }
                         if !s.default_model.trim().is_empty() {
                             p.default_model = s.default_model;
+                        }
+                        if p.id == "codex" {
+                            apply_codex_catalog(p, s.model_details);
                         }
                         p.is_public = s.is_public;
                         p.execution_mode = s.execution_mode;
@@ -900,19 +943,35 @@ Connection: close\r\n\r\n";
 
     // GET /v1/models
     if path == "/v1/models" && method == "GET" {
-        let mut models_list = provider.available_models.clone();
-        if !models_list.contains(&provider.default_model) && !provider.default_model.is_empty() {
+        let mut model_provider = provider.clone();
+        if model_provider.id == "codex" && model_provider.model_details.is_empty() {
+            match discover_codex_models(&model_provider).await {
+                Ok(models) => apply_codex_catalog(&mut model_provider, models),
+                Err(error) => {
+                    send_http_json(&mut writer_half, "502 Bad Gateway", &openai_error(
+                        &error, "server_error", "model_discovery_failed",
+                    )).await;
+                    return Ok(());
+                }
+            }
+        }
+        let mut models_list = model_provider.available_models.clone();
+        if provider.id != "codex" && !models_list.contains(&provider.default_model) && !provider.default_model.is_empty() {
             models_list.insert(0, provider.default_model.clone());
         }
         let data: Vec<Value> = models_list
             .iter()
             .map(|m| {
-                json!({
+                let mut entry = json!({
                     "id": m,
                     "object": "model",
                     "created": 1700000000,
                     "owned_by": provider.cli_command
-                })
+                });
+                if let Some(details) = model_provider.model_details.iter().find(|info| &info.model == m) {
+                    entry["codex"] = json!(details);
+                }
+                entry
             })
             .collect();
         emit_bridge_log(
@@ -1073,7 +1132,9 @@ Connection: close\r\n\r\n";
             .unwrap_or("")
             .trim()
             .to_string();
-        let target_model = if req_model.is_empty()
+        let legacy_codex_model = provider.id == "codex" && is_legacy_codex_model(&req_model)
+            && !provider.available_models.contains(&req_model);
+        let target_model = if legacy_codex_model || req_model.is_empty()
             || matches!(
                 req_model.as_str(),
                 "agy-default" | "default" | "gpt-4o" | "gpt-4o-mini"
@@ -1106,10 +1167,36 @@ Connection: close\r\n\r\n";
             .unwrap_or(false);
         let has_tools = tools.as_ref().map(|t| !t.is_empty()).unwrap_or(false) && !tool_choice_none;
         let stream = req_json.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
+        let reasoning_effort = if provider.id == "codex" {
+            match req_json.get("reasoning_effort").and_then(Value::as_str) {
+                Some(effort) if !effort.is_empty() => {
+                    let details = provider.model_details.iter().find(|info| info.model == target_model);
+                    let valid = matches!(effort, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent")
+                        && details.map_or(true, |model| model.supported_reasoning_efforts.iter()
+                            .any(|choice| choice.reasoning_effort == effort));
+                    if !valid {
+                        send_http_json(&mut writer_half, "400 Bad Request", &openai_error(
+                            "Reasoning effort is not supported by the selected Codex model.",
+                            "invalid_request_error", "invalid_reasoning_effort",
+                        )).await;
+                        return Ok(());
+                    }
+                    Some(effort.to_owned())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
 
         let full_prompt = build_cli_prompt(&messages, tools.as_deref(), has_tools);
         let p_tokens = (full_prompt.len() / 4).max(1);
-        let prov_clone = provider.clone();
+        let mut prov_clone = provider.clone();
+        if prov_clone.id == "codex" && (has_tools || req_json["raydrop_tool_executor"].as_bool() == Some(true)) {
+            // RayBot executes the returned tool calls after review.
+            prov_clone.execution_mode = "safe".to_string();
+            prov_clone.extra_args.clear();
+        }
         let model_for_cli = target_model.clone();
         let prompt_for_cli = full_prompt.clone();
 
@@ -1124,7 +1211,7 @@ Connection: close\r\n\r\n: keep-alive\n\n";
             let _ = writer_half.write_all(hdr.as_bytes()).await;
 
             let mut handle = tokio::task::spawn_blocking(move || {
-                run_cli_prompt(&prov_clone, &prompt_for_cli, &model_for_cli)
+                run_cli_prompt_with_effort(&prov_clone, &prompt_for_cli, &model_for_cli, reasoning_effort.as_deref())
             });
 
             let cli_result = loop {
@@ -1198,7 +1285,7 @@ Connection: close\r\n\r\n: keep-alive\n\n";
 
         // Non-streaming
         let cli_result = tokio::task::spawn_blocking(move || {
-            run_cli_prompt(&prov_clone, &prompt_for_cli, &model_for_cli)
+            run_cli_prompt_with_effort(&prov_clone, &prompt_for_cli, &model_for_cli, reasoning_effort.as_deref())
         })
         .await
         .map_err(|e| format!("CLI join error: {e}"))?;
@@ -1719,6 +1806,15 @@ fn run_cli_prompt(
     prompt: &str,
     model: &str,
 ) -> Result<String, String> {
+    run_cli_prompt_with_effort(provider, prompt, model, None)
+}
+
+fn run_cli_prompt_with_effort(
+    provider: &LlmBridgeProvider,
+    prompt: &str,
+    model: &str,
+    reasoning_effort: Option<&str>,
+) -> Result<String, String> {
     if !check_cli_installed(&provider.cli_command) {
         return Err(format!(
             "CLI '{}' not found in PATH. Please install it or update the CLI command.",
@@ -1816,6 +1912,7 @@ fn run_cli_prompt(
             }
         }
         "codex" => {
+            use_stdin = true;
             args.push("exec".to_string());
             match mode {
                 "yolo" => args.push("--dangerously-bypass-approvals-and-sandbox".to_string()),
@@ -1823,15 +1920,20 @@ fn run_cli_prompt(
                 "safe" => {
                     args.push("--sandbox".to_string());
                     args.push("read-only".to_string());
+                    args.push("--skip-git-repo-check".to_string());
                 }
                 _ => {}
             }
-            if !model.is_empty() {
+            if !model.is_empty() && model != "default" && (!is_legacy_codex_model(model) || provider.available_models.iter().any(|id| id == model)) {
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
             args.extend(extra_args);
-            args.push(if use_stdin { "-".to_string() } else { effective_prompt.clone() });
+            if let Some(effort) = reasoning_effort {
+                args.push("-c".to_string());
+                args.push(format!("model_reasoning_effort={effort}"));
+            }
+            args.push("-".to_string());
         }
         "gemini" => {
             match mode {
@@ -1878,6 +1980,14 @@ fn run_cli_prompt(
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     let cleaned = strip_code_fences(&stdout);
 
+    if provider.id == "codex" && !out.status.success() {
+        let diagnostic = stderr.lines().chain(stdout.lines()).filter(|line| {
+            let line = line.trim().to_ascii_lowercase();
+            line.starts_with("error:") || line.starts_with("not inside a trusted directory")
+        }).last().or_else(|| stderr.lines().rfind(|line| !line.trim().is_empty()));
+        return Err(diagnostic.map(|line| line.trim().chars().take(1200).collect())
+            .unwrap_or_else(|| format!("Codex exited with status {}", out.status)));
+    }
     if !out.status.success() && cleaned.is_empty() {
         return Err(if stderr.is_empty() {
             format!("CLI exited with status {}", out.status)
@@ -1964,6 +2074,62 @@ fn run_cli_image_generation(
         }
         Err(e) => Err(e),
     }
+}
+
+async fn discover_codex_models(provider: &LlmBridgeProvider) -> Result<Vec<CodexModel>, String> {
+    use std::process::Stdio;
+
+    let mut command = tokio::process::Command::from(build_hidden_command_inner(
+        &provider.cli_command, &["app-server"], true,
+    ));
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true)
+        .spawn().map_err(|error| format!("Could not start Codex app-server: {error}"))?;
+    let mut input = child.stdin.take().ok_or("Codex stdin unavailable")?;
+    let output = child.stdout.take().ok_or("Codex stdout unavailable")?;
+    let mut lines = BufReader::new(output).lines();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        async fn send(input: &mut tokio::process::ChildStdin, payload: Value) -> Result<(), String> {
+            input.write_all(format!("{payload}\n").as_bytes()).await.map_err(|error| error.to_string())
+        }
+        async fn receive(
+            lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+            id: u32,
+        ) -> Result<Value, String> {
+            while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
+                let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                if message["id"].as_u64() != Some(u64::from(id)) { continue }
+                if let Some(error) = message.pointer("/error/message").and_then(Value::as_str) {
+                    return Err(error.to_string());
+                }
+                return message.get("result").cloned().ok_or_else(|| "Codex response missing result".to_string());
+            }
+            Err("Codex app-server closed before returning the model catalog.".to_string())
+        }
+
+        send(&mut input, json!({
+            "id": 0, "method": "initialize",
+            "params": {"clientInfo": {"name": "raydrop", "version": env!("CARGO_PKG_VERSION")}}
+        })).await?;
+        receive(&mut lines, 0).await?;
+        send(&mut input, json!({"method": "initialized"})).await?;
+        let mut models = Vec::new();
+        let mut cursor: Option<String> = None;
+        for id in 1..=32 {
+            send(&mut input, json!({"id": id, "method": "model/list", "params": {
+                "includeHidden": false, "limit": 100, "cursor": cursor
+            }})).await?;
+            let page = receive(&mut lines, id).await?;
+            let entries = serde_json::from_value::<Vec<CodexModel>>(page["data"].clone())
+                .map_err(|error| format!("Invalid Codex model catalog: {error}"))?;
+            models.extend(entries);
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                return if models.is_empty() { Err("Codex returned an empty model catalog.".to_string()) } else { Ok(models) };
+            }
+        }
+        Err("Codex returned too many model catalog pages.".to_string())
+    }).await.map_err(|_| "Codex model fetch timed out.".to_string())?;
+    result
 }
 
 fn discover_cli_models(provider: &LlmBridgeProvider) -> Vec<String> {
@@ -2132,6 +2298,32 @@ fn run_windows_powershell_script(script: &str, fresh_path: &str) -> std::io::Res
         .output()
 }
 
+fn install_npm_cli(package: &str) -> std::io::Result<std::process::Output> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+
+        let npm = resolve_windows_cli_path("npm").ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "Windows npm executable not found")
+        })?;
+        let mut command = std::process::Command::new(npm);
+        command.args(["install", "--global", package]);
+        // Keep shims in a per-user directory included in Raydrop's fresh PATH.
+        if let Some(app_data) = std::env::var_os("APPDATA") {
+            command.arg("--prefix").arg(std::path::Path::new(&app_data).join("npm"));
+        }
+        command
+            .env("PATH", get_fresh_system_path())
+            .stdin(std::process::Stdio::null())
+            .creation_flags(0x0800_0000)
+            .output()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        build_hidden_command("npm", &["install", "--global", package]).output()
+    }
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn install_llm_bridge_cli(
     app: AppHandle,
@@ -2199,21 +2391,9 @@ pub async fn install_llm_bridge_cli(
                         .output()
                 }
             }
-            "codex" => run_hidden_command_with_optional_stdin(
-                "npm",
-                &["install", "-g", "@openai/codex"],
-                None,
-            ),
-            "gemini" => run_hidden_command_with_optional_stdin(
-                "npm",
-                &["install", "-g", "@google/gemini-cli"],
-                None,
-            ),
-            "opencode" => run_hidden_command_with_optional_stdin(
-                "npm",
-                &["install", "-g", "opencode-ai"],
-                None,
-            ),
+            "codex" => install_npm_cli("@openai/codex"),
+            "gemini" => install_npm_cli("@google/gemini-cli"),
+            "opencode" => install_npm_cli("opencode-ai"),
             _ => {
                 return Err(format!("No automatic installer configured for '{}'", pid));
             }
@@ -2247,20 +2427,24 @@ pub async fn refresh_llm_bridge_models(
     provider_id: String,
 ) -> Result<Vec<LlmBridgeProvider>, String> {
     let st = state.inner().clone();
+    let prov = st.llm_bridge.providers.lock().unwrap()
+        .iter().find(|p| p.id == provider_id).cloned()
+        .ok_or_else(|| format!("Unknown provider '{}'", provider_id))?;
+    let codex_models = if prov.id == "codex" {
+        Some(discover_codex_models(&prov).await?)
+    } else {
+        None
+    };
     tokio::task::spawn_blocking(move || {
-        let prov = {
-            let guard = st.llm_bridge.providers.lock().unwrap();
-            guard
-                .iter()
-                .find(|p| p.id == provider_id)
-                .cloned()
-                .ok_or_else(|| format!("Unknown provider '{}'", provider_id))?
-        };
-        let discovered = discover_cli_models(&prov);
+        let discovered = if codex_models.is_none() { discover_cli_models(&prov) } else { Vec::new() };
         {
             let mut guard = st.llm_bridge.providers.lock().unwrap();
             if let Some(p) = guard.iter_mut().find(|x| x.id == provider_id) {
-                p.available_models = discovered;
+                if let Some(models) = codex_models {
+                    apply_codex_catalog(p, models);
+                } else {
+                    p.available_models = discovered;
+                }
                 p.cli_installed = check_cli_installed(&p.cli_command);
             }
         }
@@ -2277,7 +2461,7 @@ pub async fn test_llm_bridge_provider(
     provider_id: String,
 ) -> Result<Value, String> {
     let st = state.inner().clone();
-    let prov = {
+    let mut prov = {
         let guard = st.llm_bridge.providers.lock().unwrap();
         guard
             .iter()
@@ -2285,6 +2469,10 @@ pub async fn test_llm_bridge_provider(
             .cloned()
             .ok_or_else(|| format!("Unknown provider '{}'", provider_id))?
     };
+    if prov.id == "codex" {
+        prov.execution_mode = "safe".to_string();
+        prov.extra_args.clear();
+    }
 
     let started = std::time::Instant::now();
     let model = prov.default_model.clone();

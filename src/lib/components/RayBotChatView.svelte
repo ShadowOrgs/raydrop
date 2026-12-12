@@ -5,7 +5,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { marked } from "marked";
   import { raydropApi, type AiMcpConfig } from "../utils/tauri-ipc";
-  import { cloudMyDevices, appSettings } from "../stores/state";
+  import { cloudMyDevices, appSettings, stopRayBotVoice } from "../stores/state";
   import { isInMeeting } from "../stores/meeting";
   import VoiceRecorderBar from "./VoiceRecorderBar.svelte";
   import {
@@ -237,6 +237,13 @@
   };
 
   let aiConfig: AiMcpConfig | null = null;
+  interface CodexModelDetails {
+    model: string;
+    displayName: string;
+    isDefault: boolean;
+    defaultReasoningEffort: string;
+    supportedReasoningEfforts: { reasoningEffort: string }[];
+  }
   let localBridges: Array<{
     id: string;
     name: string;
@@ -244,6 +251,7 @@
     api_key: string;
     default_model: string;
     available_models?: string[];
+    model_details?: CodexModelDetails[];
     running: boolean;
   }> = [];
   let peerProxies: Array<{
@@ -262,6 +270,9 @@
     models: string[];
   }> = [];
   let chatAvailableModels: string[] = [];
+  let chatCodexModels: CodexModelDetails[] = [];
+  let chatModelError = "";
+  $: selectedCodexModel = chatCodexModels.find((model) => model.model === aiConfig?.llm_model);
   let fetchingChatModels = false;
   let showModelPicker = false;
 
@@ -278,6 +289,8 @@
 
   async function fetchChatModelsForProvider(providerKey: string, refreshCli = false) {
     fetchingChatModels = true;
+    chatModelError = "";
+    chatCodexModels = [];
     try {
       if (providerKey.startsWith("bridge:")) {
         const bid = providerKey.slice(7);
@@ -288,13 +301,20 @@
               providerId: bid,
             });
             found = localBridges.find((b) => b.id === bid);
-          } catch (_) {}
+          } catch (error) {
+            if (bid === "codex") chatModelError = String(error);
+          }
         }
         const list = [...(found?.available_models || [])];
-        if (found?.default_model && !list.includes(found.default_model)) {
+        if (bid !== "codex" && found?.default_model && !list.includes(found.default_model)) {
           list.unshift(found.default_model);
         }
+        chatCodexModels = found?.model_details ?? [];
         chatAvailableModels = list;
+        if (bid === "codex" && found?.default_model && list.length && aiConfig?.llm_provider === providerKey
+            && !list.includes(aiConfig.llm_model)) {
+          await saveQuickAiConfig({ ...aiConfig, llm_model: found.default_model, llm_reasoning_effort: undefined });
+        }
         return;
       }
       const svc = localAiServices.find((s) => s.running && s.id === providerKey);
@@ -315,6 +335,9 @@
               : [];
             if (ids.length > 0) {
               chatAvailableModels = ids;
+              chatCodexModels = json.data.flatMap((entry: { codex?: CodexModelDetails }) =>
+                entry.codex ? [entry.codex] : [],
+              );
               return;
             }
           }
@@ -343,7 +366,7 @@
     if (!aiConfig) {
       aiConfig = await raydropApi.getAiMcpConfig();
     }
-    const next: AiMcpConfig = { ...aiConfig, llm_provider: providerKey };
+    const next: AiMcpConfig = { ...aiConfig, llm_provider: providerKey, llm_reasoning_effort: undefined };
     if (providerKey.startsWith("bridge:")) {
       const bid = providerKey.slice(7);
       const found = localBridges.find((b) => b.id === bid);
@@ -376,7 +399,7 @@
     }
     await fetchChatModelsForProvider(providerKey, false);
     if (chatAvailableModels.length > 0 && !chatAvailableModels.includes(next.llm_model)) {
-      next.llm_model = chatAvailableModels[0];
+      next.llm_model = chatCodexModels.find((model) => model.isDefault)?.model ?? chatAvailableModels[0];
     }
     await saveQuickAiConfig(next);
   }
@@ -386,8 +409,14 @@
     if (!aiConfig) {
       aiConfig = await raydropApi.getAiMcpConfig();
     }
-    showModelPicker = false;
-    await saveQuickAiConfig({ ...aiConfig, llm_model: model });
+    if (!chatCodexModels.length) showModelPicker = false;
+    await saveQuickAiConfig({ ...aiConfig, llm_model: model, llm_reasoning_effort: undefined });
+  }
+
+  function selectReasoningEffort(event: Event) {
+    if (!aiConfig) return;
+    const effort = (event.currentTarget as HTMLSelectElement).value;
+    void saveQuickAiConfig({ ...aiConfig, llm_reasoning_effort: effort || undefined });
   }
 
   function applyAiConfig(cfg: Partial<AiMcpConfig> | null | undefined) {
@@ -415,7 +444,8 @@
   let liveAgentSteps: RaybotAgentStep[] = [];
   let liveUsage: RaybotUsageSummary | null = null;
   let pendingApproval: { approval_id: string; tool_name: string; summary: string } | null = null;
-  let gitCheckpointCommit: string | null = null;
+  let fileCheckpoints: Record<string, boolean> = {};
+  let sendingInCodingMode = false;
   let undoBusy = false;
 
   async function stopCodingAgent() {
@@ -431,12 +461,14 @@
     await invoke("raybot_resolve_approval", { approvalId: id, approved }).catch(() => {});
   }
 
-  async function undoGitCheckpoint() {
-    if (!activeSessionId || undoBusy) return;
+  async function undoFileEdits() {
+    if (!activeSessionId || undoBusy || sending) return;
+    const sessionId = activeSessionId;
     undoBusy = true;
     try {
-      const msg = await invoke<string>("raybot_undo_checkpoint", { sessionId: activeSessionId });
-      gitCheckpointCommit = null;
+      const msg = await invoke<string>("raybot_undo_checkpoint", { sessionId });
+      fileCheckpoints = { ...fileCheckpoints, [sessionId]: false };
+      if (activeSessionId !== sessionId) return;
       errorMsg = "";
       messages = [
         ...messages,
@@ -465,6 +497,16 @@
     chatTextareaEl.style.height = `${Math.min(chatTextareaEl.scrollHeight, maxH)}px`;
   }
   let pendingAttachments: RaybotAttachment[] = [];
+  $: effectiveCodingProvider = useArchitect && aiConfig?.architect_model
+    ? aiConfig.architect_provider || aiConfig.llm_provider
+    : aiConfig?.llm_provider;
+  $: codingModeBlockReason = targetDeviceId && targetDeviceId !== $appSettings.device_id
+    ? "Coding Mode tersedia di perangkat ini saja."
+    : effectiveCodingProvider === "anthropic" || aiConfig?.llm_prompt_tool_mode
+      ? "Coding Mode memerlukan provider OpenAI-compatible dengan tool calling."
+      : pendingAttachments.some((attachment) => attachment.kind === "image")
+        ? "Lepas lampiran gambar atau matikan Coding Mode untuk mengirim pesan ini."
+        : "";
   let chatScrollEl: HTMLDivElement | null = null;
   let lightboxImage: string | null = null;
 
@@ -488,6 +530,10 @@
   // "Hey <Persona>" hands-free wake-word assistant state + Setup Voice verification
   const HEY_RAY_STORAGE_KEY = "raydrop_hey_ray_enabled_v1";
   const HEY_RAY_TTS_KEY = "raydrop_hey_ray_tts_v1";
+  const HEY_RAY_TTS_RATE_KEY = "raydrop_hey_ray_tts_rate_v1";
+  const speechRates = [1, 1.25, 1.5, 1.75, 2];
+  const savedSpeechRate = typeof localStorage === "undefined" ? 0 : Number(localStorage.getItem(HEY_RAY_TTS_RATE_KEY));
+  let speechRate = speechRates.includes(savedSpeechRate) ? savedSpeechRate : 1.25;
   const WAKE_TRIGGER_KEY = "raydrop_wake_trigger_name_v1";
   const WAKE_VERIFIED_FOR_KEY = "raydrop_wake_verified_for_v1";
   const WAKE_SILENCE_MS_KEY = "raydrop_wake_silence_ms_v1";
@@ -718,20 +764,42 @@
   }
 
   let activeTtsAudio: HTMLAudioElement | null = null;
+  let activeUtterance: SpeechSynthesisUtterance | null = null;
+  let ttsTimer: ReturnType<typeof setTimeout> | null = null;
+  let ttsGeneration = 0;
+
+  function releaseTtsAudio() {
+    if (activeTtsAudio) {
+      const audio = activeTtsAudio;
+      activeTtsAudio = null;
+      audio.onended = null;
+      audio.onerror = null;
+      try {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      } catch {}
+    }
+  }
 
   function stopAllTtsPlayback() {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
+    ttsGeneration += 1;
+    if (ttsTimer !== null) clearTimeout(ttsTimer);
+    ttsTimer = null;
+    stopRayBotVoice.set(null);
+    if (activeUtterance) {
+      activeUtterance.onend = null;
+      activeUtterance.onerror = null;
+      activeUtterance = null;
+      try { window.speechSynthesis.cancel(); } catch {}
     }
-    if (activeTtsAudio) {
-      try {
-        activeTtsAudio.pause();
-        activeTtsAudio.src = "";
-      } catch {}
-      activeTtsAudio = null;
-    }
+    releaseTtsAudio();
+  }
+
+  function changeSpeechRate(event: Event) {
+    speechRate = Number((event.currentTarget as HTMLSelectElement).value);
+    localStorage.setItem(HEY_RAY_TTS_RATE_KEY, String(speechRate));
+    if (activeTtsAudio) activeTtsAudio.playbackRate = speechRate;
   }
 
   function pickIndonesianVoice(gender: "female" | "male" | "neutral"): SpeechSynthesisVoice | null {
@@ -791,11 +859,17 @@
     if (!clean) return;
 
     stopAllTtsPlayback();
+    const generation = ttsGeneration;
     heyRayStatus = "speaking";
 
     const finishSpeaking = (armFollowUp: boolean) => {
-      if (!heyRayEnabled) return;
-      if (armFollowUp) {
+      if (generation !== ttsGeneration) return;
+      stopAllTtsPlayback();
+      if (!heyRayEnabled) {
+        heyRayStatus = "off";
+      } else if ($isInMeeting) {
+        heyRayStatus = "paused_meeting";
+      } else if (armFollowUp) {
         wakeArmedUntil = Date.now() + 8_000;
         heyRayStatus = "armed";
         if (wakeArmTimer) clearTimeout(wakeArmTimer);
@@ -808,28 +882,24 @@
         heyRayStatus = Date.now() < wakeArmedUntil ? "armed" : "standby";
       }
     };
+    stopRayBotVoice.set(() => finishSpeaking(false));
+    ttsTimer = setTimeout(() => finishSpeaking(false), 90_000);
 
     const idVoice = pickIndonesianVoice(personaGender);
     if (!idVoice) {
       try {
         const audioDataUrl = await invoke<string>("tts_speak_indonesian", { text: clean });
+        if (generation !== ttsGeneration) return;
         const audio = new Audio(audioDataUrl);
         activeTtsAudio = audio;
-        audio.playbackRate = personaGender === "female" ? 1.03 : personaGender === "male" ? 0.94 : 1.0;
-        const safetyTimer = setTimeout(() => finishSpeaking(true), Math.min(35_000, Math.max(6_000, clean.length * 110)));
-        audio.onended = () => {
-          clearTimeout(safetyTimer);
-          if (activeTtsAudio === audio) activeTtsAudio = null;
-          finishSpeaking(true);
-        };
-        audio.onerror = () => {
-          clearTimeout(safetyTimer);
-          if (activeTtsAudio === audio) activeTtsAudio = null;
-          finishSpeaking(false);
-        };
+        audio.playbackRate = speechRate;
+        audio.onended = () => finishSpeaking(true);
         await audio.play();
+        if (generation === ttsGeneration) audio.onerror = () => finishSpeaking(false);
         return;
       } catch (err) {
+        if (generation !== ttsGeneration) return;
+        releaseTtsAudio();
         console.warn("[TTS] Indonesian backend TTS fallback error:", err);
       }
     }
@@ -842,20 +912,19 @@
     try {
       const utter = new SpeechSynthesisUtterance(clean);
       utter.lang = idVoice?.lang || "id-ID";
-      utter.rate = 1.05;
+      utter.rate = speechRate;
       if (idVoice) {
         utter.voice = idVoice;
       }
       utter.pitch = personaGender === "female" ? 1.15 : personaGender === "male" ? 0.86 : 1.0;
-      const ttsSafetyTimer = setTimeout(() => finishSpeaking(true), Math.min(28_000, Math.max(5_000, clean.length * 95)));
-      utter.onend = () => {
-        clearTimeout(ttsSafetyTimer);
-        finishSpeaking(true);
+      activeUtterance = utter;
+      const onUtteranceFinished = (success: boolean) => {
+        if (generation !== ttsGeneration) return;
+        activeUtterance = null;
+        finishSpeaking(success);
       };
-      utter.onerror = () => {
-        clearTimeout(ttsSafetyTimer);
-        finishSpeaking(false);
-      };
+      utter.onend = () => onUtteranceFinished(true);
+      utter.onerror = () => onUtteranceFinished(false);
       window.speechSynthesis.speak(utter);
     } catch {
       finishSpeaking(false);
@@ -865,11 +934,7 @@
   async function handleWakeTranscript(rawTranscript: string) {
     const clean = rawTranscript.trim();
     if (!clean || recording || sending || wakeBusy) return;
-    if (
-      (typeof window !== "undefined" && window.speechSynthesis?.speaking) ||
-      (activeTtsAudio && !activeTtsAudio.paused)
-    )
-      return;
+    if ($stopRayBotVoice) return;
 
     if (isVoiceSetupOpen && setupListening) {
       setupLastHeard = clean;
@@ -933,18 +998,19 @@
     heyRayStatus = "processing";
     try {
       const reply = await sendMessage(commandToSend);
-      if (reply && heyRayEnabled) {
+      if (reply && heyRayEnabled && !$isInMeeting) {
         speakWakeReply(reply);
       }
     } finally {
       wakeBusy = false;
-      if (heyRayEnabled && heyRayStatus !== "speaking") {
+      if (heyRayEnabled && !$isInMeeting && heyRayStatus !== "speaking") {
         heyRayStatus = Date.now() < wakeArmedUntil ? "armed" : "standby";
       }
     }
   }
 
   function stopHeyRayEngine() {
+    stopAllTtsPlayback();
     if (wakeRestartTimer) {
       clearTimeout(wakeRestartTimer);
       wakeRestartTimer = null;
@@ -1067,11 +1133,7 @@
 
       const startBurst = () => {
         if (wakeVadRecorder || recording || sending || wakeBusy) return;
-        if (
-      (typeof window !== "undefined" && window.speechSynthesis?.speaking) ||
-      (activeTtsAudio && !activeTtsAudio.paused)
-    )
-      return;
+        if ($stopRayBotVoice) return;
         wakeVadChunks = [];
         const rec = new MediaRecorder(stream);
         wakeVadRecorder = rec;
@@ -1364,9 +1426,6 @@
     if (heyRayEnabled) {
       startHeyRayEngine();
     } else {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
       stopHeyRayEngine();
     }
   }
@@ -1376,9 +1435,7 @@
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(HEY_RAY_TTS_KEY, String(heyRayTtsEnabled));
     }
-    if (!heyRayTtsEnabled && typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    if (!heyRayTtsEnabled) $stopRayBotVoice?.();
   }
 
   const QUICK_PROMPTS = [
@@ -1504,9 +1561,9 @@
     ).then((fn) => {
       unlistenApproval = fn;
     });
-    listen<{ session_id: string; commit: string }>("raybot_git_checkpoint", (ev) => {
-      if (ev.payload?.session_id === activeSessionId && ev.payload.commit) {
-        gitCheckpointCommit = ev.payload.commit;
+    listen<{ session_id: string }>("raybot_file_checkpoint", (ev) => {
+      if (ev.payload?.session_id) {
+        fileCheckpoints = { ...fileCheckpoints, [ev.payload.session_id]: true };
       }
     }).then((fn) => {
       unlistenCheckpoint = fn;
@@ -1524,7 +1581,6 @@
 
   async function selectSession(id: string) {
     if (id !== activeSessionId) {
-      gitCheckpointCommit = null;
       liveAgentSteps = [];
       pendingApproval = null;
     }
@@ -1873,7 +1929,6 @@
     }
     cancelVoiceRecord();
     stopHeyRayEngine();
-    stopAllTtsPlayback();
   });
 
   function removeAttachment(idx: number) {
@@ -1883,6 +1938,11 @@
   async function sendMessage(overrideText?: string): Promise<string | null> {
     const text = (overrideText ?? inputText).trim();
     if (!text && pendingAttachments.length === 0) return null;
+    const useRemote = Boolean(targetDeviceId && targetDeviceId !== $appSettings.device_id);
+    if (!useRemote && codingMode && codingModeBlockReason) {
+      errorMsg = codingModeBlockReason;
+      return null;
+    }
     if (sending) return null;
 
     if (!activeSessionId) {
@@ -1915,13 +1975,12 @@
     await scrollToBottom();
 
     sending = true;
+    sendingInCodingMode = !useRemote && codingMode;
     errorMsg = "";
     liveAgentSteps = [];
     liveUsage = null;
     pendingApproval = null;
     try {
-      const useRemote =
-        targetDeviceId && targetDeviceId !== $appSettings.device_id;
       const res = useRemote
         ? await invoke<RaybotSendResult>("raybot_remote_send_message", {
             targetDeviceId,
@@ -1933,7 +1992,7 @@
             sessionId: activeSessionId,
             text,
             attachments: atts,
-            codingMode,
+            codingMode: sendingInCodingMode,
             useArchitect,
           });
       const assistantMsg: RaybotMessage = {
@@ -2187,6 +2246,28 @@
               {/if}
             </button>
           {/if}
+          {#if heyRayTtsEnabled}
+            <select
+              value={speechRate}
+              on:change={changeSpeechRate}
+              aria-label="Kecepatan suara RayBot"
+              title="Kecepatan suara RayBot"
+              class="px-2 py-1 rounded-lg bg-slate-800/80 text-slate-200 border border-slate-700 text-xs cursor-pointer"
+            >
+              {#each speechRates as rate}
+                <option value={rate}>{rate}×</option>
+              {/each}
+            </select>
+          {/if}
+          {#if $stopRayBotVoice}
+            <button
+              type="button"
+              on:click={() => $stopRayBotVoice?.()}
+              class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 text-rose-200 border border-rose-500/40 text-xs font-semibold hover:bg-rose-500/25"
+            >
+              <Square class="w-3 h-3" /> Stop suara
+            </button>
+          {/if}
         </div>
 
         <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-xs">
@@ -2428,9 +2509,9 @@
               <div class="flex items-center justify-between gap-3">
                 <div class="flex items-center gap-2">
                   <Loader2 class="w-4 h-4 animate-spin" />
-                  <span>{codingMode ? "Coding Agent working..." : "RayBot is thinking & running tools..."}</span>
+                  <span>{sendingInCodingMode ? "Coding Agent working..." : "RayBot is thinking & running tools..."}</span>
                 </div>
-                {#if codingMode}
+                {#if sendingInCodingMode}
                   <button
                     type="button"
                     on:click={stopCodingAgent}
@@ -2452,7 +2533,7 @@
                   <div class="text-[11px] font-semibold text-amber-300">
                     Safe Mode Confirmation: {pendingApproval.tool_name}
                   </div>
-                  <div class="text-[10px] font-mono text-slate-200 break-all">{pendingApproval.summary}</div>
+                  <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-all text-[10px] font-mono text-slate-200">{pendingApproval.summary}</pre>
                   <div class="flex items-center gap-2">
                     <button
                       type="button"
@@ -2552,16 +2633,16 @@
                 <input type="file" accept="image/*" multiple class="hidden" on:change={handleImageInputChange} />
               </label>
 
-              {#if !targetDeviceId && aiConfig}
+              {#if (!targetDeviceId || targetDeviceId === $appSettings.device_id) && aiConfig}
                 <button
                   type="button"
                   on:click={() => (codingMode = !codingMode)}
                   class="inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-semibold transition cursor-pointer shrink-0 {codingMode
                     ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
                     : 'bg-slate-800/70 border-slate-700/70 text-slate-400 hover:text-slate-200'}"
-                  title="Coding Agent Mode (Token-Saver: scoped project/code tools + 20-step ReAct + pruning)"
+                  title={codingModeBlockReason || "Coding Agent Mode untuk workspace aktif"}
                 >
-                  <span>{codingMode ? "Code: ON" : "Code"}</span>
+                  <span>{codingMode ? codingModeBlockReason ? "Code: Tidak tersedia" : "Code: ON" : "Code"}</span>
                 </button>
                 {#if codingMode && aiConfig.architect_model}
                   <button
@@ -2575,15 +2656,15 @@
                     <span>Architect</span>
                   </button>
                 {/if}
-                {#if gitCheckpointCommit}
+                {#if fileCheckpoints[activeSessionId]}
                   <button
                     type="button"
-                    disabled={undoBusy}
-                    on:click={undoGitCheckpoint}
+                    disabled={undoBusy || sending}
+                    on:click={undoFileEdits}
                     class="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-semibold transition cursor-pointer shrink-0 disabled:opacity-50"
-                    title="Undo Coding Agent file edits to Git checkpoint"
+                    title="Pulihkan perubahan file langsung oleh Coding Agent"
                   >
-                    <span>{undoBusy ? "Undoing..." : "Undo Git"}</span>
+                    <span>{undoBusy ? "Undoing..." : "Undo edit"}</span>
                   </button>
                 {/if}
                 <button
@@ -2665,8 +2746,11 @@
 
                     <div>
                       <span class="block text-[10px] text-slate-400 mb-1">Model</span>
+                      {#if chatModelError}
+                        <p class="mb-1 text-xs text-rose-300" role="alert">{chatModelError}</p>
+                      {/if}
                       <div class="max-h-44 overflow-y-auto space-y-1 pr-0.5">
-                        {#each (chatAvailableModels.includes(aiConfig.llm_model) ? chatAvailableModels : [aiConfig.llm_model, ...chatAvailableModels].filter(Boolean)) as m}
+                        {#each (aiConfig.llm_provider === "bridge:codex" || chatAvailableModels.includes(aiConfig.llm_model) ? chatAvailableModels : [aiConfig.llm_model, ...chatAvailableModels].filter(Boolean)) as m}
                           <button
                             type="button"
                             on:click={() => selectChatModel(m)}
@@ -2674,7 +2758,7 @@
                               ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
                               : 'bg-slate-950/60 hover:bg-slate-800 text-slate-300 border border-transparent'}"
                           >
-                            <span class="truncate">{m}</span>
+                            <span class="truncate">{chatCodexModels.find((model) => model.model === m)?.displayName ?? m}</span>
                             {#if aiConfig.llm_model === m}
                               <Check class="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                             {/if}
@@ -2682,6 +2766,21 @@
                         {/each}
                       </div>
                     </div>
+                    {#if selectedCodexModel?.supportedReasoningEfforts.length}
+                      <label class="block text-[10px] text-slate-400">
+                        Reasoning effort
+                        <select
+                          value={aiConfig.llm_reasoning_effort ?? ""}
+                          on:change={selectReasoningEffort}
+                          class="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200"
+                        >
+                          <option value="">Default ({selectedCodexModel.defaultReasoningEffort})</option>
+                          {#each selectedCodexModel.supportedReasoningEfforts as effort}
+                            <option value={effort.reasoningEffort}>{effort.reasoningEffort === "low" ? "Light (Low)" : effort.reasoningEffort}</option>
+                          {/each}
+                        </select>
+                      </label>
+                    {/if}
                   </div>
                 {/if}
               {/if}
@@ -2774,10 +2873,13 @@
           </select>
           <button
             type="button"
-            on:click={() => speakWakeReply(`Hello, I am ${personaName}. How can I help you today?`)}
+            on:click={() => {
+              if ($stopRayBotVoice) $stopRayBotVoice();
+              else void speakWakeReply(`Hello, I am ${personaName}. How can I help you today?`);
+            }}
             class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-cyan-300 border border-slate-700 cursor-pointer shrink-0"
           >
-            Test TTS
+            {$stopRayBotVoice ? "Stop suara" : "Test TTS"}
           </button>
         </div>
       </div>

@@ -5593,7 +5593,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "raydrop"
-version = "1.2.143"
+version = "1.3.5"
 dependencies = [
  "arboard",
  "async-trait",
@@ -5645,6 +5645,7 @@ dependencies = [
  "uuid",
  "vigem-client",
  "walkdir",
+ "windows-sys 0.61.2",
  "winreg 0.52.0",
  "x25519-dalek",
  "zip",

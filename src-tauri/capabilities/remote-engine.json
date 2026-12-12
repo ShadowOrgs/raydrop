@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "remote-engine",
+  "description": "Event and window identity access for the isolated Remote Desktop host",
+  "windows": ["remote-engine"],
+  "permissions": ["core:event:default"]
+}

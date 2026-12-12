@@ -23,6 +23,7 @@ export interface SoundBoardTab {
 
 const STORAGE_BOARDS_KEY = "raydrop_soundboard_boards_v2";
 const STORAGE_PADS_KEY = "raydrop_soundboard_pads_v2";
+const STORAGE_EXPANDED_SOUNDS_KEY = "raydrop_soundboard_expanded_sounds_v1";
 const STORAGE_MASTER_VOL_KEY = "raydrop_soundboard_master_vol_v1";
 const STORAGE_OVERLAP_KEY = "raydrop_soundboard_overlap_v1";
 const STORAGE_SPEAKER_ID_KEY = "raydrop_soundboard_speaker_id_v1";
@@ -36,7 +37,7 @@ const DEFAULT_BOARDS: SoundBoardTab[] = [
   { id: "board_3", name: "Board 3" },
 ];
 
-const DEFAULT_SOUNDS: SoundPad[] = [
+const ORIGINAL_SOUNDS: SoundPad[] = [
   { id: "snd_berisik", boardId: "board_1", name: "BERISIK", src: "/sounds/BERISIK.mp3", color: "pink", shortcut: "", volume: 1 },
   { id: "snd_bruh", boardId: "board_1", name: "BRUH", src: "/sounds/BRUH.mp3", color: "blue", shortcut: "", volume: 1 },
   { id: "snd_cihuy", boardId: "board_1", name: "Cihuy", src: "/sounds/Cihuy.mp3", color: "emerald", shortcut: "", volume: 1 },
@@ -57,6 +58,38 @@ const DEFAULT_SOUNDS: SoundPad[] = [
   { id: "snd_wuhuu", boardId: "board_1", name: "Wuhuu Mubtong", src: "/sounds/wuhuu-mubtong.mp3", color: "cyan", shortcut: "", volume: 1 },
 ];
 
+const EXPANDED_SOUNDS: SoundPad[] = [
+  { id: "snd_anime_girl_laugh", boardId: "board_1", name: "Anime Girl Laugh", src: "/sounds/anime girl laugh.mp3", color: "pink", shortcut: "", volume: 1 },
+  { id: "snd_anime_girl_moan", boardId: "board_1", name: "Anime Girl Moan", src: "/sounds/Anime Girl Moan.mp3", color: "blue", shortcut: "", volume: 1 },
+  { id: "snd_mika_ok", boardId: "board_1", name: "Blue Archive Mika OK", src: "/sounds/Blue Archive Mika OK.mp3", color: "emerald", shortcut: "", volume: 1 },
+  { id: "snd_bohahaha", boardId: "board_1", name: "Bohahaha Inoue", src: "/sounds/Bohahaha Inoue.mp3", color: "amber", shortcut: "", volume: 1 },
+  { id: "snd_goblok_kobo", boardId: "board_1", name: "Goblok Kobo", src: "/sounds/Goblok Kobo.mp3", color: "teal", shortcut: "", volume: 1 },
+  { id: "snd_hoshino_uhe", boardId: "board_1", name: "Hoshino Uhe", src: "/sounds/Hoshino uhe.mp3", color: "purple", shortcut: "", volume: 1 },
+  { id: "snd_itadakimasu", boardId: "board_1", name: "Itadakimasu", src: "/sounds/Itadakimasu-time to eat anime.mp3", color: "cyan", shortcut: "", volume: 1 },
+  { id: "snd_kobo_ga_boleh_toxic", boardId: "board_1", name: "Kobo: Ga Boleh Toxic", src: "/sounds/Kobo Kanaeru prit pritt ga boleh toxic ga boleh toxic Sound Eff.mp3", color: "pink", shortcut: "", volume: 1 },
+  { id: "snd_megumin_explosion", boardId: "board_1", name: "Megumin's Explosion", src: "/sounds/Megumin's explosion.mp3", color: "blue", shortcut: "", volume: 1 },
+  { id: "snd_oh_my_gahh", boardId: "board_1", name: "Oh My Gahh", src: "/sounds/Oh my gahh.mp3", color: "emerald", shortcut: "", volume: 1 },
+  { id: "snd_onichan", boardId: "board_1", name: "Onichan", src: "/sounds/onichan.mp3", color: "amber", shortcut: "", volume: 1 },
+  { id: "snd_onichan_h_audio", boardId: "board_1", name: "Onichan H-Audio", src: "/sounds/onichan h-audio.mp3", color: "teal", shortcut: "", volume: 1 },
+  { id: "snd_rubychan_suki", boardId: "board_1", name: "Rubychan Suki", src: "/sounds/rubychan suki_.mp3", color: "purple", shortcut: "", volume: 1 },
+  { id: "snd_tuturu", boardId: "board_1", name: "TUTURU", src: "/sounds/TUTURU.mp3", color: "cyan", shortcut: "", volume: 1 },
+  { id: "snd_uwu", boardId: "board_1", name: "UwU", src: "/sounds/UwU.mp3", color: "pink", shortcut: "", volume: 1 },
+  { id: "snd_zeta_aku_juga_mau", boardId: "board_1", name: "Zeta Aku Juga Mau", src: "/sounds/vestia zeta aku juga mau sound effect.mp3", color: "blue", shortcut: "", volume: 1 },
+  { id: "snd_zeta_dadah", boardId: "board_1", name: "Zeta Dadah", src: "/sounds/Vestia Zeta dadah.mp3", color: "emerald", shortcut: "", volume: 1 },
+  { id: "snd_zeta_halo_sayang", boardId: "board_1", name: "Zeta Halo Sayang", src: "/sounds/Vestia Zeta halo sayang Sound Effect (128 kbps).mp3", color: "amber", shortcut: "", volume: 1 },
+  { id: "snd_zeta_kenapa", boardId: "board_1", name: "Zeta Kenapa", src: "/sounds/Vestia Zeta kenapa.mp3", color: "teal", shortcut: "", volume: 1 },
+  { id: "snd_zeta_muach", boardId: "board_1", name: "Zeta Muach", src: "/sounds/Vestia Zeta Muach.mp3", color: "purple", shortcut: "", volume: 1 },
+  { id: "snd_zeta_santai_dulu", boardId: "board_1", name: "Zeta Santai Dulu Gak Sih", src: "/sounds/Vestia Zeta Santai Dulu Gak Sih.mp3", color: "cyan", shortcut: "", volume: 1 },
+  { id: "snd_zeta_tapi_boong", boardId: "board_1", name: "Zeta Tapi Boong", src: "/sounds/Vestia Zeta Tapi Boong.mp3", color: "pink", shortcut: "", volume: 1 },
+  { id: "snd_zeta_uwee", boardId: "board_1", name: "Zeta Uwee", src: "/sounds/Vestia Zeta uwee.mp3", color: "blue", shortcut: "", volume: 1 },
+  { id: "snd_wow", boardId: "board_1", name: "WOW", src: "/sounds/WOW.mp3", color: "emerald", shortcut: "", volume: 1 },
+  { id: "snd_yemete", boardId: "board_1", name: "Yemete", src: "/sounds/Yemete.mp3", color: "amber", shortcut: "", volume: 1 },
+  { id: "snd_zeta_ah_gapapa", boardId: "board_1", name: "Zeta Ah Gapapa", src: "/sounds/Zeta ah gapapa.mp3", color: "teal", shortcut: "", volume: 1 },
+  { id: "snd_zeta_jangan_dong", boardId: "board_1", name: "Zeta Jangan Dong", src: "/sounds/Zeta Jangan dong.mp3", color: "purple", shortcut: "", volume: 1 },
+];
+
+const DEFAULT_SOUNDS = [...ORIGINAL_SOUNDS, ...EXPANDED_SOUNDS];
+
 function loadJson<T>(key: string, fallback: T): T {
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -74,13 +107,24 @@ function loadStr(key: string, fallback = ""): string {
   return localStorage.getItem(key) || fallback;
 }
 
-export const soundBoards = writable<SoundBoardTab[]>(
-  loadJson<SoundBoardTab[]>(STORAGE_BOARDS_KEY, DEFAULT_BOARDS),
-);
-export const activeSoundBoardId = writable<string>("board_1");
-export const soundPads = writable<SoundPad[]>(
-  loadJson<SoundPad[]>(STORAGE_PADS_KEY, DEFAULT_SOUNDS),
-);
+const savedBoards = loadJson<SoundBoardTab[]>(STORAGE_BOARDS_KEY, DEFAULT_BOARDS);
+const initialBoard = savedBoards.find((board) => board.id === "board_1") ?? savedBoards[0];
+const hasExpandedSounds = loadStr(STORAGE_EXPANDED_SOUNDS_KEY) === "true";
+
+function loadSoundPads(): SoundPad[] {
+  const pads = loadJson<SoundPad[]>(STORAGE_PADS_KEY, DEFAULT_SOUNDS);
+  if (hasExpandedSounds || !initialBoard) return pads;
+  const existingIds = new Set(pads.map((pad) => pad.id));
+  const existingSources = new Set(pads.map((pad) => pad.src));
+  const missingPads = EXPANDED_SOUNDS
+    .filter((pad) => !existingIds.has(pad.id) && !existingSources.has(pad.src))
+    .map((pad) => ({ ...pad, boardId: initialBoard.id }));
+  return [...pads, ...missingPads];
+}
+
+export const soundBoards = writable<SoundBoardTab[]>(savedBoards);
+export const activeSoundBoardId = writable<string>(initialBoard?.id ?? "board_1");
+export const soundPads = writable<SoundPad[]>(loadSoundPads());
 export const soundMasterVolume = writable<number>(
   parseFloat(loadStr(STORAGE_MASTER_VOL_KEY, "0.9")) || 0.9,
 );
@@ -145,10 +189,15 @@ export function syncShortcutsToBackend(pads: SoundPad[], force = false) {
   invoke("soundboard_sync_shortcuts", { shortcuts: payload }).catch(() => {});
 }
 
+let expandedSoundsSaved = hasExpandedSounds;
 soundPads.subscribe((list) => {
   if (typeof localStorage !== "undefined") {
     try {
       localStorage.setItem(STORAGE_PADS_KEY, JSON.stringify(list));
+      if (!expandedSoundsSaved) {
+        localStorage.setItem(STORAGE_EXPANDED_SOUNDS_KEY, "true");
+        expandedSoundsSaved = true;
+      }
     } catch {}
   }
   syncShortcutsToBackend(list);

@@ -152,6 +152,34 @@ pub fn process_incoming_clipboard_if_trusted(
 
 /// Forcefully pops up and focuses the main Raydrop window on the Win32 main UI thread,
 /// even if the app was minimized in the System Tray or behind another foreground application.
+pub(super) fn emit_meeting_signal(app: &AppHandle, peer: &str, session_id: &str, payload: serde_json::Value) {
+    let remote_kind = if session_id.starts_with("remote:") { payload["type"].as_str() } else { None };
+    #[cfg(feature = "desktop")]
+    if crate::host_window_guard::engine_is_ready() && matches!(
+        remote_kind, Some("remote_request_auth" | "remote_webrtc_answer" | "remote_webrtc_candidate" | "remote_session_ended" | "remote_video_stalled")
+    ) {
+        let _ = app.emit("remote_host_engine_signal", serde_json::json!({
+            "from_device_id": peer, "session_id": session_id, "payload": &payload,
+        }));
+        if matches!(remote_kind, Some("remote_request_auth" | "remote_webrtc_answer" | "remote_video_stalled")) {
+            return;
+        }
+    }
+    #[cfg(all(feature = "desktop", target_os = "windows"))]
+    if remote_kind == Some("remote_request_auth") {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = handle.get_webview_window("main") {
+                crate::host_window_guard::reconcile(&window);
+            }
+        });
+    }
+    let _ = remote_kind;
+    let _ = app.emit("meeting_signal_received", serde_json::json!({
+        "from_device_id": peer, "session_id": session_id, "payload": payload,
+    }));
+}
+
 pub fn popup_and_focus_main_window(app: &AppHandle) {
     #[cfg(feature = "desktop")]
     {
@@ -928,14 +956,7 @@ where
             return Ok(());
         }
 
-        let _ = app.emit(
-            "meeting_signal_received",
-            serde_json::json!({
-                "from_device_id": from_dev_id,
-                "session_id": session_id,
-                "payload": payload,
-            }),
-        );
+        emit_meeting_signal(&app, &from_dev_id, &session_id, payload);
         let _ = writer.write_all(b"OK").await;
         return Ok(());
     }

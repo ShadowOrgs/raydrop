@@ -901,6 +901,8 @@ let initialized = false;
 let unlistenSignal: UnlistenFn | null = null;
 let unsubNetwork: (() => void) | null = null;
 let unsubDevices: (() => void) | null = null;
+let unsubAutoSync: (() => void) | null = null;
+let unsubOutboxRetry: (() => void) | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 let prevSignalingConnected = false;
@@ -1046,12 +1048,20 @@ export async function initClipboardEverywhere(): Promise<void> {
     prevOnlineSet = nowOnline;
   });
 
-  // Periodic background flush every 5s when queued items exist
-  flushTimer = setInterval(() => {
-    if (get(cpeOutbox).length > 0 && get(networkInfo).signalingConnected) {
-      flushOutbox().catch(() => {});
+  const canRetryOutbox = derived(
+    [cpeOutbox, networkInfo],
+    ([$outbox, $network]) => $outbox.length > 0 && Boolean($network.signalingConnected),
+  );
+  unsubOutboxRetry = canRetryOutbox.subscribe((canRetry) => {
+    if (canRetry && flushTimer === null) {
+      flushTimer = setInterval(() => {
+        flushOutbox().catch(() => {});
+      }, 5000);
+    } else if (!canRetry && flushTimer !== null) {
+      clearInterval(flushTimer);
+      flushTimer = null;
     }
-  }, 5000);
+  });
 
   // OS clipboard watcher for Auto-sync
   try {
@@ -1061,15 +1071,17 @@ export async function initClipboardEverywhere(): Promise<void> {
     }
   } catch {}
 
-  pollTimer = setInterval(async () => {
-    if (!get(cpeAutoSync)) return;
+  let clipboardPollPending = false;
+  const pollClipboard = async () => {
+    if (clipboardPollPending || !get(cpeAutoSync)) return;
+    clipboardPollPending = true;
     try {
       const res = await raydropApi.readSystemClipboardIfChanged(lastSeq).catch(() => null);
-      if (!res || !res.changed) return;
+      if (!get(cpeAutoSync) || !res || !res.changed) return;
       lastSeq = res.seq;
 
       const rich = await invoke<RichClipboardResult>('clipboard_read_rich').catch(() => null);
-      if (!rich || rich.kind === 'empty') return;
+      if (!get(cpeAutoSync) || !rich || rich.kind === 'empty') return;
 
       if (rich.kind === 'text' && rich.text) {
         const sig = signatureForText(rich.text);
@@ -1092,8 +1104,18 @@ export async function initClipboardEverywhere(): Promise<void> {
       }
     } catch {
       // ignore transient clipboard lock
+    } finally {
+      clipboardPollPending = false;
     }
-  }, 1400);
+  };
+  unsubAutoSync = cpeAutoSync.subscribe((enabled) => {
+    if (enabled && pollTimer === null) {
+      pollTimer = setInterval(pollClipboard, 1400);
+    } else if (!enabled && pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  });
 }
 
 export function destroyClipboardEverywhere(): void {
@@ -1109,6 +1131,10 @@ export function destroyClipboardEverywhere(): void {
     unsubDevices();
     unsubDevices = null;
   }
+  unsubAutoSync?.();
+  unsubAutoSync = null;
+  unsubOutboxRetry?.();
+  unsubOutboxRetry = null;
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;

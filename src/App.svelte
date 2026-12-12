@@ -8,30 +8,14 @@
   import FloatingRail from "./lib/components/FloatingRail.svelte";
   import ContactList from "./lib/components/ContactList.svelte";
   import ActiveTransfers from "./lib/components/ActiveTransfers.svelte";
-  import ChatView from "./lib/components/ChatView.svelte";
   import TransferModal from "./lib/components/TransferModal.svelte";
   import TraySettings from "./lib/components/TraySettings.svelte";
   import AuthModal from "./lib/components/AuthModal.svelte";
   import UpdateModal from "./lib/components/UpdateModal.svelte";
   import MagnetDownloadModal from "./lib/components/MagnetDownloadModal.svelte";
   import BrowserExtensionModal from "./lib/components/BrowserExtensionModal.svelte";
-  import MeetingView from "./lib/components/MeetingView.svelte";
   import MeetingInviteModal from "./lib/components/MeetingInviteModal.svelte";
   import WinampPlayer from "./lib/components/WinampPlayer.svelte";
-  import RemoteDesktopView from "./lib/components/RemoteDesktopView.svelte";
-  import DashboardView from "./lib/components/DashboardView.svelte";
-  import ClipboardHistoryView from "./lib/components/ClipboardHistoryView.svelte";
-  import CopyPasteEverywhereView from "./lib/components/CopyPasteEverywhereView.svelte";
-  import NotesView from "./lib/components/NotesView.svelte";
-  import ConverterView from "./lib/components/ConverterView.svelte";
-  import WebDebuggerView from "./lib/components/WebDebuggerView.svelte";
-  import SkillsLibraryView from "./lib/components/SkillsLibraryView.svelte";
-  import McpLibraryView from "./lib/components/McpLibraryView.svelte";
-  import RayBotChatView from "./lib/components/RayBotChatView.svelte";
-  import LlmBridgeView from "./lib/components/LlmBridgeView.svelte";
-  import WhatsAppBotView from "./lib/components/WhatsAppBotView.svelte";
-  import DevOpsView from "./lib/components/DevOpsView.svelte";
-  import SoundboardView from "./lib/components/SoundboardView.svelte";
   import {
     handleGlobalSoundboardKeydown,
     triggerSoundPadById,
@@ -108,6 +92,7 @@
     cliConvertFiles,
     authModalOpen,
     activeMainTab,
+    stopRayBotVoice,
     activeChatPeerId,
     isDraggingFiles,
     cpeDroppedFiles,
@@ -266,6 +251,7 @@
   }
 
   onMount(async () => {
+    initRemoteDesktopListener();
     if (typeof window !== "undefined" && window.innerWidth < 768) {
       activeMainTab.set("home");
     }
@@ -848,7 +834,6 @@
         initAvatarStore(),
         loadRemoteDesktopSettings(),
       ]);
-      initRemoteDesktopListener();
       initClipboardEverywhere().catch(() => {});
     } catch (err) {
       console.warn("App initialization warning:", err);
@@ -982,6 +967,18 @@
   ></div>
 
   <Header />
+  {#if $stopRayBotVoice && $activeMainTab !== "raybot"}
+    <div class="flex items-center justify-end gap-2 px-3 pb-1 text-xs text-slate-300">
+      <span>Balasan suara RayBot</span>
+      <button
+        type="button"
+        on:click={() => $stopRayBotVoice?.()}
+        class="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-1 font-semibold text-rose-200 hover:bg-rose-500/25"
+      >
+        Stop suara
+      </button>
+    </div>
+  {/if}
 
   <!-- Workspace: Spatial Floating Left Pill Dock + Translucent Spatial Window -->
   <div
@@ -1450,7 +1447,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <ChatView />
+            {#await import("./lib/components/ChatView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.meeting || $isInMeeting}
@@ -1459,7 +1462,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <MeetingView />
+            {#await import("./lib/components/MeetingView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.remote || $activeRemoteSession}
@@ -1468,7 +1477,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <RemoteDesktopView />
+            {#await import("./lib/components/RemoteDesktopView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.dashboard}
@@ -1477,7 +1492,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <DashboardView active={$activeMainTab === "dashboard"} />
+            {#await import("./lib/components/DashboardView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} active={$activeMainTab === "dashboard"} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.clipboard}
@@ -1486,7 +1507,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <ClipboardHistoryView active={$activeMainTab === "clipboard"} />
+            {#await import("./lib/components/ClipboardHistoryView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} active={$activeMainTab === "clipboard"} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.copyeverywhere}
@@ -1495,7 +1522,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <CopyPasteEverywhereView active={$activeMainTab === "copyeverywhere"} />
+            {#await import("./lib/components/CopyPasteEverywhereView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} active={$activeMainTab === "copyeverywhere"} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.notes}
@@ -1504,7 +1537,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <NotesView active={$activeMainTab === "notes"} />
+            {#await import("./lib/components/NotesView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} active={$activeMainTab === "notes"} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.converter || $cliConvertFiles.length > 0}
@@ -1513,7 +1552,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <ConverterView />
+            {#await import("./lib/components/ConverterView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.webdebugger}
@@ -1522,7 +1567,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <WebDebuggerView />
+            {#await import("./lib/components/WebDebuggerView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.skills}
@@ -1531,7 +1582,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <SkillsLibraryView />
+            {#await import("./lib/components/SkillsLibraryView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.mcplibrary}
@@ -1540,7 +1597,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <McpLibraryView />
+            {#await import("./lib/components/McpLibraryView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.raybot}
@@ -1549,7 +1612,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <RayBotChatView />
+            {#await import("./lib/components/RayBotChatView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.llmbridge}
@@ -1558,7 +1627,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <LlmBridgeView />
+            {#await import("./lib/components/LlmBridgeView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.whatsappbot}
@@ -1567,7 +1642,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <WhatsAppBotView />
+            {#await import("./lib/components/WhatsAppBotView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.devops}
@@ -1576,7 +1657,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <DevOpsView />
+            {#await import("./lib/components/DevOpsView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.soundboard}
@@ -1585,7 +1672,13 @@
               ? 'flex flex-col'
               : 'hidden'}"
           >
-            <SoundboardView />
+            {#await import("./lib/components/SoundboardView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} active={$activeMainTab === "soundboard"} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
           </div>
         {/if}
         {#if visitedTabs.lan || visitedTabs.devices || visitedTabs.contacts}

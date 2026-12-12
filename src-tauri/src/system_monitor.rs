@@ -45,6 +45,7 @@ struct MonitorState {
     components: Components,
     last_net_sample: std::time::Instant,
     last_disk_list_refresh: std::time::Instant,
+    last_disk_usage_refresh: std::time::Instant,
     last_sensor_refresh: std::time::Instant,
     gpu_name: String,
     #[cfg(target_os = "windows")]
@@ -203,6 +204,7 @@ pub fn collect_system_telemetry() -> SystemTelemetry {
             components,
             last_net_sample: now,
             last_disk_list_refresh: now,
+            last_disk_usage_refresh: now,
             last_sensor_refresh: now,
             gpu_name,
             #[cfg(target_os = "windows")]
@@ -214,11 +216,14 @@ pub fn collect_system_telemetry() -> SystemTelemetry {
     st.sys.refresh_cpu_all();
     st.sys.refresh_memory();
     st.networks.refresh();
+    let now = std::time::Instant::now();
     if st.last_disk_list_refresh.elapsed().as_secs() >= 30 {
         st.disks.refresh_list();
-        st.last_disk_list_refresh = std::time::Instant::now();
-    } else if st.last_sensor_refresh.elapsed().as_secs() >= 6 {
+        st.last_disk_list_refresh = now;
+        st.last_disk_usage_refresh = now;
+    } else if st.last_disk_usage_refresh.elapsed().as_secs() >= 6 {
         st.disks.refresh();
+        st.last_disk_usage_refresh = now;
     }
     if st.last_sensor_refresh.elapsed().as_secs() >= 10 {
         st.components.refresh();

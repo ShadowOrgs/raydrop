@@ -97,6 +97,25 @@
   let unlistenYtDlProg: (() => void) | null = null;
   let unlistenFfmpeg: (() => void) | null = null;
   let lastSyncTs = 0;
+  let playlistsLoaded = false;
+
+  async function loadInitialPlaylists() {
+    if (playlistsLoaded) return;
+    playlistsLoaded = true;
+    await refreshMediaPlaylists();
+    const first = get(mediaPlaylists)[0];
+    if (first) {
+      if (!addTargetPlaylistId) addTargetPlaylistId = first.id;
+      if (!get(selectedPlaylistId)) await loadPlaylistItems(first.id);
+    }
+  }
+
+  $: if ($winampPlayerOpen) {
+    void loadInitialPlaylists();
+    if ($mediaPlayerState.is_playing && !$mediaPlayerState.video_mode) {
+      startVisualizerLoop();
+    }
+  }
 
   onMount(async () => {
     try {
@@ -105,13 +124,6 @@
         mediaPlayerState.set({ ...persisted, is_playing: false });
       }
     } catch (_) {}
-
-    await refreshMediaPlaylists();
-    const list = get(mediaPlaylists);
-    if (list.length > 0) {
-      addTargetPlaylistId = list[0].id;
-      await loadPlaylistItems(list[0].id);
-    }
 
     unlistenRemote = await raydropApi.listenEvent<{ action: string; payload: any }>(
       "media_player_remote_action",
@@ -312,11 +324,10 @@
   }
 
   function startVisualizerLoop() {
-    if (animFrameId !== null) return;
+    if (animFrameId !== null || !get(winampPlayerOpen) || document.hidden) return;
     const render = () => {
       const st = get(mediaPlayerState);
-      if (!st.is_playing || st.video_mode || document.hidden) {
-        drawVisualizerFrame(st);
+      if (!st.is_playing || st.video_mode || document.hidden || !get(winampPlayerOpen)) {
         animFrameId = null;
         return;
       }

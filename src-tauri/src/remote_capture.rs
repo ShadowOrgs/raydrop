@@ -3,31 +3,60 @@
 //! `getDisplayMedia()` permission popups, enabling true unattended remote access after reboot.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::AppHandle;
 #[cfg(target_os = "windows")]
 use tauri::Emitter;
 
 static CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CAPTURE_GEN: AtomicU64 = AtomicU64::new(0);
-static FRAME_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static RESET_FRAME_HASH: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "windows")]
-static LAST_EMIT_EPOCH_MS: AtomicU64 = AtomicU64::new(0);
 pub static DRAW_HOST_CURSOR: AtomicBool = AtomicBool::new(false);
 static HOST_CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
 static CAPTURE_BOUNDS: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 
-#[cfg(target_os = "windows")]
-fn now_epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+struct ScreenFrame {
+    generation: u64,
+    sequence: u32,
+    jpeg: Vec<u8>,
 }
 
-pub fn ack_native_screen_frame() {
-    FRAME_IN_FLIGHT.store(false, Ordering::Release);
+type LatestScreenFrame = tokio::sync::watch::Sender<Option<Arc<ScreenFrame>>>;
+
+fn screen_frames() -> &'static LatestScreenFrame {
+    static LATEST: OnceLock<LatestScreenFrame> = OnceLock::new();
+    LATEST.get_or_init(|| tokio::sync::watch::channel(None).0)
+}
+
+pub async fn next_native_screen_frame(generation: u64, after: u32) -> Vec<u8> {
+    let mut frames = screen_frames().subscribe();
+    tokio::time::timeout(std::time::Duration::from_millis(900), async {
+        loop {
+            if !CAPTURE_ACTIVE.load(Ordering::Acquire)
+                || CAPTURE_GEN.load(Ordering::Acquire) != generation
+            {
+                return Vec::new();
+            }
+            let frame = frames.borrow_and_update().clone();
+            if let Some(frame) = frame {
+                if frame.generation == generation && frame.sequence > after {
+                    let mut packet = Vec::with_capacity(4 + frame.jpeg.len());
+                    packet.extend_from_slice(&frame.sequence.to_le_bytes());
+                    packet.extend_from_slice(&frame.jpeg);
+                    return packet;
+                }
+            }
+            if frames.changed().await.is_err() {
+                return Vec::new();
+            }
+        }
+    })
+    .await
+    .unwrap_or_default()
+}
+
+pub fn refresh_native_screen_frame() {
+    RESET_FRAME_HASH.store(true, Ordering::Release);
 }
 
 pub fn set_capture_bounds(bounds: Option<(i32, i32, i32, i32)>) {
@@ -35,7 +64,7 @@ pub fn set_capture_bounds(bounds: Option<(i32, i32, i32, i32)>) {
         *guard = bounds;
     }
     RESET_FRAME_HASH.store(true, Ordering::Release);
-    FRAME_IN_FLIGHT.store(false, Ordering::Release);
+    screen_frames().send_replace(None);
 }
 
 pub fn set_host_cursor_transparent(hidden: bool) {
@@ -201,10 +230,10 @@ pub fn capture_screenshot_png_base64() -> Result<String, String> {
     }
 }
 
-pub fn start_native_screen_capture(app: AppHandle) -> Result<(), String> {
-    FRAME_IN_FLIGHT.store(false, Ordering::Release);
+pub fn start_native_screen_capture(app: AppHandle) -> Result<u64, String> {
     RESET_FRAME_HASH.store(true, Ordering::Release);
     let my_gen = CAPTURE_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    screen_frames().send_replace(None);
     CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
 
     #[cfg(target_os = "windows")]
@@ -215,9 +244,10 @@ pub fn start_native_screen_capture(app: AppHandle) -> Result<(), String> {
             }
             if CAPTURE_GEN.load(Ordering::SeqCst) == my_gen {
                 CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
+                screen_frames().send_replace(None);
             }
         });
-        Ok(())
+        Ok(my_gen)
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -231,7 +261,6 @@ pub fn start_native_screen_capture(app: AppHandle) -> Result<(), String> {
 pub fn stop_native_screen_capture() {
     CAPTURE_GEN.fetch_add(1, Ordering::SeqCst);
     CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
-    FRAME_IN_FLIGHT.store(false, Ordering::Release);
     set_capture_bounds(None);
     set_host_cursor_transparent(false);
 }
@@ -403,13 +432,11 @@ fn detect_cursor_css_shape() -> &'static str {
 
 #[cfg(target_os = "windows")]
 fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
-    use base64::Engine;
     use image::codecs::jpeg::JpegEncoder;
     use image::ExtendedColorType;
 
     let _desktop_restore = crate::win_service::InputDesktopRestoreGuard::new();
     const SRCCOPY: u32 = 0x00CC0020;
-    const HALFTONE: i32 = 4;
 
     let mut bgra: Vec<u8> = Vec::new();
     let mut rgb: Vec<u8> = Vec::new();
@@ -419,6 +446,7 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
     let mut last_force_emit = std::time::Instant::now() - std::time::Duration::from_secs(2);
     let mut last_desktop_switch = std::time::Instant::now() - std::time::Duration::from_secs(2);
     let mut last_cursor_shape = "";
+    let mut sequence = 0u32;
 
     while CAPTURE_ACTIVE.load(Ordering::Acquire) && CAPTURE_GEN.load(Ordering::Acquire) == my_gen {
         let loop_start = std::time::Instant::now();
@@ -432,19 +460,9 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
             let _ = app.emit("host_cursor_shape", cursor_shape);
         }
 
-        // Backpressure: do not flood WebView2 IPC if the previous frame is still decoding
-        if FRAME_IN_FLIGHT.load(Ordering::Acquire) {
-            let elapsed_ms = now_epoch_ms().saturating_sub(LAST_EMIT_EPOCH_MS.load(Ordering::Acquire));
-            if elapsed_ms < 120 {
-                std::thread::sleep(std::time::Duration::from_millis(8));
-                continue;
-            }
-            FRAME_IN_FLIGHT.store(false, Ordering::Release);
-        }
-
         // Switch thread desktop periodically (or on capture failure) for Winlogon / UAC support
         if last_desktop_switch.elapsed() >= std::time::Duration::from_millis(500) {
-            crate::win_service::switch_to_active_input_desktop()?;
+            let _ = crate::win_service::switch_to_active_input_desktop();
             last_desktop_switch = std::time::Instant::now();
         }
 
@@ -470,7 +488,9 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
         unsafe {
             let hdc_screen = win_gdi::GetDC(0);
             if hdc_screen == 0 {
-                crate::win_service::switch_to_active_input_desktop()?;
+                // During a desktop transition, retry instead of terminating the capture thread.
+                last_desktop_switch = std::time::Instant::now() - std::time::Duration::from_millis(500);
+                last_frame_hash = 0;
             } else {
                 let hdc_mem = win_gdi::CreateCompatibleDC(hdc_screen);
                 let hbm = win_gdi::CreateCompatibleBitmap(hdc_screen, dst_w, dst_h);
@@ -581,8 +601,10 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
                         if bgra.len() != needed_bgra {
                             bgra.resize(needed_bgra, 0);
                         }
+                        // GetDIBits requires a bitmap that is not selected into a DC.
+                        win_gdi::SelectObject(hdc_mem, old_obj);
                         let lines = win_gdi::GetDIBits(
-                            hdc_mem,
+                            hdc_screen,
                             hbm,
                             0,
                             dst_h as u32,
@@ -591,11 +613,11 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
                             0,
                         );
 
-                        if lines > 0 {
+                        if lines == dst_h {
                             // Fast sampled FNV-1a hash to skip unchanged idle frames (saves 100% encode/IPC CPU)
                             let mut h: u64 = 0xcbf29ce484222325;
-                            for &b in bgra.iter().step_by(64) {
-                                h ^= b as u64;
+                            for pixel in bgra.chunks_exact(4).step_by(16) {
+                                h ^= u32::from_le_bytes([pixel[0], pixel[1], pixel[2], 0]) as u64;
                                 h = h.wrapping_mul(0x100000001b3);
                             }
 
@@ -627,22 +649,28 @@ fn run_windows_capture_loop(app: AppHandle, my_gen: u64) -> Result<(), String> {
                                     .encode(&rgb, dst_w as u32, dst_h as u32, ExtendedColorType::Rgb8)
                                     .is_ok()
                                 {
-                                    let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_buf);
-                                    LAST_EMIT_EPOCH_MS.store(now_epoch_ms(), Ordering::Release);
-                                    FRAME_IN_FLIGHT.store(true, Ordering::Release);
-                                    if app.emit("host_screen_frame", b64).is_err() {
-                                        FRAME_IN_FLIGHT.store(false, Ordering::Release);
-                                    }
+                                    sequence += 1;
+                                    screen_frames().send_if_modified(|latest| {
+                                        if CAPTURE_GEN.load(Ordering::Acquire) != my_gen {
+                                            return false;
+                                        }
+                                        *latest = Some(Arc::new(ScreenFrame {
+                                            generation: my_gen,
+                                            sequence,
+                                            jpeg: jpeg_buf.clone(),
+                                        }));
+                                        true
+                                    });
                                 }
                             }
                         }
                     } else {
-                        // Desktop transition (Winlogon <-> Default) or UAC prompt: switch desktop immediately
-                        crate::win_service::switch_to_active_input_desktop()?;
+                        // Leave GDI objects selected on the old desktop until they are released.
+                        // Retry the desktop switch at the beginning of the next frame.
+                        last_desktop_switch = std::time::Instant::now() - std::time::Duration::from_millis(500);
                         last_frame_hash = 0;
+                        win_gdi::SelectObject(hdc_mem, old_obj);
                     }
-
-                    win_gdi::SelectObject(hdc_mem, old_obj);
                 }
 
                 if hbm != 0 {

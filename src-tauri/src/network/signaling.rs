@@ -810,14 +810,7 @@ async fn handle_signaling_message(app: &AppHandle, state: &Arc<AppState>, text: 
                         ) {
                             return;
                         }
-                        let _ = app.emit(
-                            "meeting_signal_received",
-                            serde_json::json!({
-                                "from_device_id": from_device_id,
-                                "session_id": session_id,
-                                "payload": signal_val,
-                            }),
-                        );
+                        crate::network::transport::emit_meeting_signal(&app, &from_device_id, &session_id, signal_val);
                     }
                 }
                 return;

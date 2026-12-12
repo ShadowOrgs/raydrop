@@ -49,27 +49,34 @@
   let nowTime = "";
   let dialMode: "reliability" | "cpu" | "ram" = "reliability";
 
-  let telemetryTimer: any = null;
-  let analyticsTimer: any = null;
-  let clockTimer: any = null;
+  let telemetryTimer: ReturnType<typeof setInterval> | null = null;
+  let clockTimer: ReturnType<typeof setInterval> | null = null;
+  let pageVisible = false;
+  let telemetryPending = false;
 
   function updateClock() {
     nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
 
   onMount(() => {
-    updateClock();
-    clockTimer = setInterval(updateClock, 15000);
+    const updateVisibility = () => {
+      pageVisible = !document.hidden;
+    };
+    document.addEventListener("visibilitychange", updateVisibility);
+    updateVisibility();
+    return () => document.removeEventListener("visibilitychange", updateVisibility);
   });
 
   async function fetchTelemetry(silent = false) {
-    if (!isTauriRuntime) return;
+    if (!isTauriRuntime || telemetryPending) return;
+    telemetryPending = true;
     if (!silent || !telemetry) loading = true;
     try {
       telemetry = await raydropApi.getSystemTelemetry();
     } catch (err) {
       console.error("Failed to fetch system telemetry:", err);
     } finally {
+      telemetryPending = false;
       loading = false;
     }
   }
@@ -96,37 +103,36 @@
 
   function toggleLiveMonitor() {
     liveMonitorEnabled = !liveMonitorEnabled;
-    if (liveMonitorEnabled) {
-      startTelemetryPolling();
-    } else {
-      stopTelemetryPolling();
+  }
+
+  function updateClockPolling(visible: boolean) {
+    if (visible && clockTimer === null) {
+      updateClock();
+      clockTimer = setInterval(updateClock, 15000);
+    } else if (!visible && clockTimer !== null) {
+      clearInterval(clockTimer);
+      clockTimer = null;
     }
   }
 
-  function stopPolling() {
-    stopTelemetryPolling();
-    if (analyticsTimer) {
-      clearInterval(analyticsTimer);
-      analyticsTimer = null;
-    }
-  }
-
-  $: if (active) {
+  $: updateClockPolling(active && pageVisible);
+  $: if (active && pageVisible) {
     if (!analytics && isTauriRuntime) {
       fetchAnalytics();
     }
     if (liveMonitorEnabled) {
       startTelemetryPolling();
-    } else if (!telemetry && isTauriRuntime) {
-      fetchTelemetry(false);
+    } else {
+      stopTelemetryPolling();
+      if (!telemetry && isTauriRuntime) fetchTelemetry(false);
     }
   } else {
-    stopPolling();
+    stopTelemetryPolling();
   }
 
   onDestroy(() => {
-    stopPolling();
-    if (clockTimer) clearInterval(clockTimer);
+    stopTelemetryPolling();
+    updateClockPolling(false);
   });
 
   function formatUptime(secs: number): string {

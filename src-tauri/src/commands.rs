@@ -4237,11 +4237,18 @@ pub struct RemoteDesktopSettings {
     pub unattended: bool,
 }
 
+pub(crate) fn remote_desktop_access_enabled(db: &crate::db::storage::Database) -> bool {
+    db.get_setting("remote_desktop_enabled")
+        .ok()
+        .flatten()
+        .map_or(true, |value| matches!(value.as_str(), "true" | "1"))
+}
+
 #[tauri::command]
 pub async fn get_remote_desktop_settings(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RemoteDesktopSettings, String> {
-    let enabled_str = state.db.get_setting("remote_desktop_enabled").unwrap_or(None).unwrap_or_else(|| "true".to_string());
+    let enabled = remote_desktop_access_enabled(&state.db);
     let pin_opt = state.db.get_setting("remote_desktop_pin").unwrap_or(None);
     let unattended_str = state.db.get_setting("remote_desktop_unattended").unwrap_or(None).unwrap_or_else(|| "true".to_string());
 
@@ -4256,7 +4263,7 @@ pub async fn get_remote_desktop_settings(
     };
 
     Ok(RemoteDesktopSettings {
-        enabled: enabled_str == "true" || enabled_str == "1",
+        enabled,
         pin,
         unattended: unattended_str == "true" || unattended_str == "1",
     })
@@ -4264,6 +4271,7 @@ pub async fn get_remote_desktop_settings(
 
 #[tauri::command]
 pub async fn save_remote_desktop_settings(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     enabled: bool,
     pin: String,
@@ -4278,7 +4286,21 @@ pub async fn save_remote_desktop_settings(
     state.db.set_setting("remote_desktop_unattended", if unattended { "true" } else { "false" })?;
     state.db.checkpoint_wal();
     #[cfg(target_os = "windows")]
-    let _ = crate::win_service::sync_config_to_system_service_dir();
+    {
+        crate::host_window_guard::set_remote_access_enabled(enabled);
+        reconcile_remote_host_window(&app);
+        if enabled && !std::env::args().any(|arg| arg == "--system-agent") {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Err(error) = crate::host_window_guard::start_remote_engine(&handle) {
+                    tracing::warn!(%error, "Remote host WebView unavailable, using the main WebView");
+                }
+            });
+        }
+        let _ = crate::win_service::sync_config_to_system_service_dir();
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
     Ok(())
 }
 
@@ -4296,7 +4318,8 @@ pub async fn simulate_remote_mouse_move(
     norm_x: f32,
     norm_y: f32,
 ) -> Result<(), String> {
-    crate::remote_input::simulate_mouse_move(norm_x, norm_y)
+    tokio::task::spawn_blocking(move || crate::remote_input::simulate_mouse_move(norm_x, norm_y))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -4706,7 +4729,8 @@ pub async fn simulate_remote_mouse_click(
     shift: Option<bool>,
     meta: Option<bool>,
 ) -> Result<(), String> {
-    crate::remote_input::simulate_mouse_click(&button, &action, alt, ctrl, shift, meta)
+    tokio::task::spawn_blocking(move || crate::remote_input::simulate_mouse_click(&button, &action, alt, ctrl, shift, meta))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -4743,9 +4767,76 @@ pub async fn get_host_screen_size() -> Result<(u32, u32), String> {
 }
 
 #[tauri::command]
-pub async fn set_remote_host_session_active(active: bool) -> Result<(), String> {
+pub async fn set_remote_host_session_active(app: AppHandle, window: tauri::WebviewWindow, active: bool) -> Result<(), String> {
+    let from_engine = window.label() == crate::host_window_guard::REMOTE_ENGINE_LABEL;
+    if crate::host_window_guard::engine_is_ready() != from_engine {
+        return Ok(());
+    }
     crate::remote_capture::set_remote_host_session_active(active);
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let (done, ready) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            crate::host_window_guard::set_host_power_request(active);
+            if let Some(win) = handle.get_webview_window("main") {
+                crate::host_window_guard::reconcile(&win);
+            }
+            let _ = done.send(());
+        }).map_err(|error| error.to_string())?;
+        ready.await.map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
     Ok(())
+}
+
+#[tauri::command]
+pub fn remote_host_engine_ready() -> bool {
+    crate::host_window_guard::engine_is_ready()
+}
+
+#[tauri::command]
+pub fn mark_remote_host_engine_ready(app: AppHandle, window: tauri::WebviewWindow) -> Result<bool, String> {
+    if window.label() != crate::host_window_guard::REMOTE_ENGINE_LABEL {
+        return Err("Remote host engine window required.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if crate::remote_capture::is_remote_host_session_active() {
+            return Ok(false);
+        }
+        crate::host_window_guard::mark_engine_ready();
+        reconcile_remote_host_window(&app);
+        let _ = app.emit("remote_host_engine_ready", ());
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+    Ok(true)
+}
+
+#[cfg(target_os = "windows")]
+fn reconcile_remote_host_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = handle.get_webview_window("main") {
+            crate::host_window_guard::reconcile(&win);
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn minimize_remote_host_window(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if let Some(win) = handle.get_webview_window("main") {
+            if crate::host_window_guard::engine_is_ready() {
+                let _ = win.hide();
+            } else {
+                crate::host_window_guard::minimize(&win);
+            }
+        }
+    }).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -4763,7 +4854,8 @@ pub async fn get_host_monitors() -> Result<Vec<crate::remote_input::MonitorInfo>
 
 #[tauri::command]
 pub async fn set_host_target_monitor(monitor_index: Option<i32>) -> Result<(), String> {
-    crate::remote_input::set_target_monitor(monitor_index)
+    tokio::task::spawn_blocking(move || crate::remote_input::set_target_monitor(monitor_index))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -5160,20 +5252,23 @@ pub async fn open_system_display_settings() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn start_native_screen_capture(app: AppHandle) -> Result<(), String> {
+pub async fn start_native_screen_capture(app: AppHandle) -> Result<u64, String> {
     crate::remote_capture::start_native_screen_capture(app)
 }
 
 #[tauri::command]
-pub async fn stop_native_screen_capture() -> Result<(), String> {
+pub async fn stop_native_screen_capture(app: AppHandle) -> Result<(), String> {
     crate::remote_capture::stop_native_screen_capture();
+    #[cfg(target_os = "windows")]
+    reconcile_remote_host_window(&app);
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn ack_native_screen_frame() -> Result<(), String> {
-    crate::remote_capture::ack_native_screen_frame();
-    Ok(())
+pub async fn next_native_screen_frame(generation: u64, after: u32) -> tauri::ipc::Response {
+    tauri::ipc::Response::new(crate::remote_capture::next_native_screen_frame(generation, after).await)
 }
 
 #[tauri::command]

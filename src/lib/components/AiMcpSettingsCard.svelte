@@ -726,7 +726,7 @@
         </label>
         <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
           <input type="checkbox" bind:checked={config.coding_safe_mode} class="accent-amber-500" />
-          <span>Safe Mode (Confirm shell/overwrite)</span>
+          <span>Safe Mode (Confirm file edits and shell commands)</span>
         </label>
       </div>
       <div class="grid grid-cols-2 gap-2">

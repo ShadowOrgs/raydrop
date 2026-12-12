@@ -98,6 +98,7 @@ export interface AiMcpConfig {
   llm_base_url: string;
   llm_api_key: string;
   llm_model: string;
+  llm_reasoning_effort?: string;
   llm_temperature: number;
   llm_max_tokens: number;
   llm_prompt_tool_mode?: boolean;
@@ -913,6 +914,7 @@ export const raydropApi = {
     invoke<void>('set_host_cursor_hidden', { hidden }),
   setRemoteHostSessionActive: (active: boolean) =>
     invoke<void>('set_remote_host_session_active', { active }),
+  minimizeRemoteHostWindow: () => invoke<void>('minimize_remote_host_window'),
   getHostScreenSize: () =>
     invoke<[number, number]>('get_host_screen_size'),
   getHostMonitors: () =>
@@ -973,11 +975,11 @@ export const raydropApi = {
   openSystemDisplaySettings: () =>
     invoke<void>('open_system_display_settings'),
   startNativeScreenCapture: () =>
-    invoke<void>('start_native_screen_capture'),
+    invoke<number>('start_native_screen_capture'),
   stopNativeScreenCapture: () =>
     invoke<void>('stop_native_screen_capture'),
-  ackNativeScreenFrame: () =>
-    invoke<void>('ack_native_screen_frame'),
+  nextNativeScreenFrame: (generation: number, after: number) =>
+    invoke<ArrayBuffer>('next_native_screen_frame', { generation, after }),
   isSecureDesktopActive: () =>
     invoke<boolean>('is_secure_desktop_active'),
   setUiTheme: (theme: string) =>
