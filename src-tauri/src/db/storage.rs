@@ -6,6 +6,42 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+mod chat_delivery_tests {
+    use super::*;
+
+    #[test]
+    fn chat_retry_is_atomic_and_preserves_read_messages() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE chat_messages (
+            id TEXT PRIMARY KEY, peer_device_id TEXT, direction TEXT, content TEXT,
+            msg_type TEXT, transfer_session_id TEXT, files_json TEXT, is_read INTEGER,
+            created_at INTEGER, sender_device_id TEXT, sender_alias TEXT, delivery_status TEXT
+        );").unwrap();
+        let db = std::sync::Arc::new(Database { conn: Mutex::new(conn), data_dir: PathBuf::new() });
+        let msg = ChatMessage {
+            id: "offline-message".into(), peer_device_id: "peer".into(),
+            direction: "incoming".into(), content: "hello".into(), msg_type: "text".into(),
+            transfer_session_id: None, files_json: None, is_read: false, created_at: 1,
+            sender_device_id: Some("peer".into()), sender_alias: None, delivery_status: None,
+        };
+        let handles: Vec<_> = (0..8).map(|_| {
+            let db = db.clone();
+            let msg = msg.clone();
+            std::thread::spawn(move || db.insert_chat_message_if_new(&msg).unwrap())
+        }).collect();
+        assert_eq!(handles.into_iter().filter_map(|h| h.join().unwrap().then_some(())).count(), 1);
+        db.mark_chat_read("peer").unwrap();
+        assert!(!db.insert_chat_message_if_new(&msg).unwrap());
+        let messages = db.list_chat_messages("peer", 100, 0).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].is_read);
+        let mut next = msg.clone();
+        next.id = "another-message".into();
+        assert!(db.insert_chat_message_if_new(&next).unwrap());
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Contact {
     pub device_id: String,
@@ -1560,10 +1596,22 @@ impl Database {
     }
 
     pub fn insert_chat_message(&self, msg: &ChatMessage) -> Result<(), String> {
+        self.write_chat_message(msg, true).map(|_| ())
+    }
+
+    /// Atomically claim a message across relay/direct delivery and reconnects.
+    /// Duplicates must preserve read state and must still receive a delivery ACK.
+    pub fn insert_chat_message_if_new(&self, msg: &ChatMessage) -> Result<bool, String> {
+        self.write_chat_message(msg, false)
+    }
+
+    fn write_chat_message(&self, msg: &ChatMessage, replace: bool) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT OR REPLACE INTO chat_messages (id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias, delivery_status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        let sql = "INSERT OR REPLACE INTO chat_messages (id, peer_device_id, direction, content, msg_type, transfer_session_id, files_json, is_read, created_at, sender_device_id, sender_alias, delivery_status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
+        let incoming_sql = sql.replace("INSERT OR REPLACE", "INSERT") + " ON CONFLICT(id) DO NOTHING";
+        let inserted = conn.execute(
+            if replace { sql } else { &incoming_sql },
             params![
                 msg.id,
                 msg.peer_device_id,
@@ -1580,7 +1628,7 @@ impl Database {
             ],
         )
         .map_err(|e| e.to_string())?;
-        Ok(())
+        Ok(inserted != 0)
     }
 
     pub fn list_chat_messages(

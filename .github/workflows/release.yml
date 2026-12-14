@@ -44,12 +44,14 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Android and Linux build compatibility fixes, including Windows remote-input improvements from v1.3.10.
+            Fix repeated offline-chat notifications after devices reconnect.
 
-            - Mobile builds exclude desktop-only window management APIs.
-            - Linux desktop packages use compatible PipeWire/SPA headers and target Ubuntu 24.04 or newer compatible distributions.
-            - Build validation does not establish real-device remote-session or Windows PIN behavior.
+            - Deduplicate relay and direct deliveries by message ID while preserving read state.
+            - Acknowledge duplicate deliveries and suppress repeated UI notification effects.
+            - Concurrent database delivery regression and frontend production build passed locally.
+            - Real-device offline/reconnect behavior still requires verification.
 
+            Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
           releaseDraft: false
           prerelease: false
@@ -117,12 +119,14 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Android and Linux build compatibility fixes, including Windows remote-input improvements from v1.3.10.
+            Fix repeated offline-chat notifications after devices reconnect.
 
-            - Mobile builds exclude desktop-only window management APIs.
-            - Linux desktop packages use compatible PipeWire/SPA headers and target Ubuntu 24.04 or newer compatible distributions.
-            - Build validation does not establish real-device remote-session or Windows PIN behavior.
+            - Deduplicate relay and direct deliveries by message ID while preserving read state.
+            - Acknowledge duplicate deliveries and suppress repeated UI notification effects.
+            - Concurrent database delivery regression and frontend production build passed locally.
+            - Real-device offline/reconnect behavior still requires verification.
 
+            Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
           releaseDraft: false
           prerelease: false

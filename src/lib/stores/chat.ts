@@ -114,7 +114,8 @@ export async function markChatRead(peerDeviceId: string) {
   }
 }
 
-export function handleIncomingChatMessage(msg: ChatMessage) {
+export function handleIncomingChatMessage(msg: ChatMessage): boolean {
+  if (get(chatStore)[msg.peer_device_id]?.some((m) => m.id === msg.id)) return false;
   chatStore.update((map) => {
     const current = map[msg.peer_device_id] || [];
     if (current.some((m) => m.id === msg.id)) return map;
@@ -123,10 +124,11 @@ export function handleIncomingChatMessage(msg: ChatMessage) {
       [msg.peer_device_id]: [...current, msg],
     };
   });
-  unreadCounts.update((counts) => ({
+  if (msg.direction === 'incoming' && !msg.is_read) unreadCounts.update((counts) => ({
     ...counts,
     [msg.peer_device_id]: (counts[msg.peer_device_id] || 0) + 1,
   }));
+  return true;
 }
 
 export function markChatMessageDelivered(msgId: string, peerDeviceId: string) {

@@ -1098,37 +1098,39 @@ where
                             );
                         }
 
-                        let _ = state.db.insert_chat_message(&chat_msg);
-                        if let Ok(counts) = state.db.get_unread_chat_counts() {
-                            let total: u32 = counts.values().sum();
-                            #[cfg(feature = "desktop")]
-                            crate::tray_badge::update_tray_unread_badge(&app, total);
-                        }
+                        let is_new = state.db.insert_chat_message_if_new(&chat_msg)?;
+                        if is_new {
+                            if let Ok(counts) = state.db.get_unread_chat_counts() {
+                                let total: u32 = counts.values().sum();
+                                #[cfg(feature = "desktop")]
+                                crate::tray_badge::update_tray_unread_badge(&app, total);
+                            }
 
-                        // Auto-contact if replied (two-way chat established)
-                        if let Ok(has_outgoing) = state.db.has_outgoing_chat(&from_device_id) {
-                            if has_outgoing {
-                                crate::commands::auto_add_contact_from_chat(
-                                    &state,
+                            // Auto-contact if replied (two-way chat established)
+                            if let Ok(has_outgoing) = state.db.has_outgoing_chat(&from_device_id) {
+                                if has_outgoing {
+                                    crate::commands::auto_add_contact_from_chat(
+                                        &state,
+                                        &app,
+                                        &from_device_id,
+                                        Some(from_alias),
+                                    );
+                                }
+                            }
+
+                            // Windows & OS notification banner (bottom-right, without opening/focusing main window)
+                            show_incoming_chat_notification(&app, &state, &from_device_id, from_alias, &chat_msg);
+
+                            if chat_msg.msg_type == "clipboard" {
+                                process_incoming_clipboard_if_trusted(
                                     &app,
+                                    &state,
                                     &from_device_id,
-                                    Some(from_alias),
+                                    &chat_msg.content,
                                 );
                             }
+                            let _ = app.emit("chat_message_received", &chat_msg);
                         }
-
-                        // Windows & OS notification banner (bottom-right, without opening/focusing main window)
-                        show_incoming_chat_notification(&app, &state, &from_device_id, from_alias, &chat_msg);
-
-                        if chat_msg.msg_type == "clipboard" {
-                            process_incoming_clipboard_if_trusted(
-                                &app,
-                                &state,
-                                &from_device_id,
-                                &chat_msg.content,
-                            );
-                        }
-                        let _ = app.emit("chat_message_received", &chat_msg);
                         if let Some(sig_tx) = state.signaling_tx.lock().unwrap().as_ref() {
                             let ack_payload = serde_json::json!({ "msg_id": msg_id }).to_string();
                             let ack_packet = serde_json::json!({

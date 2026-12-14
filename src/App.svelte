@@ -621,7 +621,7 @@
       await raydropApi.listenEvent<ChatMessage>(
         "chat_message_received",
         async (msg) => {
-          handleIncomingChatMessage(msg);
+          if (!handleIncomingChatMessage(msg) || msg.direction !== "incoming") return;
           if (
             $activeMainTab === "chat" &&
             $activeChatPeerId === msg.peer_device_id
