@@ -34,7 +34,7 @@ jobs:
         run: npm ci
 
       - name: Input regression tests
-        run: node --test scripts/remote-input.test.mjs
+        run: node --test scripts/remote-input.test.mjs scripts/chat-store.test.mjs
 
       - name: Build and Publish Windows Installer First
         uses: tauri-apps/tauri-action@v0
@@ -44,13 +44,14 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Raybot Auto mode with manual Chat and Code overrides.
+            Fix live inbox updates while a chat room is open.
 
-            Auto considers the request, conversation context and active local workspace.
-            Existing coding approval settings remain in effect; unsupported or failed routing falls back to Chat.
-            Frontend build, Rust desktop check and routing parser test passed locally.
-            Live model classification still requires verification with the configured provider.
+            - Restore the Svelte store import required by incoming message deduplication.
+            - Preserve duplicate-notification suppression and read state.
+            - Add regression coverage for live subscriptions, duplicate retries and separate conversations.
 
+            All eight chat-store/input tests and the frontend build passed locally.
+            Real two-device behavior still requires verification.
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
           releaseDraft: false
@@ -119,13 +120,14 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Raybot Auto mode with manual Chat and Code overrides.
+            Fix live inbox updates while a chat room is open.
 
-            Auto considers the request, conversation context and active local workspace.
-            Existing coding approval settings remain in effect; unsupported or failed routing falls back to Chat.
-            Frontend build, Rust desktop check and routing parser test passed locally.
-            Live model classification still requires verification with the configured provider.
+            - Restore the Svelte store import required by incoming message deduplication.
+            - Preserve duplicate-notification suppression and read state.
+            - Add regression coverage for live subscriptions, duplicate retries and separate conversations.
 
+            All eight chat-store/input tests and the frontend build passed locally.
+            Real two-device behavior still requires verification.
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
           releaseDraft: false

@@ -1,4 +1,4 @@
-import { writable, derived } from 'svelte/store';
+import { writable, derived, get } from 'svelte/store';
 import { raydropApi, type ChatMessage, type ChatGroup } from '../utils/tauri-ipc';
 import { playAppSound } from './presence';
 
