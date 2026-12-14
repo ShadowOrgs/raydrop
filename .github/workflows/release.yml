@@ -44,12 +44,12 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Fix repeated offline-chat notifications after devices reconnect.
+            Raybot Auto mode with manual Chat and Code overrides.
 
-            - Deduplicate relay and direct deliveries by message ID while preserving read state.
-            - Acknowledge duplicate deliveries and suppress repeated UI notification effects.
-            - Concurrent database delivery regression and frontend production build passed locally.
-            - Real-device offline/reconnect behavior still requires verification.
+            Auto considers the request, conversation context and active local workspace.
+            Existing coding approval settings remain in effect; unsupported or failed routing falls back to Chat.
+            Frontend build, Rust desktop check and routing parser test passed locally.
+            Live model classification still requires verification with the configured provider.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
@@ -119,12 +119,12 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Fix repeated offline-chat notifications after devices reconnect.
+            Raybot Auto mode with manual Chat and Code overrides.
 
-            - Deduplicate relay and direct deliveries by message ID while preserving read state.
-            - Acknowledge duplicate deliveries and suppress repeated UI notification effects.
-            - Concurrent database delivery regression and frontend production build passed locally.
-            - Real-device offline/reconnect behavior still requires verification.
+            Auto considers the request, conversation context and active local workspace.
+            Existing coding approval settings remain in effect; unsupported or failed routing falls back to Chat.
+            Frontend build, Rust desktop check and routing parser test passed locally.
+            Live model classification still requires verification with the configured provider.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.

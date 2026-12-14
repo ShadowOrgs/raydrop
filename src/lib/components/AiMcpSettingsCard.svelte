@@ -720,10 +720,9 @@
     <div class="mt-2 pt-2.5 border-t border-slate-800/80 space-y-2">
       <div class="text-[11px] font-semibold text-emerald-300">Coding Agent &amp; Dual-Model Routing (Token-Saver)</div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
-          <input type="checkbox" bind:checked={config.coding_mode_enabled} class="accent-emerald-500" />
-          <span>Default to Coding Agent Mode</span>
-        </label>
+        <p class="text-[11px] text-slate-300">
+          RayBot defaults to Auto. Choose Chat or Code in the conversation to override it.
+        </p>
         <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
           <input type="checkbox" bind:checked={config.coding_safe_mode} class="accent-amber-500" />
           <span>Safe Mode (Confirm file edits and shell commands)</span>

@@ -1,3 +1,4 @@
+mod raybot_mode;
 pub mod ai_agent;
 #[cfg(feature = "desktop")]
 pub mod android_mirror;

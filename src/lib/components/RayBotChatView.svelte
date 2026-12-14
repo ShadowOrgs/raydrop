@@ -423,10 +423,6 @@
     if (!cfg) return;
     if ("llm_provider" in cfg && "llm_model" in cfg) {
       aiConfig = cfg as AiMcpConfig;
-      if (typeof cfg.coding_mode_enabled === "boolean" && !codingModeInitialized) {
-        codingMode = cfg.coding_mode_enabled;
-        codingModeInitialized = true;
-      }
     }
     personaName = (cfg.persona_name || "RayBot").trim() || "RayBot";
     personaAvatar = cfg.persona_avatar || "";
@@ -438,8 +434,7 @@
     }
   }
 
-  let codingMode = false;
-  let codingModeInitialized = false;
+  let codingMode: "auto" | "chat" | "code" = "auto";
   let useArchitect = false;
   let liveAgentSteps: RaybotAgentStep[] = [];
   let liveUsage: RaybotUsageSummary | null = null;
@@ -1516,8 +1511,12 @@
     let unlistenChatUpdated: UnlistenFn | null = null;
     let unlistenAiCfg: UnlistenFn | null = null;
     let unlistenAgentStep: UnlistenFn | null = null;
+    let unlistenMode: UnlistenFn | null = null;
     let unlistenApproval: UnlistenFn | null = null;
     let unlistenCheckpoint: UnlistenFn | null = null;
+    listen<{ session_id: string; coding: boolean }>("raybot_mode_selected", (ev) => {
+      if (sending && ev.payload.session_id === activeSessionId) sendingInCodingMode = ev.payload.coding;
+    }).then((fn) => { unlistenMode = fn; });
     listen<string>("raybot_chat_updated", (ev) => {
       loadSessions(false);
       if (ev.payload && ev.payload === activeSessionId) {
@@ -1573,6 +1572,7 @@
       if (unlistenChatUpdated) unlistenChatUpdated();
       if (unlistenAiCfg) unlistenAiCfg();
       if (unlistenAgentStep) unlistenAgentStep();
+      if (unlistenMode) unlistenMode();
       if (unlistenApproval) unlistenApproval();
       if (unlistenCheckpoint) unlistenCheckpoint();
       if (recordTimer) clearInterval(recordTimer);
@@ -1939,7 +1939,7 @@
     const text = (overrideText ?? inputText).trim();
     if (!text && pendingAttachments.length === 0) return null;
     const useRemote = Boolean(targetDeviceId && targetDeviceId !== $appSettings.device_id);
-    if (!useRemote && codingMode && codingModeBlockReason) {
+    if (!useRemote && codingMode === "code" && codingModeBlockReason) {
       errorMsg = codingModeBlockReason;
       return null;
     }
@@ -1975,7 +1975,7 @@
     await scrollToBottom();
 
     sending = true;
-    sendingInCodingMode = !useRemote && codingMode;
+    sendingInCodingMode = !useRemote && codingMode === "code";
     errorMsg = "";
     liveAgentSteps = [];
     liveUsage = null;
@@ -1992,7 +1992,7 @@
             sessionId: activeSessionId,
             text,
             attachments: atts,
-            codingMode: sendingInCodingMode,
+            codingMode: codingMode === "auto" ? null : codingMode === "code",
             useArchitect,
           });
       const assistantMsg: RaybotMessage = {
@@ -2634,17 +2634,15 @@
               </label>
 
               {#if (!targetDeviceId || targetDeviceId === $appSettings.device_id) && aiConfig}
-                <button
-                  type="button"
-                  on:click={() => (codingMode = !codingMode)}
-                  class="inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-semibold transition cursor-pointer shrink-0 {codingMode
-                    ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                    : 'bg-slate-800/70 border-slate-700/70 text-slate-400 hover:text-slate-200'}"
-                  title={codingModeBlockReason || "Coding Agent Mode untuk workspace aktif"}
-                >
-                  <span>{codingMode ? codingModeBlockReason ? "Code: Tidak tersedia" : "Code: ON" : "Code"}</span>
-                </button>
-                {#if codingMode && aiConfig.architect_model}
+                <label class="inline-flex items-center gap-1 text-[11px] text-slate-300" title="Auto memilih Chat atau Code berdasarkan pesan dan konteks workspace">
+                  <span class="sr-only">Mode Raybot</span>
+                  <select bind:value={codingMode} disabled={sending} class="rounded-full border border-slate-700 bg-slate-800 px-2 py-1 cursor-pointer disabled:opacity-50">
+                    <option value="auto">Auto</option>
+                    <option value="chat">Chat</option>
+                    <option value="code">Code</option>
+                  </select>
+                </label>
+                {#if codingMode !== "chat" && aiConfig.architect_model}
                   <button
                     type="button"
                     on:click={() => (useArchitect = !useArchitect)}
