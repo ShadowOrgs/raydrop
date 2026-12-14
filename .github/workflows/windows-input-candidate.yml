@@ -22,7 +22,7 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
       - run: npm ci
-      - run: node --test scripts/remote-input.test.mjs scripts/chat-store.test.mjs
+      - run: node --test scripts/remote-input.test.mjs scripts/chat-store.test.mjs scripts/sound-duration.test.mjs
       - name: Install browser input test dependency
         run: npm install --prefix scripts/browser-input-tests --ignore-scripts --no-package-lock --no-audit --no-fund
       - name: Browser mouse event integration tests

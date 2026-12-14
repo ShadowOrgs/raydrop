@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { get } from "svelte/store";
   import {
     Settings,
     Plus,
@@ -76,6 +77,7 @@
     micPassthroughStatus,
     playSoundPad,
     stopAllSounds,
+    soundPlaybackError,
     updateSoundPadShortcut,
     updateSoundPadMeta,
     addCustomSoundPad,
@@ -89,6 +91,8 @@
     type PadColor,
     type SoundPad,
   } from "../stores/soundboard";
+
+  import { formatSoundDuration, measureSoundDuration } from "../utils/sound-duration";
 
   let activeViewMode: "soundboard" | "voicechanger" | "library" = "soundboard";
   let isEditMode = false;
@@ -495,28 +499,22 @@
     return l.includes("cable input") || l.includes("vb-audio") || l.includes("blackhole") || l.includes("voicemeeter") || l.includes("raydropmic");
   });
 
-  function formatDuration(sec?: number): string {
-    if (!sec || !Number.isFinite(sec)) return "0:02";
-    const s = Math.max(1, Math.round(sec));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${m}:${r.toString().padStart(2, "0")}`;
-  }
+  const durationProbes = new Map<string, string>();
+  let durationProbeAbort: AbortController | null = null;
 
   function probeDurations(pads: SoundPad[]) {
-    if (typeof Audio === "undefined") return;
-    for (const p of pads) {
-      if (p.durationSec && p.durationSec > 0) continue;
-      const a = new Audio(encodeURI(p.src));
-      a.addEventListener(
-        "loadedmetadata",
-        () => {
-          if (Number.isFinite(a.duration) && a.duration > 0) {
-            updateSoundPadMeta(p.id, { durationSec: a.duration });
-          }
-        },
-        { once: true },
-      );
+    if (typeof Audio === "undefined" || !durationProbeAbort) return;
+    const signal = durationProbeAbort.signal;
+    for (const pad of pads) {
+      if (pad.durationSec && pad.durationSec > 0 && Number.isFinite(pad.durationSec)) continue;
+      if (durationProbes.get(pad.id) === pad.src) continue;
+      durationProbes.set(pad.id, pad.src);
+      void measureSoundDuration(pad.src, signal).then(duration => {
+        if (signal.aborted || duration === undefined) return;
+        if (get(soundPads).some(p => p.id === pad.id && p.src === pad.src)) {
+          updateSoundPadMeta(pad.id, { durationSec: duration });
+        }
+      });
     }
   }
 
@@ -558,7 +556,7 @@
     try {
       const picked = await open({
         multiple: true,
-        title: "Add Custom Sound Effects (.mp3, .wav, .ogg, .m4a)",
+        title: "Add Sounds or Music (.mp3, .wav, .ogg, .m4a)",
         filters: [{ name: "Audio", extensions: ["mp3", "wav", "ogg", "m4a", "webm", "flac"] }],
       });
       if (!picked) return;
@@ -713,9 +711,14 @@
   }
 
   onMount(() => {
-    probeDurations($soundPads);
+    durationProbeAbort = new AbortController();
+    const unsubscribeDurations = soundPads.subscribe(probeDurations);
     refreshAudioDevices();
     window.addEventListener("keydown", handleShortcutRecordKeydown, true);
+    return () => {
+      unsubscribeDurations();
+      durationProbeAbort?.abort();
+    };
   });
 
   onDestroy(() => {
@@ -932,6 +935,9 @@
       </div>
     {:else}
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
+        {#if $soundPlaybackError}
+          <p role="alert" class="col-span-full rounded-xl bg-rose-950/60 border border-rose-700/50 p-3 text-sm text-rose-200">{$soundPlaybackError}</p>
+        {/if}
         {#each boardPads as pad (pad.id)}
           {@const isPlaying = $playingPadIds.has(pad.id)}
           {@const isRecording = $recordingShortcutPadId === pad.id}
@@ -1008,7 +1014,7 @@
             {/if}
 
             <span class="mt-1 text-white/80 text-xs font-medium tabular-nums">
-              {isPlaying ? "Playing..." : formatDuration(pad.durationSec)}
+              {isPlaying ? "Playing..." : formatSoundDuration(pad.durationSec)}
             </span>
           </div>
         {/each}

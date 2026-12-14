@@ -139,6 +139,7 @@ export const soundMicPassthrough = writable<boolean>(
 );
 
 export const playingPadIds = writable<Set<string>>(new Set());
+export const soundPlaybackError = writable<string>("");
 export const recordingShortcutPadId = writable<string | null>(null);
 export const micPassthroughStatus = writable<string>("off");
 
@@ -328,18 +329,19 @@ export function stopAllSounds() {
 }
 
 async function spawnRoutedAudio(src: string, volume: number, sinkId: string, padId: string) {
-  const finalSrc =
-    src.startsWith("data:") ||
-    src.startsWith("blob:") ||
-    src.startsWith("asset:") ||
-    src.includes("://asset.localhost") ||
-    /%[0-9A-Fa-f]{2}/.test(src)
-      ? src
-      : encodeURI(src);
-  const audio = new Audio(finalSrc) as HTMLAudioElement & {
+  // The browser escapes plain paths; Tauri asset URLs are already escaped.
+  const audio = new Audio(src) as HTMLAudioElement & {
     setSinkId?: (id: string) => Promise<void>;
   };
   audio.volume = volume;
+  audio.preload = "auto";
+  const updateDuration = () => {
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      updateSoundPadMeta(padId, { durationSec: audio.duration });
+    }
+  };
+  audio.addEventListener("loadedmetadata", updateDuration);
+  audio.addEventListener("durationchange", updateDuration);
   if (sinkId && typeof audio.setSinkId === "function") {
     try {
       await audio.setSinkId(sinkId);
@@ -368,15 +370,23 @@ async function spawnRoutedAudio(src: string, volume: number, sinkId: string, pad
     }
   };
   audio.addEventListener("ended", cleanup);
-  audio.addEventListener("error", cleanup);
+  const reportError = (detail: string) => {
+    const name = get(soundPads).find(p => p.id === padId)?.name || "Audio";
+    soundPlaybackError.set(`Tidak dapat memutar "${name}": ${detail}`);
+    cleanup();
+  };
+  audio.addEventListener("error", () => reportError(
+    audio.error?.message || `media error ${audio.error?.code || "unknown"}`,
+  ));
   audio.play().catch((err) => {
     console.warn("Soundboard playback error:", err);
-    cleanup();
+    reportError(err instanceof Error ? err.message : String(err));
   });
 }
 
 export function playSoundPad(pad: SoundPad) {
   if (typeof Audio === "undefined") return;
+  soundPlaybackError.set("");
   const now = Date.now();
   const prev = lastTriggerAt.get(pad.id) || 0;
   if (now - prev < 120) return;

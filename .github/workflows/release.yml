@@ -34,7 +34,7 @@ jobs:
         run: npm ci
 
       - name: Input regression tests
-        run: node --test scripts/remote-input.test.mjs scripts/chat-store.test.mjs
+        run: node --test scripts/remote-input.test.mjs scripts/chat-store.test.mjs scripts/sound-duration.test.mjs
 
       - name: Build and Publish Windows Installer First
         uses: tauri-apps/tauri-action@v0
@@ -44,14 +44,14 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Fix live inbox updates while a chat room is open.
+            Soundboard duration and local-audio metadata improvements.
 
-            - Restore the Svelte store import required by incoming message deduplication.
-            - Preserve duplicate-notification suppression and read state.
-            - Add regression coverage for live subscriptions, duplicate retries and separate conversations.
+            - Remove the misleading unknown-duration 0:02 placeholder.
+            - Measure newly imported audio and preserve encoded local asset URLs.
+            - Update duration during playback and surface playback errors.
 
-            All eight chat-store/input tests and the frontend build passed locally.
-            Real two-device behavior still requires verification.
+            All 11 regression tests and the frontend build passed locally.
+            A supplied MP3 completed accelerated playback in Edge; early stopping in the installed native WebView was not reproduced.
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
           releaseDraft: false
@@ -120,14 +120,14 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Fix live inbox updates while a chat room is open.
+            Soundboard duration and local-audio metadata improvements.
 
-            - Restore the Svelte store import required by incoming message deduplication.
-            - Preserve duplicate-notification suppression and read state.
-            - Add regression coverage for live subscriptions, duplicate retries and separate conversations.
+            - Remove the misleading unknown-duration 0:02 placeholder.
+            - Measure newly imported audio and preserve encoded local asset URLs.
+            - Update duration during playback and surface playback errors.
 
-            All eight chat-store/input tests and the frontend build passed locally.
-            Real two-device behavior still requires verification.
+            All 11 regression tests and the frontend build passed locally.
+            A supplied MP3 completed accelerated playback in Edge; early stopping in the installed native WebView was not reproduced.
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
           releaseDraft: false
