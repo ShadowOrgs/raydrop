@@ -75,7 +75,204 @@ pub struct ResolvedMediaStream {
     pub is_video: bool,
 }
 
+/// Extract a YouTube video ID from standard watch, share (`youtu.be`), shorts, live, or embed URLs.
+fn extract_youtube_video_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    let lower = trimmed.to_lowercase();
+    if !(lower.contains("youtube.com/")
+        || lower.contains("youtu.be/")
+        || lower.contains("music.youtube.com/"))
+    {
+        return None;
+    }
+
+    let sanitize_id = |raw: &str| -> Option<String> {
+        let id = raw
+            .split(&['?', '&', '#', '/', ' '][..])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if (6..=20).contains(&id.len())
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            Some(id.to_string())
+        } else {
+            None
+        }
+    };
+
+    // Handle youtu.be/<id>
+    if let Some(idx) = lower.find("youtu.be/") {
+        return sanitize_id(&trimmed[idx + "youtu.be/".len()..]);
+    }
+
+    // Handle ?v=<id> or &v=<id>
+    if let Some(q_idx) = trimmed.find('?') {
+        let query_str = &trimmed[q_idx + 1..];
+        for pair in query_str.split('&') {
+            if let Some(val) = pair.strip_prefix("v=") {
+                if let Some(id) = sanitize_id(val) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+
+    // Handle /shorts/<id>, /live/<id>, /embed/<id>, /v/<id>
+    for prefix in ["/shorts/", "/live/", "/embed/", "/v/"] {
+        if let Some(idx) = lower.find(prefix) {
+            return sanitize_id(&trimmed[idx + prefix.len()..]);
+        }
+    }
+
+    None
+}
+
+fn format_duration_text(secs: u64) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{}:{:02}:{:02}", h, m, s)
+    } else {
+        format!("{}:{:02}", m, s)
+    }
+}
+
+async fn fetch_youtube_video_by_id(
+    client: &reqwest::Client,
+    video_id: &str,
+    default_is_video: bool,
+) -> YtMusicSearchItem {
+    let fallback_thumb = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", video_id);
+
+    // Primary: YouTube InnerTube player endpoint for full metadata (title, author, duration, thumbnails)
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20241120.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "videoId": video_id
+    });
+
+    if let Ok(resp) = client
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header("User-Agent", "Mozilla/5.0")
+        .json(&body)
+        .send()
+        .await
+    {
+        if let Ok(json_val) = resp.json::<Value>().await {
+            if let Some(details) = json_val.get("videoDetails") {
+                let title = details
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(title) = title {
+                    let artist = details
+                        .get("author")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("YouTube")
+                        .to_string();
+                    let duration_secs = details
+                        .get("lengthSeconds")
+                        .and_then(|v| {
+                            v.as_str()
+                                .and_then(|s| s.parse::<u64>().ok())
+                                .or_else(|| v.as_u64())
+                        })
+                        .unwrap_or(0);
+                    let thumbnail_url = details
+                        .pointer("/thumbnail/thumbnails")
+                        .and_then(|t| t.as_array())
+                        .and_then(|arr| arr.last())
+                        .and_then(|t| t.get("url"))
+                        .and_then(|u| u.as_str())
+                        .map(str::to_string)
+                        .or(Some(fallback_thumb.clone()));
+
+                    return YtMusicSearchItem {
+                        video_id: video_id.to_string(),
+                        title,
+                        artist,
+                        album: None,
+                        duration_text: format_duration_text(duration_secs),
+                        duration_secs,
+                        thumbnail_url,
+                        is_video: default_is_video,
+                    };
+                }
+            }
+        }
+    }
+
+    // Secondary: YouTube oEmbed endpoint
+    let oembed_url = format!(
+        "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={}&format=json",
+        video_id
+    );
+    if let Ok(resp) = client.get(&oembed_url).send().await {
+        if let Ok(json_val) = resp.json::<Value>().await {
+            if let Some(title) = json_val
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let artist = json_val
+                    .get("author_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("YouTube")
+                    .to_string();
+                let thumbnail_url = json_val
+                    .get("thumbnail_url")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or(Some(fallback_thumb.clone()));
+                return YtMusicSearchItem {
+                    video_id: video_id.to_string(),
+                    title: title.to_string(),
+                    artist,
+                    album: None,
+                    duration_text: String::new(),
+                    duration_secs: 0,
+                    thumbnail_url,
+                    is_video: default_is_video,
+                };
+            }
+        }
+    }
+
+    // Final fallback so the user can still play or download directly
+    YtMusicSearchItem {
+        video_id: video_id.to_string(),
+        title: format!("YouTube ({})", video_id),
+        artist: "YouTube".to_string(),
+        album: None,
+        duration_text: String::new(),
+        duration_secs: 0,
+        thumbnail_url: Some(fallback_thumb),
+        is_video: default_is_video,
+    }
+}
+
 /// Search YouTube Music (WEB_REMIX) + standard YouTube (WEB) so covers, remixes, and videos are always found.
+/// Also resolves pasted YouTube / YouTube Music / youtu.be share URLs directly to the exact video.
 pub async fn search_ytmusic(query: &str, filter: &str) -> Result<Vec<YtMusicSearchItem>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -89,6 +286,11 @@ pub async fn search_ytmusic(query: &str, filter: &str) -> Result<Vec<YtMusicSear
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
+
+    if let Some(video_id) = extract_youtube_video_id(trimmed) {
+        let item = fetch_youtube_video_by_id(&client, &video_id, default_is_video).await;
+        return Ok(vec![item]);
+    }
 
     let mut items = Vec::new();
 
@@ -567,19 +769,19 @@ pub async fn resolve_ytmusic_stream(
     };
     let url = format!("https://www.youtube.com/watch?v={}", vid);
 
-    // Attempt 1: with android/ios/web player_client & preferred format selector
+    // Attempt 1: default yt-dlp client with preferred format selector
     let attempts: Vec<Vec<&str>> = vec![
         vec![
             "--no-playlist",
             "--no-warnings",
-            "--extractor-args",
-            "youtube:player_client=android,ios,web",
             "-f",
             format_selector,
             "-g",
             &url,
         ],
-        // Attempt 2: fallback without -f so yt-dlp picks any playable format available
+        // Attempt 2: default client without -f so yt-dlp picks any playable format available
+        vec!["--no-playlist", "--no-warnings", "-g", &url],
+        // Attempt 3: fallback with explicit player_client list
         vec![
             "--no-playlist",
             "--no-warnings",
@@ -588,8 +790,6 @@ pub async fn resolve_ytmusic_stream(
             "-g",
             &url,
         ],
-        // Attempt 3: plain default client without -f
-        vec!["--no-playlist", "--no-warnings", "-g", &url],
     ];
 
     let mut last_err = String::new();
@@ -664,49 +864,51 @@ pub async fn download_ytmusic_media(
     let is_video = fmt_lower == "mp4" || fmt_lower == "video";
     let target_ext = if is_video { "mp4" } else { "mp3" };
 
-    let mut args: Vec<String> = vec![
-        "--no-playlist".into(),
-        "--no-warnings".into(),
-        "--extractor-args".into(),
-        "youtube:player_client=android,ios,web".into(),
-    ];
-
-    if let Some(parent) = std::path::Path::new(&ffmpeg_bin).parent() {
-        if !parent.as_os_str().is_empty() {
-            args.push("--ffmpeg-location".into());
-            args.push(parent.to_string_lossy().to_string());
+    let build_args = |extra_args: &[&str], use_format_selector: bool| -> Vec<String> {
+        let mut args: Vec<String> = vec!["--no-playlist".into(), "--no-warnings".into()];
+        for arg in extra_args {
+            args.push((*arg).into());
         }
-    }
 
-    if is_video {
-        args.extend([
-            "-f".into(),
-            "bv*+ba/b".into(),
-            "--merge-output-format".into(),
-            "mp4".into(),
-        ]);
-    } else {
-        args.extend([
-            "-x".into(),
-            "--audio-format".into(),
-            "mp3".into(),
-            "--audio-quality".into(),
-            "0".into(),
-            "--add-metadata".into(),
-        ]);
-    }
+        if let Some(parent) = std::path::Path::new(&ffmpeg_bin).parent() {
+            if !parent.as_os_str().is_empty() {
+                args.push("--ffmpeg-location".into());
+                args.push(parent.to_string_lossy().to_string());
+            }
+        }
 
-    args.extend([
-        "--newline".into(),
-        "--progress".into(),
-        "--progress-template".into(),
-        "download:RAYDROP_PROG:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s".into(),
-        "-o".into(),
-        out_tmpl,
-        "--print".into(),
-        "after_move:RAYDROP_FILE:%(filepath)s".into(),
-        url,
-    ]);
+        if is_video {
+            if use_format_selector {
+                args.extend(["-f".into(), "bv*+ba/b".into()]);
+            }
+            args.extend(["--merge-output-format".into(), "mp4".into()]);
+        } else {
+            if use_format_selector {
+                args.extend(["-f".into(), "ba/b".into()]);
+            }
+            args.extend([
+                "-x".into(),
+                "--audio-format".into(),
+                "mp3".into(),
+                "--audio-quality".into(),
+                "0".into(),
+                "--add-metadata".into(),
+            ]);
+        }
+
+        args.extend([
+            "--newline".into(),
+            "--progress".into(),
+            "--progress-template".into(),
+            "download:RAYDROP_PROG:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s".into(),
+            "-o".into(),
+            out_tmpl.clone(),
+            "--print".into(),
+            "after_move:RAYDROP_FILE:%(filepath)s".into(),
+            url.clone(),
+        ]);
+        args
+    };
 
     if let Some(handle) = app {
         let _ = handle.emit(
@@ -720,91 +922,112 @@ pub async fn download_ytmusic_media(
         );
     }
 
-    let mut cmd = tokio::process::Command::new(&ytdlp_bin);
-    cmd.args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
+    // Attempt 1: yt-dlp default player client with preferred format selector
+    // Attempt 2: yt-dlp default player client without explicit -f (lets yt-dlp auto-pick)
+    // Attempt 3: fallback with tv/web_safari player clients
+    let attempt_configs: [(&[&str], bool); 3] = [
+        (&[], true),
+        (&[], false),
+        (&["--extractor-args", "youtube:player_client=tv,web_safari"], false),
+    ];
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to run yt-dlp download: {}", e))?;
+    let mut path_lines = Vec::new();
+    let mut last_stderr = String::new();
+    let mut succeeded = false;
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    for (extra_args, use_fmt) in attempt_configs {
+        let args = build_args(extra_args, use_fmt);
+        let mut cmd = tokio::process::Command::new(&ytdlp_bin);
+        cmd.args(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x08000000);
 
-    let app_out = app.cloned();
-    let vid_out = vid.to_string();
-    let ext_out = target_ext.to_string();
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to run yt-dlp download: {}", e))?;
 
-    let stdout_task = tauri::async_runtime::spawn(async move {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let mut path_lines = Vec::new();
-        if let Some(out) = stdout_pipe {
-            let mut reader = BufReader::new(out).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                let trimmed = line.trim();
-                if let Some(prog) = trimmed.strip_prefix("RAYDROP_PROG:") {
-                    let parts: Vec<&str> = prog.split('|').collect();
-                    let pct_str = parts.first().copied().unwrap_or("0%").trim().trim_end_matches('%');
-                    let pct = pct_str.parse::<f64>().unwrap_or(0.0).clamp(0.0, 99.0);
-                    let speed = parts.get(1).copied().unwrap_or("").trim();
-                    let eta = parts.get(2).copied().unwrap_or("").trim();
-                    if let Some(ref handle) = app_out {
-                        let _ = handle.emit(
-                            "media_ytdlp_download_progress",
-                            json!({
-                                "video_id": vid_out,
-                                "format": ext_out,
-                                "percent": pct,
-                                "status_text": format!("Downloading {}: {:.0}% • {} • ETA {}", ext_out.to_uppercase(), pct, speed, eta)
-                            }),
-                        );
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+
+        let app_out = app.cloned();
+        let vid_out = vid.to_string();
+        let ext_out = target_ext.to_string();
+
+        let stdout_task = tauri::async_runtime::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let mut lines = Vec::new();
+            if let Some(out) = stdout_pipe {
+                let mut reader = BufReader::new(out).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let trimmed = line.trim();
+                    if let Some(prog) = trimmed.strip_prefix("RAYDROP_PROG:") {
+                        let parts: Vec<&str> = prog.split('|').collect();
+                        let pct_str = parts.first().copied().unwrap_or("0%").trim().trim_end_matches('%');
+                        let pct = pct_str.parse::<f64>().unwrap_or(0.0).clamp(0.0, 99.0);
+                        let speed = parts.get(1).copied().unwrap_or("").trim();
+                        let eta = parts.get(2).copied().unwrap_or("").trim();
+                        if let Some(ref handle) = app_out {
+                            let _ = handle.emit(
+                                "media_ytdlp_download_progress",
+                                json!({
+                                    "video_id": vid_out,
+                                    "format": ext_out,
+                                    "percent": pct,
+                                    "status_text": format!("Downloading {}: {:.0}% • {} • ETA {}", ext_out.to_uppercase(), pct, speed, eta)
+                                }),
+                            );
+                        }
+                    } else if trimmed.starts_with("[ExtractAudio]") || trimmed.starts_with("[Merger]") {
+                        if let Some(ref handle) = app_out {
+                            let _ = handle.emit(
+                                "media_ytdlp_download_progress",
+                                json!({
+                                    "video_id": vid_out,
+                                    "format": ext_out,
+                                    "percent": 99.0,
+                                    "status_text": format!("Converting / merging {}...", ext_out.to_uppercase())
+                                }),
+                            );
+                        }
+                    } else if let Some(fpath) = trimmed.strip_prefix("RAYDROP_FILE:") {
+                        lines.push(fpath.trim().to_string());
                     }
-                } else if trimmed.starts_with("[ExtractAudio]") || trimmed.starts_with("[Merger]") {
-                    if let Some(ref handle) = app_out {
-                        let _ = handle.emit(
-                            "media_ytdlp_download_progress",
-                            json!({
-                                "video_id": vid_out,
-                                "format": ext_out,
-                                "percent": 99.0,
-                                "status_text": format!("Converting / merging {}...", ext_out.to_uppercase())
-                            }),
-                        );
-                    }
-                } else if let Some(fpath) = trimmed.strip_prefix("RAYDROP_FILE:") {
-                    path_lines.push(fpath.trim().to_string());
                 }
             }
-        }
-        path_lines
-    });
+            lines
+        });
 
-    let stderr_task = tauri::async_runtime::spawn(async move {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let mut errs = Vec::new();
-        if let Some(err) = stderr_pipe {
-            let mut reader = BufReader::new(err).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if !line.trim().starts_with("RAYDROP_PROG:") {
-                    errs.push(line);
+        let stderr_task = tauri::async_runtime::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let mut errs = Vec::new();
+            if let Some(err) = stderr_pipe {
+                let mut reader = BufReader::new(err).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    if !line.trim().starts_with("RAYDROP_PROG:") {
+                        errs.push(line);
+                    }
                 }
             }
+            errs.join("\n")
+        });
+
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| format!("Failed waiting for yt-dlp: {}", e))?;
+        path_lines = stdout_task.await.unwrap_or_default();
+        last_stderr = stderr_task.await.unwrap_or_default();
+
+        if status.success() {
+            succeeded = true;
+            break;
         }
-        errs.join("\n")
-    });
+    }
 
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("Failed waiting for yt-dlp: {}", e))?;
-    let path_lines = stdout_task.await.unwrap_or_default();
-    let stderr_text = stderr_task.await.unwrap_or_default();
-
-    if !status.success() {
-        return Err(format!("Download failed: {}", stderr_text.trim()));
+    if !succeeded {
+        return Err(format!("Download failed: {}", last_stderr.trim()));
     }
 
     let saved_path = path_lines

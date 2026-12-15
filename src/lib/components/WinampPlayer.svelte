@@ -607,6 +607,19 @@
     }
   }
 
+  function isYouTubeUrl(text: string): boolean {
+    return /(?:youtube\.com\/(?:watch|shorts|live|embed|v)|youtu\.be\/|music\.youtube\.com\/watch)/i.test(text);
+  }
+
+  function handleYtPaste(e: ClipboardEvent) {
+    const pasted = e.clipboardData?.getData("text")?.trim() ?? "";
+    if (isYouTubeUrl(pasted)) {
+      e.preventDefault();
+      ytQuery = pasted;
+      handleYtSearch();
+    }
+  }
+
   async function handleYtSearch() {
     if (!ytQuery.trim() || ytSearching) return;
     activeTab = "ytmusic";
@@ -1283,7 +1296,8 @@
             <input
               type="text"
               bind:value={ytQuery}
-              placeholder="Search YTMusic / YouTube..."
+              placeholder="Search or paste YouTube link..."
+              on:paste={handleYtPaste}
               on:keydown={(e) => e.key === "Enter" && handleYtSearch()}
               class="w-full bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none"
             />
