@@ -25,6 +25,7 @@
     Trash2,
     Edit3,
     Check,
+    Copy,
     X,
     Loader2,
     Search,
@@ -206,6 +207,25 @@
   let searchQuery = "";
   let loadingSessions = true;
   let loadingMessages = false;
+  let copiedMessageId: string | null = null;
+
+  async function copyMessageBubble(msg: RaybotMessage) {
+    if (!msg.content) return;
+    try {
+      await raydropApi.writeSystemClipboard(msg.content);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(msg.content);
+      } catch (err) {
+        console.warn("Failed to copy message:", err);
+        return;
+      }
+    }
+    copiedMessageId = msg.id;
+    setTimeout(() => {
+      if (copiedMessageId === msg.id) copiedMessageId = null;
+    }, 1800);
+  }
   let sending = false;
   let errorMsg = "";
 
@@ -2419,7 +2439,7 @@
               </div>
             {/if}
             <div
-              class="max-w-[80%] rounded-2xl px-4 py-3 text-xs space-y-2 {msg.role === 'user'
+              class="max-w-[80%] rounded-2xl px-4 py-3 text-xs space-y-2 select-text {msg.role === 'user'
                 ? 'bg-cyan-600/25 border border-cyan-500/35 text-white'
                 : 'bg-slate-900/90 border border-slate-800 text-slate-100'}"
             >
@@ -2485,7 +2505,7 @@
                   <div class="whitespace-pre-wrap text-[13px] leading-relaxed break-words">{msg.content}</div>
                 {/if}
               {/if}
-              <div class="flex items-center justify-between gap-2 text-[10px] text-slate-400/80">
+              <div class="flex items-center justify-between gap-2 text-[10px] text-slate-400/80 select-none pt-1">
                 {#if msg.role === "assistant" && msg.usage_summary}
                   <span class="font-mono text-slate-400">
                     {msg.usage_summary.total_tokens} tok
@@ -2497,7 +2517,27 @@
                 {:else}
                   <span></span>
                 {/if}
-                <span>{formatTime(msg.created_at)}</span>
+                <div class="flex items-center gap-2 shrink-0">
+                  {#if msg.content}
+                    <button
+                      type="button"
+                      on:click={() => copyMessageBubble(msg)}
+                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border transition cursor-pointer {copiedMessageId === msg.id
+                        ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                        : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700/80 text-slate-300 hover:text-white'}"
+                      title="Copy entire chat bubble"
+                    >
+                      {#if copiedMessageId === msg.id}
+                        <Check class="w-3 h-3" />
+                        <span>Copied</span>
+                      {:else}
+                        <Copy class="w-3 h-3" />
+                        <span>Copy</span>
+                      {/if}
+                    </button>
+                  {/if}
+                  <span>{formatTime(msg.created_at)}</span>
+                </div>
               </div>
             </div>
           </div>

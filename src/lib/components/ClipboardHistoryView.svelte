@@ -14,9 +14,11 @@
     Sparkles,
     X,
     Pencil,
+    Share2,
   } from "lucide-svelte";
   import { raydropApi, type ClipboardHistoryItem } from "../utils/tauri-ipc";
   import SnippingEditorModal from "./SnippingEditorModal.svelte";
+  import ClipboardShareModal from "./ClipboardShareModal.svelte";
 
   export let active = false;
 
@@ -28,6 +30,7 @@
   let expandedItem: ClipboardHistoryItem | null = null;
   let editingItem: ClipboardHistoryItem | null = null;
   let savingEdited = false;
+  let shareContent: string | null = null;
   let unlisten: (() => void) | null = null;
 
   async function loadHistory() {
@@ -317,6 +320,16 @@
 
                 <button
                   type="button"
+                  on:click|stopPropagation={() => (shareContent = item.content)}
+                  class="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30"
+                  title="Share to another user or device"
+                >
+                  <Share2 class="w-3 h-3" />
+                  <span>Share</span>
+                </button>
+
+                <button
+                  type="button"
                   on:click={() => handleTogglePin(item)}
                   class="p-1.5 rounded-lg text-slate-400 hover:text-amber-300 hover:bg-amber-500/15 transition-colors cursor-pointer"
                   title={item.pinned ? "Unpin item" : "Pin item"}
@@ -422,5 +435,12 @@
     saving={savingEdited}
     on:close={() => (editingItem = null)}
     on:save={handleSaveEditedImage}
+  />
+{/if}
+
+{#if shareContent !== null}
+  <ClipboardShareModal
+    initialContent={shareContent}
+    onClose={() => (shareContent = null)}
   />
 {/if}

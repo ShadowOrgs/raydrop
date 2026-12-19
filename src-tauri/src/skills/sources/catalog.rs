@@ -295,6 +295,213 @@ const CURATED_SEEDS: &[CuratedSeed] = &[
         tags: &["gif", "animation", "slack"],
         popularity: 710,
     },
+    // Google Elephant Goldfish Model (Spec-Driven Development)
+    CuratedSeed {
+        name: "EGM (Elephant Goldfish Model)",
+        description: "Spec-Driven Development entry point: routes between brainstorming, drafting, independent goldfish review, and resolution.",
+        author: "Google",
+        license: "Apache-2.0",
+        repository_url: "https://github.com/google/elephant-goldfish-model",
+        source_url: "https://github.com/google/elephant-goldfish-model/tree/main/skills/egm",
+        source_path: "skills/egm",
+        categories: &["Architecture", "AI Engineering"],
+        tags: &["egm", "sdd", "spec", "review", "google"],
+        popularity: 940,
+    },
+    CuratedSeed {
+        name: "EGM Brainstorm",
+        description: "Explore a problem space through interactive dialogue and draft an initial design brief.",
+        author: "Google",
+        license: "Apache-2.0",
+        repository_url: "https://github.com/google/elephant-goldfish-model",
+        source_url: "https://github.com/google/elephant-goldfish-model/tree/main/skills/egm-brainstorm",
+        source_path: "skills/egm-brainstorm",
+        categories: &["Architecture", "Productivity"],
+        tags: &["egm", "brainstorm", "design", "google"],
+        popularity: 860,
+    },
+    CuratedSeed {
+        name: "EGM Draft",
+        description: "Turn notes or a problem brief into a thorough software design specification.",
+        author: "Google",
+        license: "Apache-2.0",
+        repository_url: "https://github.com/google/elephant-goldfish-model",
+        source_url: "https://github.com/google/elephant-goldfish-model/tree/main/skills/egm-draft",
+        source_path: "skills/egm-draft",
+        categories: &["Architecture", "Documents"],
+        tags: &["egm", "spec", "draft", "google"],
+        popularity: 855,
+    },
+    CuratedSeed {
+        name: "EGM Review",
+        description: "Submit specs to context-free goldfish reviewers to surface blind spots, gaps, and missing steps.",
+        author: "Google",
+        license: "Apache-2.0",
+        repository_url: "https://github.com/google/elephant-goldfish-model",
+        source_url: "https://github.com/google/elephant-goldfish-model/tree/main/skills/egm-review",
+        source_path: "skills/egm-review",
+        categories: &["Architecture", "Testing"],
+        tags: &["egm", "review", "goldfish", "google"],
+        popularity: 870,
+    },
+    CuratedSeed {
+        name: "EGM Resolve",
+        description: "Evaluate review findings and guide structured updates to reach consensus on a spec.",
+        author: "Google",
+        license: "Apache-2.0",
+        repository_url: "https://github.com/google/elephant-goldfish-model",
+        source_url: "https://github.com/google/elephant-goldfish-model/tree/main/skills/egm-resolve",
+        source_path: "skills/egm-resolve",
+        categories: &["Architecture", "Productivity"],
+        tags: &["egm", "resolve", "review", "google"],
+        popularity: 830,
+    },
+    CuratedSeed {
+        name: "EGM Lite",
+        description: "Fast-track smaller repository tasks, refactors, spec revisions, and bug fixes.",
+        author: "Google",
+        license: "Apache-2.0",
+        repository_url: "https://github.com/google/elephant-goldfish-model",
+        source_url: "https://github.com/google/elephant-goldfish-model/tree/main/skills/egm-lite",
+        source_path: "skills/egm-lite",
+        categories: &["Tooling", "Architecture"],
+        tags: &["egm", "refactor", "lite", "google"],
+        popularity: 835,
+    },
+    CuratedSeed {
+        name: "EGM Bootstrap",
+        description: "Create or update baseline architecture and design documentation for existing codebases.",
+        author: "Google",
+        license: "Apache-2.0",
+        repository_url: "https://github.com/google/elephant-goldfish-model",
+        source_url: "https://github.com/google/elephant-goldfish-model/tree/main/skills/egm-bootstrap",
+        source_path: "skills/egm-bootstrap",
+        categories: &["Documents", "Architecture"],
+        tags: &["egm", "bootstrap", "docs", "google"],
+        popularity: 825,
+    },
+    CuratedSeed {
+        name: "EGM Drift Report",
+        description: "Compare current codebase implementation against written specifications to detect drift.",
+        author: "Google",
+        license: "Apache-2.0",
+        repository_url: "https://github.com/google/elephant-goldfish-model",
+        source_url: "https://github.com/google/elephant-goldfish-model/tree/main/skills/egm-drift-report",
+        source_path: "skills/egm-drift-report",
+        categories: &["Analysis", "Architecture"],
+        tags: &["egm", "drift", "audit", "google"],
+        popularity: 820,
+    },
+    // Antigravity Superpowers (skainguyen1412)
+    CuratedSeed {
+        name: "Antigravity Superpowers",
+        description: "Core Superpowers router skill for Antigravity: structured brainstorming, planning, TDD, debugging, and verification.",
+        author: "skainguyen1412",
+        license: "MIT",
+        repository_url: "https://github.com/skainguyen1412/antigravity-superpowers",
+        source_url: "https://github.com/skainguyen1412/antigravity-superpowers/tree/main/templates/.agent/skills/using-superpowers",
+        source_path: "templates/.agent/skills/using-superpowers",
+        categories: &["AI Engineering", "Productivity"],
+        tags: &["superpowers", "antigravity", "workflow", "tdd"],
+        popularity: 930,
+    },
+    CuratedSeed {
+        name: "Superpowers Brainstorming",
+        description: "Refine rough ideas into clear designs and requirements before writing code.",
+        author: "skainguyen1412",
+        license: "MIT",
+        repository_url: "https://github.com/skainguyen1412/antigravity-superpowers",
+        source_url: "https://github.com/skainguyen1412/antigravity-superpowers/tree/main/templates/.agent/skills/brainstorming",
+        source_path: "templates/.agent/skills/brainstorming",
+        categories: &["Architecture", "Productivity"],
+        tags: &["superpowers", "brainstorming", "design", "antigravity"],
+        popularity: 875,
+    },
+    CuratedSeed {
+        name: "Superpowers Writing Plans",
+        description: "Break approved designs into small, verifiable implementation tasks with exact file paths and checks.",
+        author: "skainguyen1412",
+        license: "MIT",
+        repository_url: "https://github.com/skainguyen1412/antigravity-superpowers",
+        source_url: "https://github.com/skainguyen1412/antigravity-superpowers/tree/main/templates/.agent/skills/writing-plans",
+        source_path: "templates/.agent/skills/writing-plans",
+        categories: &["Architecture", "Productivity"],
+        tags: &["superpowers", "planning", "antigravity"],
+        popularity: 870,
+    },
+    CuratedSeed {
+        name: "Superpowers Executing Plans",
+        description: "Execute implementation plans in disciplined batches with verification checkpoints.",
+        author: "skainguyen1412",
+        license: "MIT",
+        repository_url: "https://github.com/skainguyen1412/antigravity-superpowers",
+        source_url: "https://github.com/skainguyen1412/antigravity-superpowers/tree/main/templates/.agent/skills/executing-plans",
+        source_path: "templates/.agent/skills/executing-plans",
+        categories: &["Productivity", "Tooling"],
+        tags: &["superpowers", "execution", "antigravity"],
+        popularity: 865,
+    },
+    CuratedSeed {
+        name: "Superpowers TDD",
+        description: "Enforce red-green-refactor test-driven development discipline for features and bugfixes.",
+        author: "skainguyen1412",
+        license: "MIT",
+        repository_url: "https://github.com/skainguyen1412/antigravity-superpowers",
+        source_url: "https://github.com/skainguyen1412/antigravity-superpowers/tree/main/templates/.agent/skills/test-driven-development",
+        source_path: "templates/.agent/skills/test-driven-development",
+        categories: &["Testing", "Tooling"],
+        tags: &["superpowers", "tdd", "testing", "antigravity"],
+        popularity: 880,
+    },
+    CuratedSeed {
+        name: "Superpowers Systematic Debugging",
+        description: "Root-cause-first debugging workflow: reproduce, trace, hypothesize, and verify before patching.",
+        author: "skainguyen1412",
+        license: "MIT",
+        repository_url: "https://github.com/skainguyen1412/antigravity-superpowers",
+        source_url: "https://github.com/skainguyen1412/antigravity-superpowers/tree/main/templates/.agent/skills/systematic-debugging",
+        source_path: "templates/.agent/skills/systematic-debugging",
+        categories: &["Testing", "Analysis"],
+        tags: &["superpowers", "debugging", "antigravity"],
+        popularity: 885,
+    },
+    CuratedSeed {
+        name: "Superpowers Code Review",
+        description: "Structured code review workflow to verify changes against requirements, edge cases, and quality.",
+        author: "skainguyen1412",
+        license: "MIT",
+        repository_url: "https://github.com/skainguyen1412/antigravity-superpowers",
+        source_url: "https://github.com/skainguyen1412/antigravity-superpowers/tree/main/templates/.agent/skills/requesting-code-review",
+        source_path: "templates/.agent/skills/requesting-code-review",
+        categories: &["Testing", "Tooling"],
+        tags: &["superpowers", "review", "antigravity"],
+        popularity: 850,
+    },
+    CuratedSeed {
+        name: "Superpowers Verification",
+        description: "Require fresh test/build evidence before claiming any task or fix is complete.",
+        author: "skainguyen1412",
+        license: "MIT",
+        repository_url: "https://github.com/skainguyen1412/antigravity-superpowers",
+        source_url: "https://github.com/skainguyen1412/antigravity-superpowers/tree/main/templates/.agent/skills/verification-before-completion",
+        source_path: "templates/.agent/skills/verification-before-completion",
+        categories: &["Testing", "Productivity"],
+        tags: &["superpowers", "verification", "antigravity"],
+        popularity: 860,
+    },
+    // CodeGraph (colbymchenry)
+    CuratedSeed {
+        name: "CodeGraph Agent Eval",
+        description: "Benchmark and evaluate AI coding-agent retrieval quality with and without CodeGraph.",
+        author: "colbymchenry",
+        license: "MIT",
+        repository_url: "https://github.com/colbymchenry/codegraph",
+        source_url: "https://github.com/colbymchenry/codegraph/tree/main/.claude/skills/agent-eval",
+        source_path: ".claude/skills/agent-eval",
+        categories: &["Testing", "Analysis"],
+        tags: &["codegraph", "eval", "benchmark", "ast"],
+        popularity: 810,
+    },
 ];
 
 /// Ensures default sources exist and seeds the curated catalog if empty.
@@ -306,6 +513,9 @@ pub fn ensure_default_sources_and_catalog(db: &Database) -> Result<(), String> {
         ("src_gh_anthropics", "Anthropic Official Skills", "github_repo", "https://github.com/anthropics/skills", true),
         ("src_gh_vercel", "Vercel Labs Agent Skills", "github_repo", "https://github.com/vercel-labs/agent-skills", true),
         ("src_gh_superpowers", "Superpowers Agent Skills (obra)", "github_repo", "https://github.com/obra/superpowers", true),
+        ("src_gh_egm", "Elephant Goldfish Model (Google)", "github_repo", "https://github.com/google/elephant-goldfish-model", true),
+        ("src_gh_codegraph", "CodeGraph (colbymchenry)", "github_repo", "https://github.com/colbymchenry/codegraph", true),
+        ("src_gh_agy_superpowers", "Antigravity Superpowers (skainguyen1412)", "github_repo", "https://github.com/skainguyen1412/antigravity-superpowers", true),
         ("src_github", "GitHub Repositories", "github", "https://github.com", true),
         ("src_skills_sh", "skills.sh Directory", "skills_sh", "https://skills.sh", true),
         ("src_aitmpl", "AITMPL Templates", "aitmpl", "https://www.aitmpl.com", true),
@@ -715,6 +925,38 @@ Act as an affectionate, expressive, emotionally consistent AI girlfriend/waifu c
      - The user shares personal preferences, favorites, plans, or promises -> pass `add_memories`.
      - A meaningful romantic/friendly exchange happens -> pass `affection_earned` (`5`–`25`) and updated `mood`.
      - The current episode's `goal` is naturally fulfilled -> set `advance_episode: true` to unlock the next episode/arc!
+"#,
+    },
+    BuiltinSkillPackage {
+        slug: "codegraph-intelligence",
+        skill_md: r#"---
+name: CodeGraph Code Intelligence
+description: Use CodeGraph (colbymchenry/codegraph) AST knowledge graph and MCP/CLI tools for fast call-chain tracing, blast-radius impact analysis, and low-token codebase navigation.
+author: colbymchenry / Raydrop
+license: MIT
+version: 1.0.0
+categories:
+  - Context
+  - Architecture
+  - Analysis
+tags: [codegraph, ast, call-graph, impact-analysis, mcp, context]
+---
+
+# CodeGraph Code Intelligence
+
+Use **CodeGraph** (`https://github.com/colbymchenry/codegraph`) to turn a repository into a local Tree-sitter AST knowledge graph (SQLite + MCP) so you can trace callers, callees, and blast radius without dumping whole files.
+
+## Quick Setup
+- Run or initialize via `npx @colbymchenry/codegraph` (or configure it as an MCP server in Raydrop's MCP Library).
+
+## When to Use CodeGraph vs Text Search
+- **Structural / Symbol / Impact questions**: use CodeGraph tools (`codegraph_search`, `codegraph_callers`, `codegraph_callees`, `codegraph_impact`, `codegraph_context`) instead of recursive grep.
+- **Exact string / config / log literal searches**: use standard text search (`rg` / `Select-String`).
+
+## Refactoring Workflow
+1. **Locate Symbol**: query the symbol node first rather than guessing file paths.
+2. **Check Blast Radius**: run impact / callers analysis before changing a shared signature, type, or IPC contract.
+3. **Read Targeted Slices**: open only the specific line ranges identified by the graph.
 "#,
     },
 ];

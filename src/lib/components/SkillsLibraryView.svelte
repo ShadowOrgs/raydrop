@@ -223,6 +223,56 @@
     return true;
   });
 
+  type GroupedInstallation = {
+    key: string;
+    skill_id: string;
+    skill_name: string;
+    isExternal: boolean;
+    items: SkillInstallationRecord[];
+    scopes: string[];
+  };
+
+  let expandedInstalledGroups: Record<string, boolean> = {};
+
+  function groupInstallations(list: SkillInstallationRecord[]): GroupedInstallation[] {
+    const map = new Map<string, GroupedInstallation>();
+    for (const inst of list) {
+      const isExternal = inst.skill_id.startsWith("ext_");
+      const key = isExternal ? `ext:${inst.skill_name.toLowerCase()}` : inst.skill_id;
+      let group = map.get(key);
+      if (!group) {
+        group = {
+          key,
+          skill_id: inst.skill_id,
+          skill_name: inst.skill_name,
+          isExternal,
+          items: [],
+          scopes: [],
+        };
+        map.set(key, group);
+      }
+      group.items.push(inst);
+      if (!group.scopes.includes(inst.scope)) {
+        group.scopes.push(inst.scope);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.skill_name.localeCompare(b.skill_name));
+  }
+
+  $: groupedInstallations = groupInstallations(filteredInstallations);
+  $: uniqueInstalledSkillsCount = groupInstallations(installations).length;
+
+  function agentDisplayName(agentId: string): string {
+    return agents.find((a) => a.id === agentId)?.display_name ?? agentId;
+  }
+
+  function toggleInstalledGroup(key: string) {
+    expandedInstalledGroups = {
+      ...expandedInstalledGroups,
+      [key]: !expandedInstalledGroups[key],
+    };
+  }
+
   async function handleImportFolder() {
     errorBanner = "";
     statusBanner = "";
@@ -405,6 +455,33 @@
     }
   }
 
+  async function handleUninstallGroup(group: GroupedInstallation) {
+    errorBanner = "";
+    busyKey = `uninstall-group:${group.key}`;
+    try {
+      for (const inst of group.items) {
+        try {
+          await skillsApi.uninstall(inst.id, false);
+        } catch (e) {
+          const msg = String(e);
+          if (msg.includes("MODIFIED_FILES:")) {
+            if (confirm(`Modified files detected in ${agentDisplayName(inst.agent_id)}:\n${msg}\n\nProceed with uninstall anyway?`)) {
+              await skillsApi.uninstall(inst.id, true);
+            }
+          } else {
+            throw e;
+          }
+        }
+      }
+      statusBanner = `Uninstalled '${group.skill_name}' from ${group.items.length} location(s).`;
+      await Promise.all([loadInstalled(), loadSkills()]);
+    } catch (e) {
+      errorBanner = String(e);
+    } finally {
+      if (busyKey === `uninstall-group:${group.key}`) busyKey = null;
+    }
+  }
+
   async function handleCheckUpdates() {
     busyKey = "check-updates";
     try {
@@ -528,7 +605,7 @@
         }}
         class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition {activeSubTab === 'installed' ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'}"
       >
-        Installed ({installations.length})
+        Installed ({uniqueInstalledSkillsCount})
       </button>
       <button
         type="button"
@@ -948,55 +1025,109 @@
         </div>
       {/if}
 
-      {#if filteredInstallations.length === 0}
+      {#if groupedInstallations.length === 0}
         <div class="p-10 rounded-2xl bg-slate-900/50 border border-slate-800 text-center text-xs text-slate-400">
           No managed skill installations yet. Install a skill from the Discover tab.
         </div>
       {:else}
         <div class="space-y-2">
-          {#each filteredInstallations as inst}
-            <div class="p-4 rounded-2xl bg-slate-900/75 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-sm font-bold text-white">{inst.skill_name}</span>
-                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/15 text-cyan-300">{inst.agent_id}</span>
-                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold {inst.scope === 'global' ? 'bg-indigo-500/15 text-indigo-300' : 'bg-amber-500/15 text-amber-300'}">
-                    {inst.scope === "global" ? "Global" : "Project"}
-                  </span>
-                  <span class="px-2 py-0.5 rounded-full text-[10px] {inst.status === 'installed' ? 'bg-emerald-500/15 text-emerald-300' : inst.status === 'external' ? 'bg-sky-500/15 text-sky-300' : 'bg-amber-500/15 text-amber-300'}">
-                    {inst.status === "external" ? "Pre-existing" : inst.status}
-                  </span>
+          {#each groupedInstallations as group (group.key)}
+            {@const isExpanded = Boolean(expandedInstalledGroups[group.key])}
+            <div class="p-4 rounded-2xl bg-slate-900/75 border border-slate-800 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="text-sm font-bold text-white">{group.skill_name}</span>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/15 text-cyan-300">
+                      {group.items.length} {group.items.length === 1 ? "location" : "locations"}
+                    </span>
+                    {#each group.scopes as sc}
+                      <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold {sc === 'global' ? 'bg-indigo-500/15 text-indigo-300' : 'bg-amber-500/15 text-amber-300'}">
+                        {sc === "global" ? "Global" : "Project"}
+                      </span>
+                    {/each}
+                  </div>
+                  <div class="flex items-center gap-1.5 flex-wrap mt-1.5">
+                    {#each group.items as inst}
+                      <span class="px-2 py-0.5 rounded-md text-[10px] bg-slate-800 text-slate-300 border border-slate-700/80">
+                        {agentDisplayName(inst.agent_id)}{inst.scope === "project" ? " (Project)" : ""}
+                      </span>
+                    {/each}
+                  </div>
                 </div>
-                {#if inst.project_path}
-                  <div class="text-[11px] text-amber-200/80 mt-1 truncate">Project: <span class="font-mono">{inst.project_path}</span></div>
-                {/if}
-                <div class="text-[11px] font-mono text-slate-400 mt-0.5 truncate">{inst.install_path}</div>
-              </div>
-              <div class="flex items-center gap-2">
-                {#if !inst.skill_id.startsWith("ext_")}
+                <div class="flex items-center gap-2">
                   <button
                     type="button"
-                    on:click={() => openDetail(inst.skill_id)}
-                    class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white cursor-pointer"
+                    on:click={() => toggleInstalledGroup(group.key)}
+                    class="px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer border transition {isExpanded
+                      ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-white'}"
                   >
-                    Details
+                    {isExpanded ? "Hide Details" : `Details (${group.items.length})`}
                   </button>
-                {/if}
-                <button
-                  type="button"
-                  disabled={busyKey === `uninstall:${inst.id}`}
-                  on:click={() => handleUninstall(inst.id, false)}
-                  class="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  {#if busyKey === `uninstall:${inst.id}`}
-                    <Loader2 class="w-3.5 h-3.5 animate-spin" />
-                    <span>Removing...</span>
-                  {:else}
-                    <Trash2 class="w-3.5 h-3.5" />
-                    <span>Uninstall</span>
+                  {#if !group.isExternal}
+                    <button
+                      type="button"
+                      on:click={() => openDetail(group.skill_id)}
+                      class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+                    >
+                      Skill Info
+                    </button>
                   {/if}
-                </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === `uninstall-group:${group.key}`}
+                    on:click={() => handleUninstallGroup(group)}
+                    class="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    {#if busyKey === `uninstall-group:${group.key}`}
+                      <Loader2 class="w-3.5 h-3.5 animate-spin" />
+                      <span>Removing...</span>
+                    {:else}
+                      <Trash2 class="w-3.5 h-3.5" />
+                      <span>{group.items.length > 1 ? "Uninstall All" : "Uninstall"}</span>
+                    {/if}
+                  </button>
+                </div>
               </div>
+
+              {#if isExpanded}
+                <div class="pt-2 border-t border-slate-800/90 space-y-1.5">
+                  {#each group.items as inst (inst.id)}
+                    <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/90 flex flex-wrap items-center justify-between gap-2">
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <span class="text-xs font-semibold text-cyan-300">{agentDisplayName(inst.agent_id)}</span>
+                          <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold {inst.scope === 'global' ? 'bg-indigo-500/15 text-indigo-300' : 'bg-amber-500/15 text-amber-300'}">
+                            {inst.scope === "global" ? "Global" : "Project"}
+                          </span>
+                          <span class="px-2 py-0.5 rounded-full text-[10px] {inst.status === 'installed' ? 'bg-emerald-500/15 text-emerald-300' : inst.status === 'external' ? 'bg-sky-500/15 text-sky-300' : 'bg-amber-500/15 text-amber-300'}">
+                            {inst.status === "external" ? "Pre-existing" : inst.status}
+                          </span>
+                        </div>
+                        {#if inst.project_path}
+                          <div class="text-[11px] text-amber-200/80 mt-0.5 truncate">Project: <span class="font-mono">{inst.project_path}</span></div>
+                        {/if}
+                        <div class="text-[11px] font-mono text-slate-400 mt-0.5 truncate">{inst.install_path}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyKey === `uninstall:${inst.id}`}
+                        on:click={() => handleUninstall(inst.id, false)}
+                        class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 text-rose-300 border border-rose-500/30 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        {#if busyKey === `uninstall:${inst.id}`}
+                          <Loader2 class="w-3 h-3 animate-spin" />
+                          <span>Removing...</span>
+                        {:else}
+                          <Trash2 class="w-3 h-3" />
+                          <span>Uninstall</span>
+                        {/if}
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
             </div>
           {/each}
         </div>

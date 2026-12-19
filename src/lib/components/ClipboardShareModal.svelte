@@ -20,6 +20,7 @@
   } from 'lucide-svelte';
 
   export let onClose: () => void;
+  export let initialContent: string | null = null;
 
   let textContent = '';
   let selectedTarget: 'all_trusted' | string = 'all_trusted';
@@ -58,7 +59,11 @@
 
   onMount(async () => {
     window.addEventListener('paste', handlePaste);
-    await fetchLocalClipboard();
+    if (initialContent !== null && initialContent !== undefined) {
+      textContent = initialContent;
+    } else {
+      await fetchLocalClipboard();
+    }
   });
 
   onDestroy(() => {

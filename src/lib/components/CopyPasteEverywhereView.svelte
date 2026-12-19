@@ -46,13 +46,16 @@
     RemoveFormatting,
     Heading1,
     Heading2,
+    Share2,
   } from "lucide-svelte";
+  import ClipboardShareModal from "./ClipboardShareModal.svelte";
   import {
     appSettings,
     networkInfo,
     authModalOpen,
     cpeDroppedFiles,
     isDraggingFiles,
+    cliQueuedFiles,
   } from "../stores/state";
   import {
     cpeWorkspaces,
@@ -91,6 +94,15 @@
   let editingTextUpdatedAt = 0;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let dragOver = false;
+  let shareTextContent: string | null = null;
+
+  function shareCpeItem(item: CpeItem) {
+    if (item.kind === "text") {
+      shareTextContent = item.text || item.title || "";
+    } else if (item.local_path) {
+      cliQueuedFiles.set([item.local_path]);
+    }
+  }
 
   // TipTap WYSIWYG state
   let editorEl: HTMLDivElement | null = null;
@@ -1056,6 +1068,14 @@
                   </button>
                   <button
                     type="button"
+                    on:click|stopPropagation={() => shareCpeItem(item)}
+                    class="p-1.5 rounded-lg bg-slate-800 hover:bg-indigo-600/30 text-slate-300 hover:text-indigo-200 cursor-pointer"
+                    title="Share to user or device"
+                  >
+                    <Share2 class="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
                     on:click|stopPropagation={() => downloadItemToDownloads(item)}
                     class="p-1.5 rounded-lg bg-slate-800 hover:bg-emerald-600/30 text-slate-300 hover:text-emerald-200 cursor-pointer"
                     title="Download"
@@ -1258,6 +1278,15 @@
                     </button>
                     <button
                       type="button"
+                      on:click={() => shareCpeItem(item)}
+                      class="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-200 text-xs font-semibold cursor-pointer"
+                      title="Share to user or device"
+                    >
+                      <Share2 class="w-3.5 h-3.5" />
+                      Share
+                    </button>
+                    <button
+                      type="button"
                       on:click={() => downloadItemToDownloads(item)}
                       class="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                     >
@@ -1435,6 +1464,13 @@
       {/if}
     </div>
   </div>
+{/if}
+
+{#if shareTextContent !== null}
+  <ClipboardShareModal
+    initialContent={shareTextContent}
+    onClose={() => (shareTextContent = null)}
+  />
 {/if}
 
 <style>

@@ -52,6 +52,7 @@
     Music,
     Hash,
     Power,
+    Share2,
   } from 'lucide-svelte';
 
   let resumingId = '';
@@ -1569,6 +1570,15 @@
                       </button>
                       <button
                         type="button"
+                        on:click={() => cliQueuedFiles.set(files.length > 0 ? files : [primaryFilePath])}
+                        class="px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-xs text-indigo-300 hover:text-white border border-indigo-500/30 transition flex items-center gap-1 cursor-pointer"
+                        title="Share / Transfer to another device"
+                      >
+                        <Share2 class="w-3 h-3" />
+                        <span>Share</span>
+                      </button>
+                      <button
+                        type="button"
                         on:click={() => handleOpenFile(primaryFilePath)}
                         class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 hover:text-white border border-slate-700 transition"
                         title="Open File Directly"
@@ -1679,6 +1689,15 @@
                         >
                           <Hash class="w-3 h-3" />
                           <span>Hash</span>
+                        </button>
+                        <button
+                          type="button"
+                          on:click={() => cliQueuedFiles.set([fp])}
+                          class="text-[11px] text-indigo-400 hover:text-indigo-300 hover:underline flex items-center gap-0.5 cursor-pointer"
+                          title="Share / Transfer to another device"
+                        >
+                          <Share2 class="w-3 h-3" />
+                          <span>Share</span>
                         </button>
                         <button
                           type="button"

@@ -95,27 +95,30 @@ pub struct McpSupportedAgent {
     pub detected: bool,
 }
 
-fn home_dir() -> Option<PathBuf> {
-    BaseDirs::new().map(|b| b.home_dir().to_path_buf())
-}
-
 pub fn get_supported_mcp_agents() -> Vec<McpSupportedAgent> {
-    let Some(home) = home_dir() else {
+    let Some(base) = BaseDirs::new() else {
         return Vec::new();
     };
+    let home = base.home_dir().to_path_buf();
+    let cfg_base = base.config_dir().to_path_buf();
 
-    let defs: &[(&str, &str, &str, &str)] = &[
-        ("antigravity", "Antigravity IDE", ".gemini/antigravity/mcp_config.json", ".gemini"),
+    let home_defs: &[(&str, &str, &str, &str)] = &[
+        ("antigravity", "Antigravity IDE", ".gemini/antigravity/mcp_config.json", ".gemini/antigravity"),
+        ("antigravity_desktop", "Antigravity Desktop", ".gemini/config/mcp_config.json", ".gemini/config"),
         ("claude_code", "Claude Code", ".claude.json", ".claude"),
         ("cursor", "Cursor", ".cursor/mcp.json", ".cursor"),
         ("gemini_cli", "Gemini CLI", ".gemini/settings.json", ".gemini"),
-        ("codex", "OpenAI Codex", ".codex/config.toml", ".codex"),
+        ("codex", "OpenAI Codex (CLI & Desktop)", ".codex/config.toml", ".codex"),
         ("windsurf", "Windsurf", ".codeium/windsurf/mcp_config.json", ".codeium"),
         ("opencode", "OpenCode", ".config/opencode/opencode.json", ".config/opencode"),
         ("cline", "Cline", ".cline/mcp_settings.json", ".cline"),
+        ("roo_code", "Roo Code", ".roo/mcp.json", ".roo"),
+        ("kiro", "Kiro", ".kiro/settings/mcp.json", ".kiro"),
+        ("trae", "Trae", ".trae/mcp.json", ".trae"),
     ];
 
-    defs.iter()
+    let mut agents: Vec<McpSupportedAgent> = home_defs
+        .iter()
         .map(|(id, name, rel_cfg, detect_dir)| {
             let cfg_path = home.join(rel_cfg);
             let detected = cfg_path.exists() || home.join(detect_dir).exists();
@@ -126,7 +129,31 @@ pub fn get_supported_mcp_agents() -> Vec<McpSupportedAgent> {
                 detected,
             }
         })
-        .collect()
+        .collect();
+
+    // AppData/Application Support based desktop apps
+    let claude_desktop_dir = cfg_base.join("Claude");
+    let claude_desktop_cfg = claude_desktop_dir.join("claude_desktop_config.json");
+    agents.insert(
+        3,
+        McpSupportedAgent {
+            id: "claude_desktop".to_string(),
+            display_name: "Claude Desktop".to_string(),
+            config_path: claude_desktop_cfg.to_string_lossy().to_string(),
+            detected: claude_desktop_cfg.exists() || claude_desktop_dir.exists(),
+        },
+    );
+
+    let vscode_dir = cfg_base.join("Code").join("User");
+    let vscode_mcp_cfg = vscode_dir.join("mcp.json");
+    agents.push(McpSupportedAgent {
+        id: "github_copilot".to_string(),
+        display_name: "VS Code / Copilot".to_string(),
+        config_path: vscode_mcp_cfg.to_string_lossy().to_string(),
+        detected: vscode_mcp_cfg.exists() || vscode_dir.exists(),
+    });
+
+    agents
 }
 
 fn sanitize_mcp_id(raw: &str) -> String {
@@ -1541,6 +1568,11 @@ fn build_agent_mcp_entry(agent_id: &str, item: &McpLibraryItem) -> Value {
                 "serverUrl": item.url,
             })
         }
+        "antigravity_desktop" => {
+            json!({
+                "url": item.url,
+            })
+        }
         "opencode" => {
             json!({
                 "type": "remote",
@@ -1670,7 +1702,11 @@ pub fn install_mcp_to_agent(
         let updated = upsert_codex_toml_section(&existing, &item.id, &item);
         std::fs::write(&path, updated).map_err(|e| e.to_string())?;
     } else {
-        let root_key = if agent_id == "opencode" { "mcp" } else { "mcpServers" };
+        let root_key = match agent_id {
+            "opencode" => "mcp",
+            "github_copilot" => "servers",
+            _ => "mcpServers",
+        };
         let mut root: Value = if existing.trim().is_empty() {
             json!({})
         } else {
@@ -1736,7 +1772,11 @@ pub fn uninstall_mcp_from_agent(
             let updated = remove_codex_toml_section(&existing, mcp_id);
             let _ = std::fs::write(&path, updated);
         } else if let Ok(mut root) = serde_json::from_str::<Value>(&existing) {
-            let root_key = if agent_id == "opencode" { "mcp" } else { "mcpServers" };
+            let root_key = match agent_id {
+                "opencode" => "mcp",
+                "github_copilot" => "servers",
+                _ => "mcpServers",
+            };
             if let Some(servers) = root.get_mut(root_key).and_then(|v| v.as_object_mut()) {
                 servers.remove(mcp_id);
                 if let Ok(pretty) = serde_json::to_string_pretty(&root) {
