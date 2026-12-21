@@ -332,6 +332,7 @@
         }));
       });
 
+      const lastUptimeAlertAt = new Map<string, number>();
       await raydropApi.listenEvent<{
         name: string;
         target: string;
@@ -341,6 +342,10 @@
       }>("uptime_alert", (ev) => {
         if (!ev) return;
         const isUp = ev.status === "up";
+        const key = `${ev.target}:${ev.status}`;
+        const prevAlertAt = lastUptimeAlertAt.get(key) || 0;
+        if (Date.now() - prevAlertAt < 60_000) return;
+        lastUptimeAlertAt.set(key, Date.now());
         playAppSound(isUp ? "torrent_done" : "remote_disconnect");
         notifyToast(
           isUp ? `UP: ${ev.name}` : `DOWN: ${ev.name}`,

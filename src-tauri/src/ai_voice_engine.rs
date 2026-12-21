@@ -82,10 +82,10 @@ fn local_uv_path() -> PathBuf {
 
 fn emit_setup_progress(
     #[cfg(feature = "desktop")] app: &tauri::AppHandle,
-    step: &str,
+    _step: &str,
 ) {
     #[cfg(feature = "desktop")]
-    let _ = app.emit("ai-voice-setup-progress", step.to_string());
+    let _ = app.emit("ai-voice-setup-progress", _step.to_string());
 }
 
 fn cleanup_python_junction_and_find_real(py_dir: &Path) -> Option<PathBuf> {
@@ -1202,6 +1202,7 @@ pub async fn ai_voice_start_sidecar(
         .map_err(|e| format!("Gagal menjalankan Python AI Voice Bridge (pastikan Python terinstall): {}", e))?;
 
     let stdout_opt = child.stdout.take();
+    #[cfg(feature = "desktop")]
     let app_clone = app.clone();
     let ready_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
         use std::io::{BufRead, BufReader};

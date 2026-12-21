@@ -71,9 +71,14 @@ export function togglePresenceSound(): boolean {
 }
 
 let sharedAudioCtx: AudioContext | null = null;
+let lastPresenceSoundAt = 0;
 
 export function playPresenceSound(isOnline: boolean) {
   if (!get(presenceSoundEnabled)) return;
+  if (typeof window !== 'undefined' && (window as any).__RAYDROP_SYSTEM_AGENT__) return;
+  const nowMs = Date.now();
+  if (nowMs - lastPresenceSoundAt < 2500) return;
+  lastPresenceSoundAt = nowMs;
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioCtx) return;
@@ -550,7 +555,7 @@ export function initPresenceNotifications(): () => void {
       prevOnlineMap.set(c.device_id, isNowOnline);
 
       const lastTs = lastNotifiedAt.get(c.device_id) || 0;
-      if (now - lastTs < 6000) continue;
+      if (now - lastTs < 60_000) continue;
       lastNotifiedAt.set(c.device_id, now);
 
       const displayName =
