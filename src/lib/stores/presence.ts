@@ -72,10 +72,17 @@ export function togglePresenceSound(): boolean {
 
 let sharedAudioCtx: AudioContext | null = null;
 let lastPresenceSoundAt = 0;
+const lastAppSoundByKind = new Map<string, number>();
+
+function isBackgroundAgentWindow(): boolean {
+  if (typeof window === 'undefined') return false;
+  if ((window as any).__RAYDROP_SYSTEM_AGENT__) return true;
+  const s = window.location?.search || '';
+  return s.includes('remoteHost') || s.includes('remote_host') || s.includes('systemAgent');
+}
 
 export function playPresenceSound(isOnline: boolean) {
-  if (!get(presenceSoundEnabled)) return;
-  if (typeof window !== 'undefined' && (window as any).__RAYDROP_SYSTEM_AGENT__) return;
+  if (!get(presenceSoundEnabled) || isBackgroundAgentWindow()) return;
   const nowMs = Date.now();
   if (nowMs - lastPresenceSoundAt < 2500) return;
   lastPresenceSoundAt = nowMs;
@@ -126,7 +133,7 @@ export type TransferSoundKind =
   | 'failed';
 
 export function playTransferSound(kind: TransferSoundKind) {
-  if (!get(presenceSoundEnabled)) return;
+  if (!get(presenceSoundEnabled) || isBackgroundAgentWindow()) return;
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioCtx) return;
@@ -201,7 +208,12 @@ export type AppSoundKind =
   | 'torrent_done';
 
 export function playAppSound(kind: AppSoundKind) {
-  if (!get(presenceSoundEnabled)) return;
+  if (!get(presenceSoundEnabled) || isBackgroundAgentWindow()) return;
+  const nowMs = Date.now();
+  const cooldownMs = kind === 'remote_request' || kind === 'remote_disconnect' || kind === 'mesh_request' ? 8000 : 1200;
+  const prevMs = lastAppSoundByKind.get(kind) || 0;
+  if (nowMs - prevMs < cooldownMs) return;
+  lastAppSoundByKind.set(kind, nowMs);
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioCtx) return;

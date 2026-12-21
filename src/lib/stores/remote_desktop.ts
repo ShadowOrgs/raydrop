@@ -955,7 +955,9 @@ async function handleIncomingAuthRequest(
 
   // 2. No PIN provided -> Requires manual approval by the host user
   if (!enteredPin) {
-    playAppSound('remote_request');
+    if (!remoteHostEngineRuntime && get(pendingRemoteAuthRequest)?.sessionId !== sessionId) {
+      playAppSound('remote_request');
+    }
     pendingRemoteAuthRequest.set({
       clientDeviceId,
       sessionId,
@@ -2575,7 +2577,7 @@ function endRemoteSession(reason?: string, notifyPeer = true) {
     const key = `${session.peerDeviceId}:${session.sessionId}`;
     hostVideoOffers.delete(key);
     hostAuthReplies.delete(key);
-    if (get(remoteConnectionStatus) === 'connected') {
+    if (!remoteHostEngineRuntime && get(remoteConnectionStatus) === 'connected') {
       playAppSound('remote_disconnect');
     }
     if (session.isHost) {
