@@ -41,6 +41,7 @@ mod remote_mouse_packet;
 pub mod remote_portable;
 #[cfg(feature = "desktop")]
 pub mod soundboard;
+pub mod ai_voice_engine;
 pub mod runtime;
 pub mod skills;
 pub mod ssh_manager;
@@ -1098,6 +1099,13 @@ pub fn run() {
             ios_mirror::ios_mirror_stop,
             soundboard::soundboard_sync_shortcuts,
             soundboard::soundboard_install_vbcable,
+            ai_voice_engine::ai_voice_get_status,
+            ai_voice_engine::ai_voice_setup_runtime,
+            ai_voice_engine::ai_voice_download_model,
+            ai_voice_engine::ai_voice_import_model,
+            ai_voice_engine::ai_voice_delete_model,
+            ai_voice_engine::ai_voice_start_sidecar,
+            ai_voice_engine::ai_voice_stop_sidecar,
             soundboard::soundboard_build_share_bundle_json,
             soundboard::soundboard_save_imported_audio,
             soundboard::soundboard_save_share_bundle,

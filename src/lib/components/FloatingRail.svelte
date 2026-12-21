@@ -31,6 +31,7 @@
   import { lanContacts } from "../stores/contacts";
   import { activeTransfers } from "../stores/transfers";
   import { myAvatar } from "../stores/avatars";
+  import { enabledFeaturesSet } from "../stores/features";
 
   interface RailItem {
     id: MainTab;
@@ -65,8 +66,11 @@
   let moreMenuOpen = false;
   let hoveredTooltip: { label: string; top: number; left: number } | null = null;
 
+  $: visiblePrimaryItems = PRIMARY_RAIL_ITEMS.filter((i) => $enabledFeaturesSet.has(i.id));
+  $: visibleMoreItems = MORE_RAIL_ITEMS.filter((i) => $enabledFeaturesSet.has(i.id));
+
   function isMoreGroupActive(current: MainTab): boolean {
-    return MORE_RAIL_ITEMS.some((m) => isItemActive(m.id, current));
+    return visibleMoreItems.some((m) => isItemActive(m.id, current));
   }
 
   function showTooltip(e: MouseEvent, label: string) {
@@ -114,7 +118,7 @@
   <div
     class="spatial-glass-pill rail-scroll flex flex-col items-center gap-1 p-1.5 rounded-full bg-slate-900/90 border border-white/15 shadow-[0_16px_40px_-8px_rgba(0,0,0,0.55)] max-h-full overflow-y-auto overflow-x-hidden"
   >
-    {#each PRIMARY_RAIL_ITEMS as item}
+    {#each visiblePrimaryItems as item}
       {@const isDisabled = item.id === "remote" && !$appSettings.discoverable}
       {@const isActive = isItemActive(item.id, $activeMainTab)}
       {@const badgeCount = getBadgeCount(
@@ -164,25 +168,27 @@
       </button>
     {/each}
 
-    <!-- More / Lainnya Popup Trigger -->
-    <button
-      type="button"
-      on:click|stopPropagation={() => {
-        moreMenuOpen = !moreMenuOpen;
-        hideTooltip();
-      }}
-      on:mouseenter={(e) => showTooltip(e, "Lainnya")}
-      on:mouseleave={hideTooltip}
-      title="Lainnya"
-      aria-label="Lainnya"
-      aria-expanded={moreMenuOpen}
-      class="group relative w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all duration-200 {moreMenuOpen ||
-      isMoreGroupActive($activeMainTab)
-        ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/45 shadow-lg scale-105 cursor-pointer'
-        : 'text-white/75 hover:text-white hover:bg-white/15 cursor-pointer'}"
-    >
-      <LayoutGrid class="w-4 h-4" />
-    </button>
+    {#if visibleMoreItems.length > 0}
+      <!-- More / Lainnya Popup Trigger -->
+      <button
+        type="button"
+        on:click|stopPropagation={() => {
+          moreMenuOpen = !moreMenuOpen;
+          hideTooltip();
+        }}
+        on:mouseenter={(e) => showTooltip(e, "Lainnya")}
+        on:mouseleave={hideTooltip}
+        title="Lainnya"
+        aria-label="Lainnya"
+        aria-expanded={moreMenuOpen}
+        class="group relative w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all duration-200 {moreMenuOpen ||
+        isMoreGroupActive($activeMainTab)
+          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/45 shadow-lg scale-105 cursor-pointer'
+          : 'text-white/75 hover:text-white hover:bg-white/15 cursor-pointer'}"
+      >
+        <LayoutGrid class="w-4 h-4" />
+      </button>
+    {/if}
 
     <div class="w-5 h-px bg-white/15 my-0.5 shrink-0"></div>
 
@@ -226,7 +232,7 @@
       </button>
     </div>
     <div class="grid grid-cols-2 gap-1.5">
-      {#each MORE_RAIL_ITEMS as item (item.id)}
+      {#each visibleMoreItems as item (item.id)}
         {@const active = isItemActive(item.id, $activeMainTab)}
         <button
           type="button"

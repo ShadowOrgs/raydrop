@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { get } from "svelte/store";
+  import { listen } from "@tauri-apps/api/event";
   import {
     Settings,
     Plus,
@@ -26,6 +27,7 @@
     Music,
     Globe,
     Search,
+    Sliders,
   } from "lucide-svelte";
   import { open, save } from "@tauri-apps/plugin-dialog";
   import { convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -80,6 +82,7 @@
     soundPlaybackError,
     updateSoundPadShortcut,
     updateSoundPadMeta,
+    autoSelectDefaultAudioDevices,
     addCustomSoundPad,
     removeSoundPad,
     addSoundBoardTab,
@@ -172,6 +175,231 @@
   let publishBoardScope: "board" | "single" = "board";
   let publishSinglePadId = "";
   let publishVoiceDesc = "";
+
+  // AI Voices Engine (ONNX / DirectML / CUDA) state
+  interface AiVoiceModelEntry {
+    id: string;
+    name: string;
+    subtitle: string;
+    category: string;
+    format: string;
+    license: string;
+    recommended_pitch: number;
+    model_path: string;
+    index_path?: string | null;
+    download_url?: string | null;
+    size_mb?: number | null;
+    installed: boolean;
+    is_custom: boolean;
+  }
+  interface AiVoiceEngineStatus {
+    gpu_provider: string;
+    gpu_name: string;
+    runtime_installed: boolean;
+    runtime_dir: string;
+    models_dir: string;
+    sidecar_running: boolean;
+    active_model_id: string | null;
+    models: AiVoiceModelEntry[];
+  }
+  let aiEngineStatus: AiVoiceEngineStatus | null = null;
+  let aiEngineBusy = false;
+  let aiEngineNotice = "";
+  let aiEngineError = "";
+  let vcEngineTab: "dsp" | "ai" = "dsp";
+  let downloadingModelId: string | null = null;
+  let downloadProgressPct = 0;
+  let startingModelId: string | null = null;
+  let aiPitchOffset = 0;
+  let aiFilterRadius = 5;
+  let aiProtect = 0.45;
+  let aiRmsMix = 0.15;
+  let aiNoiseGateDb = -33;
+  let lastAiModelId: string | null = null;
+
+  async function handleDownloadAiModel(model: AiVoiceModelEntry) {
+    downloadingModelId = model.id;
+    downloadProgressPct = 0;
+    aiEngineError = "";
+    aiEngineNotice = "";
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<{ model_id: string; percent: number }>(
+        "ai-voice-download-progress",
+        (ev) => {
+          if (ev.payload?.model_id === model.id) {
+            downloadProgressPct = ev.payload.percent || 0;
+          }
+        },
+      );
+      await invoke("ai_voice_download_model", { modelId: model.id });
+      aiEngineNotice = `Model '${model.name}' berhasil di-download & siap digunakan!`;
+      await refreshAiVoiceStatus();
+    } catch (e: any) {
+      aiEngineError = String(e);
+    } finally {
+      if (unlisten) unlisten();
+      downloadingModelId = null;
+      downloadProgressPct = 0;
+    }
+  }
+
+  async function refreshAiVoiceStatus() {
+    try {
+      aiEngineStatus = await invoke<AiVoiceEngineStatus>("ai_voice_get_status");
+    } catch (e) {
+      console.warn("AI voice status unavailable:", e);
+    }
+  }
+
+  async function handleSetupAiRuntime() {
+    aiEngineBusy = true;
+    aiEngineError = "";
+    aiEngineNotice = "Menyiapkan AI Voice Runtime...";
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<string>("ai-voice-setup-progress", (ev) => {
+        if (ev.payload) aiEngineNotice = ev.payload;
+      });
+      aiEngineNotice = await invoke<string>("ai_voice_setup_runtime");
+      await refreshAiVoiceStatus();
+    } catch (e: any) {
+      aiEngineError = String(e);
+      aiEngineNotice = "";
+    } finally {
+      if (unlisten) unlisten();
+      aiEngineBusy = false;
+    }
+  }
+
+  async function handleImportAiModel() {
+    aiEngineError = "";
+    aiEngineNotice = "";
+    try {
+      const picked = await open({
+        directory: false,
+        multiple: false,
+        filters: [{ name: "AI Voice Model", extensions: ["onnx", "pth"] }],
+        title: "Pilih File Model AI Voice (.onnx atau .pth)",
+      });
+      if (typeof picked !== "string" || !picked) return;
+      const baseName = picked.split(/[/\\]/).pop()?.replace(/\.(onnx|pth)$/i, "") || "Custom AI Voice";
+      aiEngineBusy = true;
+      const added = await invoke<AiVoiceModelEntry>("ai_voice_import_model", {
+        modelPath: picked,
+        indexPath: null,
+        name: baseName,
+        category: "female",
+        recommendedPitch: 12,
+      });
+      aiEngineNotice = `Model '${added.name}' berhasil di-import.`;
+      await refreshAiVoiceStatus();
+    } catch (e: any) {
+      aiEngineError = String(e);
+    } finally {
+      aiEngineBusy = false;
+    }
+  }
+
+  async function toggleDspVoiceChanger() {
+    const next = !get(voiceChangerEnabled);
+    if (next && aiEngineStatus?.sidecar_running) {
+      try {
+        await invoke("ai_voice_stop_sidecar");
+        await refreshAiVoiceStatus();
+      } catch {}
+    }
+    voiceChangerEnabled.set(next);
+  }
+
+  async function handleUnifiedVoiceToggle() {
+    if (aiEngineBusy || startingModelId !== null) return;
+    if (aiEngineStatus?.sidecar_running) {
+      aiEngineBusy = true;
+      try {
+        await invoke("ai_voice_stop_sidecar");
+        aiEngineNotice = "AI Voice Engine dihentikan.";
+        await refreshAiVoiceStatus();
+      } catch (e: any) {
+        aiEngineError = String(e);
+      } finally {
+        aiEngineBusy = false;
+      }
+      return;
+    }
+    if (get(voiceChangerEnabled)) {
+      voiceChangerEnabled.set(false);
+      return;
+    }
+    if (vcEngineTab === "ai") {
+      const target =
+        aiEngineStatus?.models.find((m) => m.id === lastAiModelId && m.installed) ||
+        aiEngineStatus?.models.find((m) => m.installed);
+      if (target) {
+        await handleToggleAiModel(target);
+      } else {
+        aiEngineError = "Download atau import model AI (.pth / .onnx) terlebih dahulu.";
+      }
+      return;
+    }
+    await toggleDspVoiceChanger();
+  }
+
+  async function handleToggleAiModel(model: AiVoiceModelEntry) {
+    aiEngineBusy = true;
+    aiEngineError = "";
+    aiEngineNotice = "";
+    let unlisten: (() => void) | null = null;
+    try {
+      if (aiEngineStatus?.sidecar_running && aiEngineStatus?.active_model_id === model.id) {
+        await invoke("ai_voice_stop_sidecar");
+        aiEngineNotice = "AI Voice Engine dihentikan.";
+      } else {
+        lastAiModelId = model.id;
+        startingModelId = model.id;
+        aiEngineNotice = `Memuat model ${model.name} ke GPU (~10 detik)...`;
+        if (get(voiceChangerEnabled)) {
+          voiceChangerEnabled.set(false);
+        }
+        if (get(soundMicPassthrough)) {
+          soundMicPassthrough.set(false);
+        }
+        unlisten = await listen<string>("ai-voice-setup-progress", (ev) => {
+          if (ev.payload) aiEngineNotice = ev.payload;
+        });
+        aiEngineNotice = await invoke<string>("ai_voice_start_sidecar", {
+          modelId: model.id,
+          pitchShift: model.recommended_pitch + aiPitchOffset,
+          filterRadius: aiFilterRadius,
+          protect: aiProtect,
+          rmsMix: aiRmsMix,
+          noiseGate: Math.pow(10, aiNoiseGateDb / 20),
+          monitor: get(voiceChangerMonitor),
+        });
+      }
+      await refreshAiVoiceStatus();
+    } catch (e: any) {
+      aiEngineError = String(e);
+      aiEngineNotice = "";
+    } finally {
+      if (unlisten) unlisten();
+      startingModelId = null;
+      aiEngineBusy = false;
+    }
+  }
+
+  async function handleDeleteAiModel(modelId: string) {
+    aiEngineBusy = true;
+    aiEngineError = "";
+    try {
+      await invoke("ai_voice_delete_model", { modelId });
+      await refreshAiVoiceStatus();
+    } catch (e: any) {
+      aiEngineError = String(e);
+    } finally {
+      aiEngineBusy = false;
+    }
+  }
 
   async function readFetchError(res: Response): Promise<string> {
     try {
@@ -521,20 +749,9 @@
   async function refreshAudioDevices() {
     if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
     try {
-      const list = await navigator.mediaDevices.enumerateDevices();
-      audioOutputs = list.filter((d) => d.kind === "audiooutput");
-      audioInputs = list.filter((d) => d.kind === "audioinput");
-
-      // Auto-select Virtual Cable Input if user hasn't picked one yet
-      if (!$soundMicOutputDeviceId) {
-        const vc = audioOutputs.find((d) => {
-          const l = (d.label || "").toLowerCase();
-          return l.includes("cable input") || l.includes("blackhole") || l.includes("voicemeeter");
-        });
-        if (vc) {
-          soundMicOutputDeviceId.set(vc.deviceId);
-        }
-      }
+      const { outputs, inputs } = await autoSelectDefaultAudioDevices();
+      audioOutputs = outputs;
+      audioInputs = inputs;
     } catch {}
   }
 
@@ -850,13 +1067,16 @@
       {:else if activeViewMode === "voicechanger"}
         <button
           type="button"
-          on:click={() => voiceChangerEnabled.update((v) => !v)}
-          class="px-4 py-1.5 rounded-full text-xs font-bold transition cursor-pointer border flex items-center gap-1.5 {$voiceChangerEnabled
-            ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-lg shadow-emerald-500/30'
-            : 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 border-white/[0.12]'}"
+          disabled={aiEngineBusy || startingModelId !== null}
+          on:click={handleUnifiedVoiceToggle}
+          class="px-4 py-1.5 rounded-full text-xs font-bold transition cursor-pointer border flex items-center gap-1.5 disabled:opacity-60 {aiEngineStatus?.sidecar_running
+            ? 'bg-indigo-500 text-white border-indigo-400 shadow-lg shadow-indigo-500/30'
+            : $voiceChangerEnabled
+              ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-lg shadow-emerald-500/30'
+              : 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 border-white/[0.12]'}"
         >
           <Power class="w-3.5 h-3.5" />
-          <span>{$voiceChangerEnabled ? "Voice ON" : "Voice OFF"}</span>
+          <span>{startingModelId !== null ? "Loading AI..." : aiEngineStatus?.sidecar_running ? "AI Voice ON" : $voiceChangerEnabled ? "Voice ON" : "Voice OFF"}</span>
         </button>
       {/if}
     </div>
@@ -1080,13 +1300,16 @@
 
         <button
           type="button"
-          on:click={() => voiceChangerEnabled.update((v) => !v)}
-          class="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer {$voiceChangerEnabled
-            ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/25'
-            : 'bg-pink-600 hover:bg-pink-500 text-white shadow-lg shadow-pink-600/25'}"
+          disabled={aiEngineBusy || startingModelId !== null}
+          on:click={handleUnifiedVoiceToggle}
+          class="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 {aiEngineStatus?.sidecar_running
+            ? 'bg-indigo-500 hover:bg-indigo-400 text-white shadow-lg shadow-indigo-500/25'
+            : $voiceChangerEnabled
+              ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/25'
+              : 'bg-pink-600 hover:bg-pink-500 text-white shadow-lg shadow-pink-600/25'}"
         >
           <Power class="w-3.5 h-3.5" />
-          <span>{$voiceChangerEnabled ? "Aktif (Klik untuk Matikan)" : "Aktifkan Voice Changer"}</span>
+          <span>{startingModelId !== null ? "Memuat AI Voice..." : aiEngineStatus?.sidecar_running ? "AI Voice Aktif (Klik untuk Matikan)" : $voiceChangerEnabled ? "Aktif (Klik untuk Matikan)" : "Aktifkan Voice Changer"}</span>
         </button>
       </div>
     </div>
@@ -1102,7 +1325,9 @@
             class="h-9 w-48 sm:w-60 rounded-lg bg-slate-950/80 border border-white/[0.06]"
           ></canvas>
           <div class="text-[11px] text-slate-400">
-            {#if $voiceChangerEnabled}
+            {#if aiEngineStatus?.sidecar_running}
+              <span class="text-indigo-300 font-semibold">AI Voice Aktif</span> — memproses suara real-time GPU ke VB-Cable.
+            {:else if $voiceChangerEnabled}
               <span class="text-emerald-400 font-semibold">Live DSP Aktif</span>
             {:else}
               <span>Aktifkan Voice Changer untuk lihat gelombang mic</span>
@@ -1172,6 +1397,197 @@
       </div>
     {/if}
 
+    <!-- Clean Voicemod-style Engine Mode Tabs -->
+    <div class="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded-2xl bg-slate-900/80 border border-white/[0.08]">
+      <div class="flex items-center gap-1">
+        <button
+          type="button"
+          on:click={() => (vcEngineTab = "dsp")}
+          class="px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 {vcEngineTab === 'dsp'
+            ? 'bg-gradient-to-r from-pink-500/25 to-purple-500/25 text-white border border-pink-400/40 shadow-sm'
+            : 'text-slate-400 hover:text-white'}"
+        >
+          <Sliders class="w-3.5 h-3.5 text-pink-400" />
+          <span>DSP Studio (Ringan &amp; Instan)</span>
+        </button>
+        <button
+          type="button"
+          on:click={() => {
+            vcEngineTab = "ai";
+            if (!aiEngineStatus) refreshAiVoiceStatus();
+          }}
+          class="px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 {vcEngineTab === 'ai'
+            ? 'bg-gradient-to-r from-indigo-500/25 to-cyan-500/25 text-white border border-indigo-400/40 shadow-sm'
+            : 'text-slate-400 hover:text-white'}"
+        >
+          <Sparkles class="w-3.5 h-3.5 text-indigo-400" />
+          <span>AI Voices (Neural GPU)</span>
+          {#if aiEngineStatus?.sidecar_running}
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          {/if}
+        </button>
+      </div>
+      {#if vcEngineTab === "ai" && aiEngineStatus}
+        <span class="px-2.5 py-1 rounded-full text-[10px] font-mono font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 mr-1">
+          {aiEngineStatus.gpu_provider.toUpperCase()} • {aiEngineStatus.gpu_name}
+        </span>
+      {/if}
+    </div>
+
+    {#if vcEngineTab === "ai"}
+      <!-- AI Voices Tab -->
+      <div class="space-y-4">
+        <div class="p-3.5 rounded-2xl bg-slate-900/70 border border-white/[0.08] flex flex-wrap items-center justify-between gap-2.5">
+          <div class="text-[11px] text-slate-300">
+            Menjalankan model RVC (<code class="text-indigo-300">.pth</code>) / ONNX lokal di GPU Anda. Runtime Python terisolasi + <code class="text-indigo-300">rvc-python</code> otomatis disiapkan tanpa perlu install pip manual.
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={aiEngineBusy}
+              on:click={handleSetupAiRuntime}
+              class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+            >
+              {aiEngineStatus?.runtime_installed ? "Sync Runtime" : "Setup AI Runtime"}
+            </button>
+            <button
+              type="button"
+              disabled={aiEngineBusy}
+              on:click={handleImportAiModel}
+              class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+            >
+              + Import (.onnx / .pth)
+            </button>
+            <button
+              type="button"
+              on:click={refreshAiVoiceStatus}
+              class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs cursor-pointer"
+            >
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {#if aiEngineNotice}
+          <div class="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
+            {#if aiEngineBusy || startingModelId !== null}
+              <span class="w-3.5 h-3.5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin shrink-0"></span>
+            {/if}
+            <span>{aiEngineNotice}</span>
+          </div>
+        {/if}
+        {#if aiEngineError}
+          <div class="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+            {aiEngineError}
+          </div>
+        {/if}
+
+        <div class="p-3 rounded-2xl bg-slate-900/60 border border-white/[0.07] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div>
+            <div class="flex items-center justify-between text-[11px] mb-1">
+              <span class="text-slate-300 font-semibold">Fine-Tune Pitch</span>
+              <span class="font-mono text-indigo-300">{aiPitchOffset >= 0 ? `+${aiPitchOffset}` : aiPitchOffset} st</span>
+            </div>
+            <input type="range" min="-6" max="6" step="1" bind:value={aiPitchOffset} class="w-full accent-indigo-500 cursor-pointer" />
+          </div>
+          <div>
+            <div class="flex items-center justify-between text-[11px] mb-1">
+              <span class="text-slate-300 font-semibold">Kehalusan (F0 Filter)</span>
+              <span class="font-mono text-cyan-300">{aiFilterRadius}</span>
+            </div>
+            <input type="range" min="1" max="7" step="1" bind:value={aiFilterRadius} class="w-full accent-cyan-500 cursor-pointer" />
+          </div>
+          <div>
+            <div class="flex items-center justify-between text-[11px] mb-1">
+              <span class="text-slate-300 font-semibold">Naturalness (Protect)</span>
+              <span class="font-mono text-emerald-300">{aiProtect.toFixed(2)}</span>
+            </div>
+            <input type="range" min="0.1" max="0.5" step="0.05" bind:value={aiProtect} class="w-full accent-emerald-500 cursor-pointer" />
+          </div>
+          <div>
+            <div class="flex items-center justify-between text-[11px] mb-1">
+              <span class="text-slate-300 font-semibold">Noise Gate (Room)</span>
+              <span class="font-mono text-amber-300">{aiNoiseGateDb} dB</span>
+            </div>
+            <input type="range" min="-46" max="-20" step="1" bind:value={aiNoiseGateDb} class="w-full accent-amber-500 cursor-pointer" />
+          </div>
+        </div>
+
+        {#if aiEngineStatus}
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {#each aiEngineStatus.models as model (model.id)}
+              {@const isActive = aiEngineStatus.sidecar_running && aiEngineStatus.active_model_id === model.id}
+              <div class="p-4 rounded-2xl border transition flex flex-col justify-between gap-3 {isActive
+                ? 'bg-gradient-to-br from-emerald-500/20 to-indigo-500/15 border-emerald-400/60 shadow-lg shadow-emerald-500/10'
+                : 'bg-slate-900/70 border-white/[0.08] hover:border-indigo-400/40'}">
+                <div class="space-y-1">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="text-xs font-bold text-white">{model.name}</div>
+                    <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-white/10 text-indigo-200 shrink-0">
+                      {model.format}
+                    </span>
+                  </div>
+                  <div class="text-[11px] text-slate-400">{model.subtitle}</div>
+                  <div class="text-[10px] font-mono text-slate-500">{model.license} • +{model.recommended_pitch} st</div>
+                </div>
+
+                <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+                  <span class="text-[10px] font-semibold {model.installed ? 'text-emerald-400' : 'text-amber-400'}">
+                    {#if downloadingModelId === model.id}
+                      <span class="text-cyan-300">Downloading {downloadProgressPct}%...</span>
+                    {:else}
+                      {model.installed ? (isActive ? "Aktif" : "Siap pakai") : `${model.size_mb || 53} MB`}
+                    {/if}
+                  </span>
+                  <div class="flex items-center gap-1.5">
+                    {#if model.installed}
+                      {@const isStarting = startingModelId === model.id}
+                      <button
+                        type="button"
+                        disabled={aiEngineBusy}
+                        on:click={() => handleToggleAiModel(model)}
+                        class="px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1.5 {isActive
+                          ? 'bg-rose-500 text-white'
+                          : isStarting
+                            ? 'bg-indigo-500/30 text-indigo-200 border border-indigo-400/50'
+                            : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40'}"
+                      >
+                        {#if isStarting}
+                          <span class="w-3 h-3 border-2 border-indigo-300 border-t-transparent rounded-full animate-spin"></span>
+                          <span>Loading...</span>
+                        {:else}
+                          <span>{isActive ? "Stop" : "Pakai"}</span>
+                        {/if}
+                      </button>
+                    {:else if model.download_url}
+                      <button
+                        type="button"
+                        disabled={downloadingModelId !== null || aiEngineBusy}
+                        on:click={() => handleDownloadAiModel(model)}
+                        class="px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 disabled:opacity-50 flex items-center gap-1"
+                      >
+                        <Download class="w-3 h-3" />
+                        <span>{downloadingModelId === model.id ? `${downloadProgressPct}%` : "Download"}</span>
+                      </button>
+                    {/if}
+                    {#if model.is_custom}
+                      <button
+                        type="button"
+                        on:click={() => handleDeleteAiModel(model.id)}
+                        class="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
+                        title="Hapus model"
+                      >
+                        <Trash2 class="w-3.5 h-3.5" />
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {:else}
     <!-- Anime Cewek -->
     <div class="space-y-2.5">
       <div class="flex items-center justify-between">
@@ -1400,6 +1816,23 @@
 
         <label class="space-y-1 block">
           <div class="flex justify-between text-slate-300">
+            <span>Formant Shift (Vocal Tract)</span>
+            <span class="font-mono text-purple-300">
+              {($voiceChangerParams.formantShiftSemitones ?? 0) > 0 ? "+" : ""}{($voiceChangerParams.formantShiftSemitones ?? 0).toFixed(1)} st
+            </span>
+          </div>
+          <input
+            type="range"
+            min="-6"
+            max="6"
+            step="0.2"
+            bind:value={$voiceChangerParams.formantShiftSemitones}
+            class="w-full accent-purple-500 cursor-pointer"
+          />
+        </label>
+
+        <label class="space-y-1 block">
+          <div class="flex justify-between text-slate-300">
             <span>Formant / Clarity</span>
             <span class="font-mono text-cyan-300">{$voiceChangerParams.formantDb.toFixed(1)} dB</span>
           </div>
@@ -1549,6 +1982,7 @@
         </div>
       </div>
     </div>
+    {/if}
   </div>
   {:else}
   <!-- Public Library Panel -->

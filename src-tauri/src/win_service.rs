@@ -598,10 +598,28 @@ fn is_msiexec_running() -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     std::process::Command::new("tasklist")
-        .args(["/FI", "IMAGENAME eq msiexec.exe", "/NH"])
+        .args(["/FI", "IMAGENAME eq msiexec.exe", "/FO", "CSV", "/NH"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("msiexec.exe"))
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            text.lines().any(|line| {
+                let lower = line.to_ascii_lowercase();
+                if !lower.contains("msiexec.exe") {
+                    return false;
+                }
+                // Ignore the idle Windows Installer service (msiserver) running in Session 0 ("Services").
+                // Only pause the agent when an actual installer instance runs in a user session (> 0).
+                let cols: Vec<&str> = line.split(',').map(|c| c.trim_matches('"').trim()).collect();
+                if cols.len() >= 4 {
+                    let sess_name = cols[2];
+                    let sess_num = cols[3];
+                    !sess_name.eq_ignore_ascii_case("Services") && sess_num != "0"
+                } else {
+                    false
+                }
+            })
+        })
         .unwrap_or(false)
 }
 

@@ -27,12 +27,14 @@
   import { presenceSoundEnabled, togglePresenceSound } from "../stores/presence";
   import { winampPlayerOpen, mediaPlayerState } from "../stores/player";
   import { RAYDROP_THEMES, currentTheme, applyTheme } from "../stores/theme";
+  import { featurePickerOpen, enabledFeatures } from "../stores/features";
   import {
     Copy,
     Check,
     Globe,
     Wifi,
     Settings,
+    SlidersHorizontal,
     LogIn,
     LogOut,
     Mail,
@@ -297,6 +299,21 @@
     >
       <Music class="w-3.5 h-3.5 {$mediaPlayerState.is_playing ? 'animate-pulse text-amber-400' : 'text-amber-400'}" />
       <span class="hidden sm:inline">RayAmp</span>
+    </button>
+
+    <!-- Customize Features & Menus Button -->
+    <button
+      type="button"
+      on:click={() => {
+        themeMenuOpen = false;
+        profileMenuOpen = false;
+        featurePickerOpen.set(true);
+      }}
+      class="p-2 rounded-xl bg-slate-800/70 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer flex items-center gap-1.5"
+      title="Pilih Fitur &amp; Menu ({$enabledFeatures.length} aktif)"
+      aria-label="Pilih Fitur &amp; Menu"
+    >
+      <SlidersHorizontal class="w-4 h-4 text-indigo-400" />
     </button>
 
     <!-- Quick Theme Switcher Dropdown -->

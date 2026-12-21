@@ -16,6 +16,12 @@
   import BrowserExtensionModal from "./lib/components/BrowserExtensionModal.svelte";
   import MeetingInviteModal from "./lib/components/MeetingInviteModal.svelte";
   import WinampPlayer from "./lib/components/WinampPlayer.svelte";
+  import FeaturePickerModal from "./lib/components/FeaturePickerModal.svelte";
+  import {
+    enabledFeatures,
+    enabledFeaturesSet,
+    isTabEnabled,
+  } from "./lib/stores/features";
   import {
     handleGlobalSoundboardKeydown,
     triggerSoundPadById,
@@ -248,6 +254,9 @@
   };
   $: if ($activeMainTab && !visitedTabs[$activeMainTab]) {
     visitedTabs = { ...visitedTabs, [$activeMainTab]: true };
+  }
+  $: if (!isTabEnabled($activeMainTab, $enabledFeaturesSet) && $enabledFeatures.length > 0) {
+    activeMainTab.set($enabledFeatures[0]);
   }
 
   onMount(async () => {
@@ -1432,7 +1441,7 @@
           </div>
         {/if}
 
-        {#if visitedTabs.transfers || $cliQueuedFiles.length > 0}
+        {#if $enabledFeaturesSet.has("transfers") && (visitedTabs.transfers || $cliQueuedFiles.length > 0)}
           <div
             class="h-full w-full {$activeMainTab === 'transfers'
               ? 'flex flex-col'
@@ -1441,7 +1450,7 @@
             <ActiveTransfers />
           </div>
         {/if}
-        {#if visitedTabs.chat}
+        {#if $enabledFeaturesSet.has("chat") && visitedTabs.chat}
           <div
             class="h-full w-full {$activeMainTab === 'chat'
               ? 'flex flex-col'
@@ -1456,7 +1465,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.meeting || $isInMeeting}
+        {#if $enabledFeaturesSet.has("meeting") && (visitedTabs.meeting || $isInMeeting)}
           <div
             class="h-full w-full {$activeMainTab === 'meeting'
               ? 'flex flex-col'
@@ -1471,7 +1480,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.remote || $activeRemoteSession}
+        {#if $enabledFeaturesSet.has("remote") && (visitedTabs.remote || $activeRemoteSession)}
           <div
             class="h-full w-full {$activeMainTab === 'remote'
               ? 'flex flex-col'
@@ -1486,7 +1495,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.dashboard}
+        {#if $enabledFeaturesSet.has("dashboard") && visitedTabs.dashboard}
           <div
             class="h-full w-full {$activeMainTab === 'dashboard'
               ? 'flex flex-col'
@@ -1501,7 +1510,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.clipboard}
+        {#if $enabledFeaturesSet.has("clipboard") && visitedTabs.clipboard}
           <div
             class="h-full w-full {$activeMainTab === 'clipboard'
               ? 'flex flex-col'
@@ -1516,7 +1525,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.copyeverywhere}
+        {#if $enabledFeaturesSet.has("copyeverywhere") && visitedTabs.copyeverywhere}
           <div
             class="h-full w-full {$activeMainTab === 'copyeverywhere'
               ? 'flex flex-col'
@@ -1531,7 +1540,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.notes}
+        {#if $enabledFeaturesSet.has("notes") && visitedTabs.notes}
           <div
             class="h-full w-full {$activeMainTab === 'notes'
               ? 'flex flex-col'
@@ -1546,7 +1555,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.converter || $cliConvertFiles.length > 0}
+        {#if $enabledFeaturesSet.has("converter") && (visitedTabs.converter || $cliConvertFiles.length > 0)}
           <div
             class="h-full w-full {$activeMainTab === 'converter'
               ? 'flex flex-col'
@@ -1561,7 +1570,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.webdebugger}
+        {#if $enabledFeaturesSet.has("webdebugger") && visitedTabs.webdebugger}
           <div
             class="h-full w-full {$activeMainTab === 'webdebugger'
               ? 'flex flex-col'
@@ -1576,7 +1585,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.skills}
+        {#if $enabledFeaturesSet.has("skills") && visitedTabs.skills}
           <div
             class="h-full w-full {$activeMainTab === 'skills'
               ? 'flex flex-col'
@@ -1591,7 +1600,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.mcplibrary}
+        {#if $enabledFeaturesSet.has("mcplibrary") && visitedTabs.mcplibrary}
           <div
             class="h-full w-full {$activeMainTab === 'mcplibrary'
               ? 'flex flex-col'
@@ -1606,7 +1615,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.raybot}
+        {#if $enabledFeaturesSet.has("raybot") && visitedTabs.raybot}
           <div
             class="h-full w-full {$activeMainTab === 'raybot'
               ? 'flex flex-col'
@@ -1621,7 +1630,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.llmbridge}
+        {#if $enabledFeaturesSet.has("llmbridge") && visitedTabs.llmbridge}
           <div
             class="h-full w-full {$activeMainTab === 'llmbridge'
               ? 'flex flex-col'
@@ -1636,7 +1645,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.whatsappbot}
+        {#if $enabledFeaturesSet.has("whatsappbot") && visitedTabs.whatsappbot}
           <div
             class="h-full w-full {$activeMainTab === 'whatsappbot'
               ? 'flex flex-col'
@@ -1651,7 +1660,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.devops}
+        {#if $enabledFeaturesSet.has("devops") && visitedTabs.devops}
           <div
             class="h-full w-full {$activeMainTab === 'devops'
               ? 'flex flex-col'
@@ -1666,7 +1675,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.soundboard}
+        {#if $enabledFeaturesSet.has("soundboard") && visitedTabs.soundboard}
           <div
             class="h-full w-full {$activeMainTab === 'soundboard'
               ? 'flex flex-col'
@@ -1681,7 +1690,7 @@
             {/await}
           </div>
         {/if}
-        {#if visitedTabs.lan || visitedTabs.devices || visitedTabs.contacts}
+        {#if $enabledFeaturesSet.has("lan") && (visitedTabs.lan || visitedTabs.devices || visitedTabs.contacts)}
           <div
             class="h-full w-full {$activeMainTab === 'lan' ||
             $activeMainTab === 'devices' ||
@@ -1729,7 +1738,7 @@
             </div>
 
             <div class="grid grid-cols-1 gap-1 max-h-64 overflow-y-auto pr-0.5">
-              {#each ALL_BOTTOM_MENUS as menu}
+              {#each ALL_BOTTOM_MENUS.filter((m) => $enabledFeaturesSet.has(m.id)) as menu}
                 {@const isPinned = bottomBarTabIds.includes(menu.id)}
                 {@const isCurrent = $activeMainTab === menu.id}
                 <div
@@ -1769,7 +1778,7 @@
         <div
           class="spatial-glass-pill relative z-40 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-900/90 border border-white/15 shadow-xl max-w-[92vw] overflow-x-auto"
         >
-          {#each ALL_BOTTOM_MENUS.filter( (m) => bottomBarTabIds.includes(m.id), ) as tab (tab.id)}
+          {#each ALL_BOTTOM_MENUS.filter( (m) => $enabledFeaturesSet.has(m.id) && bottomBarTabIds.includes(m.id), ) as tab (tab.id)}
             <button
               type="button"
               on:click={() => {
@@ -2184,6 +2193,10 @@
         </button>
       </div>
     </div>
+  {/if}
+
+  {#if isAppReady}
+    <FeaturePickerModal />
   {/if}
 
   {#if !isAppReady}

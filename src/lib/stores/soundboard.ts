@@ -251,6 +251,29 @@ export function stopMicPassthrough() {
   micPassthroughStatus.set("off");
 }
 
+export async function acquireMicStreamWithFallback(realMicId: string): Promise<MediaStream> {
+  const baseAudio = {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  };
+  if (realMicId) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { deviceId: { exact: realMicId }, ...baseAudio },
+      });
+    } catch {
+      // Fallback to ideal / default mic if saved deviceId became stale or rotated
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: { deviceId: { ideal: realMicId }, ...baseAudio },
+        });
+      } catch {}
+    }
+  }
+  return await navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+}
+
 export async function restartMicPassthrough() {
   if (voiceChangerActiveGuard?.()) {
     stopMicPassthrough();
@@ -266,25 +289,20 @@ export async function restartMicPassthrough() {
   }
   try {
     const realMicId = get(soundRealMicDeviceId);
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: realMicId
-        ? {
-            deviceId: { exact: realMicId },
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-          }
-        : {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-          },
-    });
+    const stream = await acquireMicStreamWithFallback(realMicId);
     if (myGen !== passthroughGen || voiceChangerActiveGuard?.()) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
     micStream = stream;
+    const track = stream.getAudioTracks()[0];
+    if (track) {
+      track.onended = () => {
+        if (myGen === passthroughGen && get(soundMicPassthrough) && !voiceChangerActiveGuard?.()) {
+          setTimeout(() => restartMicPassthrough(), 600);
+        }
+      };
+    }
     const el = new Audio() as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
     el.srcObject = micStream;
     el.volume = 1.0;
@@ -312,6 +330,82 @@ export async function restartMicPassthrough() {
     stopMicPassthrough();
     micPassthroughStatus.set("error");
   }
+}
+
+export async function autoSelectDefaultAudioDevices(): Promise<{
+  outputs: MediaDeviceInfo[];
+  inputs: MediaDeviceInfo[];
+}> {
+  if (typeof navigator === "undefined" || !navigator.mediaDevices) {
+    return { outputs: [], inputs: [] };
+  }
+  try {
+    const list = await navigator.mediaDevices.enumerateDevices();
+    const outputs = list.filter((d) => d.kind === "audiooutput");
+    const inputs = list.filter((d) => d.kind === "audioinput");
+
+    // 1. Auto-select Speaker if unset or stale (prefer OS default, never pick VB-Cable as speaker)
+    const curSpeaker = get(soundSpeakerDeviceId);
+    const speakerValid = curSpeaker && outputs.some((d) => d.deviceId === curSpeaker);
+    if (!speakerValid && outputs.length > 0) {
+      const defSpeaker =
+        outputs.find((d) => d.deviceId === "default") ||
+        outputs.find((d) => {
+          const l = (d.label || "").toLowerCase();
+          return !l.includes("cable input") && !l.includes("voicemeeter");
+        }) ||
+        outputs[0];
+      if (defSpeaker) soundSpeakerDeviceId.set(defSpeaker.deviceId);
+    }
+
+    // 2. Auto-select VB-Audio Virtual Cable Input if unset or stale
+    const curCable = get(soundMicOutputDeviceId);
+    const cableValid = curCable && outputs.some((d) => d.deviceId === curCable);
+    if (!cableValid && outputs.length > 0) {
+      const vc = outputs.find((d) => {
+        const l = (d.label || "").toLowerCase();
+        return (
+          l.includes("cable input") ||
+          l.includes("vb-audio") ||
+          l.includes("blackhole") ||
+          l.includes("voicemeeter")
+        );
+      });
+      if (vc) soundMicOutputDeviceId.set(vc.deviceId);
+    }
+
+    // 3. Auto-select Real Mic if unset or stale (prefer OS default, avoid CABLE Output feedback loop)
+    const curMic = get(soundRealMicDeviceId);
+    const micValid = curMic && inputs.some((d) => d.deviceId === curMic);
+    if (!micValid && inputs.length > 0) {
+      const defMic =
+        inputs.find((d) => {
+          const l = (d.label || "").toLowerCase();
+          return d.deviceId === "default" && !l.includes("cable output");
+        }) ||
+        inputs.find((d) => !(d.label || "").toLowerCase().includes("cable output")) ||
+        inputs[0];
+      if (defMic) soundRealMicDeviceId.set(defMic.deviceId);
+    }
+
+    return { outputs, inputs };
+  } catch {
+    return { outputs: [], inputs: [] };
+  }
+}
+
+if (typeof navigator !== "undefined" && navigator.mediaDevices?.addEventListener) {
+  autoSelectDefaultAudioDevices();
+  let deviceChangeTimer: ReturnType<typeof setTimeout> | null = null;
+  navigator.mediaDevices.addEventListener("devicechange", () => {
+    if (deviceChangeTimer) clearTimeout(deviceChangeTimer);
+    deviceChangeTimer = setTimeout(async () => {
+      await autoSelectDefaultAudioDevices();
+      if (get(soundMicPassthrough) && !voiceChangerActiveGuard?.()) {
+        restartMicPassthrough();
+      }
+    }, 500);
+  });
 }
 
 export function stopAllSounds() {
@@ -414,7 +508,18 @@ export function playSoundPad(pad: SoundPad) {
   }
 }
 
+const lastShortcutFireMs = new Map<string, number>();
+
+function canFireShortcut(id: string): boolean {
+  const now = Date.now();
+  const prev = lastShortcutFireMs.get(id) || 0;
+  if (now - prev < 280) return false;
+  lastShortcutFireMs.set(id, now);
+  return true;
+}
+
 export function triggerSoundPadById(padId: string) {
+  if (!canFireShortcut(padId)) return;
   if (extraShortcutTrigger?.(padId)) {
     return;
   }
@@ -622,6 +727,7 @@ export function formatShortcutFromEvent(e: KeyboardEvent): string | null {
 }
 
 export function handleGlobalSoundboardKeydown(e: KeyboardEvent) {
+  if (e.repeat) return;
   if (get(recordingShortcutPadId)) return;
 
   const target = e.target as HTMLElement | null;
@@ -645,6 +751,7 @@ export function handleGlobalSoundboardKeydown(e: KeyboardEvent) {
     (p) => p.shortcut && p.shortcut.toLowerCase() === combo.toLowerCase(),
   );
   if (matched) {
+    if (!canFireShortcut(matched.id)) return;
     e.preventDefault();
     playSoundPad(matched);
     return;
@@ -653,7 +760,10 @@ export function handleGlobalSoundboardKeydown(e: KeyboardEvent) {
   const extraMatched = (extraShortcutsProvider?.() || []).find(
     (s) => s.shortcut && s.shortcut.toLowerCase() === combo.toLowerCase(),
   );
-  if (extraMatched && extraShortcutTrigger?.(extraMatched.id)) {
-    e.preventDefault();
+  if (extraMatched) {
+    if (!canFireShortcut(extraMatched.id)) return;
+    if (extraShortcutTrigger?.(extraMatched.id)) {
+      e.preventDefault();
+    }
   }
 }

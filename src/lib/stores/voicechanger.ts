@@ -12,6 +12,7 @@ import {
   registerVoiceChangerGuard,
   registerExtraGlobalShortcuts,
   syncShortcutsToBackend,
+  acquireMicStreamWithFallback,
 } from "./soundboard";
 
 export type VoiceCategory = "normal" | "female" | "male" | "fx";
@@ -24,6 +25,7 @@ export interface VoicePreset {
   category: VoiceCategory;
   color: "slate" | "pink" | "purple" | "teal" | "blue" | "amber" | "cyan" | "emerald";
   pitchSemitones: number;
+  formantShiftSemitones?: number;
   highpassHz: number;
   lowpassHz: number;
   warmthDb: number;
@@ -37,63 +39,83 @@ export interface VoicePreset {
 
 export const ANIME_VOICE_PRESETS: VoicePreset[] = [
   {
-    id: "anime_girl",
-    name: "Anime Girl (Kawaii)",
-    subtitle: "Suara cewek anime imut & cerah",
+    id: "natural_girl",
+    name: "Natural Female (Soft)",
+    subtitle: "Suara cewek natural, hangat & lembut (anti-cempreng)",
     category: "female",
     color: "pink",
-    pitchSemitones: 5.2,
-    highpassHz: 145,
-    lowpassHz: 14000,
-    warmthDb: -3.5,
-    formantHz: 2600,
-    formantDb: 4.5,
-    brightnessDb: 4.0,
-    reverbMix: 0.06,
+    pitchSemitones: 6.8,
+    formantShiftSemitones: 1.6,
+    highpassHz: 155,
+    lowpassHz: 9200,
+    warmthDb: 2.0,
+    formantHz: 2550,
+    formantDb: -4.5,
+    brightnessDb: 0.5,
+    reverbMix: 0.04,
+  },
+  {
+    id: "anime_girl",
+    name: "Anime Girl (Sweet)",
+    subtitle: "Suara cewek anime manis & halus",
+    category: "female",
+    color: "pink",
+    pitchSemitones: 7.8,
+    formantShiftSemitones: 2.0,
+    highpassHz: 165,
+    lowpassHz: 9600,
+    warmthDb: 1.5,
+    formantHz: 2700,
+    formantDb: -5.0,
+    brightnessDb: 0.8,
+    reverbMix: 0.05,
   },
   {
     id: "chibi_loli",
-    name: "Chibi / Loli",
-    subtitle: "Tinggi ceria ala karakter chibi",
+    name: "Chibi / Cute",
+    subtitle: "Tinggi imut tanpa cempreng berlebihan",
     category: "female",
     color: "purple",
-    pitchSemitones: 7.5,
+    pitchSemitones: 9.2,
+    formantShiftSemitones: 2.6,
     highpassHz: 185,
-    lowpassHz: 15000,
-    warmthDb: -5.0,
-    formantHz: 3100,
-    formantDb: 5.5,
-    brightnessDb: 5.0,
-    reverbMix: 0.05,
+    lowpassHz: 10000,
+    warmthDb: 1.0,
+    formantHz: 2950,
+    formantDb: -5.5,
+    brightnessDb: 0.8,
+    reverbMix: 0.04,
   },
   {
     id: "oneesan",
     name: "Onee-san (Ara~)",
-    subtitle: "Cewek dewasa lembut & hangat",
+    subtitle: "Cewek dewasa lembut, penuh & hangat",
     category: "female",
     color: "teal",
-    pitchSemitones: 2.6,
-    highpassHz: 115,
-    lowpassHz: 13000,
-    warmthDb: 1.5,
-    formantHz: 2200,
-    formantDb: 3.0,
-    brightnessDb: 2.8,
-    reverbMix: 0.1,
+    pitchSemitones: 5.6,
+    formantShiftSemitones: 1.1,
+    highpassHz: 140,
+    lowpassHz: 8800,
+    warmthDb: 2.8,
+    formantHz: 2400,
+    formantDb: -4.0,
+    brightnessDb: 0.2,
+    reverbMix: 0.07,
   },
   {
     id: "tsundere",
-    name: "Tsundere (Hmph!)",
-    subtitle: "Tegas, crisp & ekspresif",
+    name: "Tsundere (Crisp)",
+    subtitle: "Cewek ekspresif, jelas & seimbang",
     category: "female",
     color: "amber",
-    pitchSemitones: 4.2,
-    highpassHz: 140,
-    lowpassHz: 14500,
-    warmthDb: -2.0,
-    formantHz: 2450,
-    formantDb: 5.0,
-    brightnessDb: 3.5,
+    pitchSemitones: 7.2,
+    formantShiftSemitones: 1.8,
+    highpassHz: 160,
+    lowpassHz: 9800,
+    warmthDb: 1.5,
+    formantHz: 2650,
+    formantDb: -4.0,
+    brightnessDb: 1.0,
     reverbMix: 0.04,
   },
   {
@@ -103,6 +125,7 @@ export const ANIME_VOICE_PRESETS: VoicePreset[] = [
     category: "male",
     color: "blue",
     pitchSemitones: -2.8,
+    formantShiftSemitones: -1.4,
     highpassHz: 75,
     lowpassHz: 12000,
     warmthDb: 4.5,
@@ -118,6 +141,7 @@ export const ANIME_VOICE_PRESETS: VoicePreset[] = [
     category: "male",
     color: "cyan",
     pitchSemitones: 1.4,
+    formantShiftSemitones: 0.6,
     highpassHz: 95,
     lowpassHz: 13500,
     warmthDb: 1.5,
@@ -133,6 +157,7 @@ export const ANIME_VOICE_PRESETS: VoicePreset[] = [
     category: "male",
     color: "emerald",
     pitchSemitones: -5.5,
+    formantShiftSemitones: -2.8,
     highpassHz: 60,
     lowpassHz: 9500,
     warmthDb: 6.5,
@@ -148,6 +173,7 @@ export const ANIME_VOICE_PRESETS: VoicePreset[] = [
     category: "fx",
     color: "slate",
     pitchSemitones: -1.0,
+    formantShiftSemitones: -0.5,
     highpassHz: 420,
     lowpassHz: 3200,
     warmthDb: -4.0,
@@ -212,6 +238,7 @@ function loadShortcuts(): Record<string, string> {
 
 export interface VoiceTuneParams {
   pitchSemitones: number;
+  formantShiftSemitones: number;
   warmthDb: number;
   formantDb: number;
   brightnessDb: number;
@@ -236,13 +263,24 @@ function loadInitialParams(presetId: string): VoiceTuneParams {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed.pitchSemitones === "number") {
-          return parsed;
+          return {
+            pitchSemitones: parsed.pitchSemitones,
+            formantShiftSemitones:
+              typeof parsed.formantShiftSemitones === "number"
+                ? parsed.formantShiftSemitones
+                : (p.formantShiftSemitones ?? 0),
+            warmthDb: typeof parsed.warmthDb === "number" ? parsed.warmthDb : p.warmthDb,
+            formantDb: typeof parsed.formantDb === "number" ? parsed.formantDb : p.formantDb,
+            brightnessDb: typeof parsed.brightnessDb === "number" ? parsed.brightnessDb : p.brightnessDb,
+            reverbMix: typeof parsed.reverbMix === "number" ? parsed.reverbMix : p.reverbMix,
+          };
         }
       }
     } catch {}
   }
   return {
     pitchSemitones: p.pitchSemitones,
+    formantShiftSemitones: p.formantShiftSemitones ?? 0,
     warmthDb: p.warmthDb,
     formantDb: p.formantDb,
     brightnessDb: p.brightnessDb,
@@ -277,6 +315,7 @@ export const recordedVoiceDataUrl = writable<string | null>(null);
 
 // Declare ALL module-level DSP handles BEFORE any `.subscribe()` to avoid TDZ ReferenceError
 let vcAudioCtx: AudioContext | null = null;
+let vcMonitorCtx: AudioContext | null = null;
 let vcMicStream: MediaStream | null = null;
 let vcDestStream: MediaStream | null = null;
 let vcCableAudio: HTMLAudioElement | null = null;
@@ -311,19 +350,21 @@ class RaydropPitchShifterProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
       { name: 'pitchRatio', defaultValue: 1.0, minValue: 0.4, maxValue: 2.5, automationRate: 'k-rate' },
+      { name: 'formantRatio', defaultValue: 1.0, minValue: 0.5, maxValue: 2.0, automationRate: 'k-rate' },
       { name: 'gateEnabled', defaultValue: 1.0, minValue: 0.0, maxValue: 1.0, automationRate: 'k-rate' },
-      { name: 'gateThresholdLin', defaultValue: 0.005, minValue: 0.0001, maxValue: 0.5, automationRate: 'k-rate' }
+      { name: 'gateThresholdLin', defaultValue: 0.003, minValue: 0.0001, maxValue: 0.5, automationRate: 'k-rate' }
     ];
   }
   constructor() {
     super();
-    this.bufSize = 2048;
-    this.grainSize = 960;
+    this.bufSize = 4096;
+    this.grainSize = 1536; // ~32ms at 48kHz for clean vocal clarity
     this.buf = new Float32Array(this.bufSize);
     this.writeIdx = 0;
     this.phase = 0;
     this.env = 0;
     this.gateGain = 1.0;
+    this.lp = 0;
   }
   readDelay(delaySamples) {
     let idx = this.writeIdx - delaySamples;
@@ -342,6 +383,7 @@ class RaydropPitchShifterProcessor extends AudioWorkletProcessor {
     const ratio = parameters.pitchRatio[0];
     const gateOn = parameters.gateEnabled[0] > 0.5;
     const thresh = parameters.gateThresholdLin[0];
+    const bypass = Math.abs(ratio - 1.0) < 0.01;
     const phaseInc = (1.0 - ratio) / this.grainSize;
 
     for (let i = 0; i < inCh.length; i++) {
@@ -350,21 +392,35 @@ class RaydropPitchShifterProcessor extends AudioWorkletProcessor {
         const ax = Math.abs(x);
         this.env = ax > this.env ? this.env * 0.9 + ax * 0.1 : this.env * 0.9992 + ax * 0.0008;
         const target = this.env >= thresh ? 1.0 : 0.0;
-        this.gateGain += (target - this.gateGain) * (target > this.gateGain ? 0.05 : 0.002);
+        this.gateGain += (target - this.gateGain) * (target > this.gateGain ? 0.06 : 0.002);
         x *= this.gateGain;
       }
 
       this.buf[this.writeIdx] = x;
-      const p1 = this.phase;
-      const p2 = (this.phase + 0.5) % 1.0;
 
-      const d1 = p1 * this.grainSize + 64;
-      const d2 = p2 * this.grainSize + 64;
+      let s;
+      if (bypass) {
+        s = x;
+      } else {
+        // 3-grain Hann overlap-add (constant sum = 1.5, normalized by 2/3)
+        const p1 = this.phase;
+        const p2 = (this.phase + 1.0 / 3.0) % 1.0;
+        const p3 = (this.phase + 2.0 / 3.0) % 1.0;
 
-      const w1 = 0.5 * (1.0 - Math.cos(2.0 * Math.PI * p1));
-      const w2 = 0.5 * (1.0 - Math.cos(2.0 * Math.PI * p2));
+        const d1 = p1 * this.grainSize + 64;
+        const d2 = p2 * this.grainSize + 64;
+        const d3 = p3 * this.grainSize + 64;
 
-      const s = this.readDelay(d1) * w1 + this.readDelay(d2) * w2;
+        const w1 = 0.5 * (1.0 - Math.cos(2.0 * Math.PI * p1));
+        const w2 = 0.5 * (1.0 - Math.cos(2.0 * Math.PI * p2));
+        const w3 = 0.5 * (1.0 - Math.cos(2.0 * Math.PI * p3));
+
+        const rawOut = (this.readDelay(d1) * w1 + this.readDelay(d2) * w2 + this.readDelay(d3) * w3) * (2.0 / 3.0);
+        const coeff = ratio > 1.08 ? 0.65 : 0.9;
+        this.lp += (rawOut - this.lp) * coeff;
+        s = this.lp;
+      }
+
       for (let ch = 0; ch < output.length; ch++) {
         output[ch][i] = s;
       }
@@ -395,9 +451,13 @@ function applyLiveDspParams() {
 
   if (vcPitchNode) {
     const ratio = Math.pow(2, params.pitchSemitones / 12);
+    const fRatio = Math.pow(2, (params.formantShiftSemitones ?? 0) / 12);
     vcPitchNode.parameters
       .get("pitchRatio")
       ?.setValueAtTime(Math.min(2.5, Math.max(0.4, ratio)), vcAudioCtx.currentTime);
+    vcPitchNode.parameters
+      .get("formantRatio")
+      ?.setValueAtTime(Math.min(2.0, Math.max(0.5, fRatio)), vcAudioCtx.currentTime);
     vcPitchNode.parameters
       .get("gateEnabled")
       ?.setValueAtTime(gateOn ? 1.0 : 0.0, vcAudioCtx.currentTime);
@@ -527,7 +587,7 @@ export async function createVoiceChangerProcessedStream(
   const pitchNode = new AudioWorkletNode(ctx, "raydrop-pitch-shifter");
   const warmth = ctx.createBiquadFilter();
   warmth.type = "lowshelf";
-  warmth.frequency.value = 180;
+  warmth.frequency.value = 260;
   const formant = ctx.createBiquadFilter();
   formant.type = "peaking";
   formant.Q.value = 1.1;
@@ -577,9 +637,13 @@ export async function createVoiceChangerProcessedStream(
     const gateOn = get(voiceGateEnabled);
     const gateDb = get(voiceGateThresholdDb);
     const ratio = Math.pow(2, params.pitchSemitones / 12);
+    const fRatio = Math.pow(2, (params.formantShiftSemitones ?? 0) / 12);
     pitchNode.parameters
       .get("pitchRatio")
       ?.setValueAtTime(Math.min(2.5, Math.max(0.4, ratio)), ctx.currentTime);
+    pitchNode.parameters
+      .get("formantRatio")
+      ?.setValueAtTime(Math.min(2.0, Math.max(0.5, fRatio)), ctx.currentTime);
     pitchNode.parameters.get("gateEnabled")?.setValueAtTime(gateOn ? 1.0 : 0.0, ctx.currentTime);
     const linThresh = Math.pow(10, gateDb / 20);
     pitchNode.parameters
@@ -641,6 +705,12 @@ export async function stopVoiceChangerPipeline(restoreRawPassthrough = true, bum
     vcMicStream.getTracks().forEach((t) => t.stop());
     vcMicStream = null;
   }
+  if (vcMonitorCtx) {
+    try {
+      await vcMonitorCtx.close();
+    } catch {}
+    vcMonitorCtx = null;
+  }
   if (vcAudioCtx) {
     try {
       await vcAudioCtx.close();
@@ -689,40 +759,35 @@ export async function startVoiceChangerPipeline() {
 
   try {
     const realMicId = get(soundRealMicDeviceId);
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: realMicId
-        ? {
-            deviceId: { exact: realMicId },
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-          }
-        : {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-          },
-    });
+    const stream = await acquireMicStreamWithFallback(realMicId);
     if (myGen !== vcPipelineGen) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
     vcMicStream = stream;
+    const micTrack = stream.getAudioTracks()[0];
+    if (micTrack) {
+      micTrack.onended = () => {
+        if (myGen === vcPipelineGen && get(voiceChangerEnabled)) {
+          setTimeout(() => {
+            if (get(voiceChangerEnabled)) startVoiceChangerPipeline();
+          }, 600);
+        }
+      };
+    }
 
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    let directCableSinkUsed = false;
-    let ctx: AudioContext & { setSinkId?: (id: string) => Promise<void> };
-    if (micOutId) {
-      try {
-        ctx = new AudioCtx({ latencyHint: "interactive", sinkId: micOutId } as any);
-        directCableSinkUsed = true;
-      } catch {
-        ctx = new AudioCtx({ latencyHint: "interactive" });
-      }
-    } else {
-      ctx = new AudioCtx({ latencyHint: "interactive" });
-    }
+    // Always run DSP on the default audio clock so a stalled/replugging Virtual Cable never freezes Test Record or Hear Myself
+    const ctx: AudioContext = new AudioCtx({ latencyHint: "interactive" });
     vcAudioCtx = ctx;
+    ctx.onstatechange = () => {
+      if (ctx.state === "suspended" && get(voiceChangerEnabled) && vcAudioCtx === ctx) {
+        ctx.resume().catch(() => {});
+      }
+    };
+    if (ctx.state === "suspended") {
+      await ctx.resume().catch(() => {});
+    }
     stopMicPassthrough();
 
     if (!vcWorkletUrl) {
@@ -744,7 +809,7 @@ export async function startVoiceChangerPipeline() {
 
     vcWarmth = ctx.createBiquadFilter();
     vcWarmth.type = "lowshelf";
-    vcWarmth.frequency.value = 180;
+    vcWarmth.frequency.value = 260;
 
     vcFormant = ctx.createBiquadFilter();
     vcFormant.type = "peaking";
@@ -801,22 +866,17 @@ export async function startVoiceChangerPipeline() {
     compressor.connect(vcAnalyser);
     vcAnalyser.connect(dest);
 
+    // Silent keepalive sink ensures Chromium always pumps the AudioWorklet & MediaStreamDestination clock
+    const keepalive = ctx.createGain();
+    keepalive.gain.value = 0;
+    vcAnalyser.connect(keepalive);
+    keepalive.connect(ctx.destination);
+
     setupAmbienceInContext(ctx, vcAnalyser);
     applyLiveDspParams();
 
     if (micOutId) {
-      if (directCableSinkUsed) {
-        vcAnalyser.connect(ctx.destination);
-      } else if (typeof ctx.setSinkId === "function") {
-        try {
-          await ctx.setSinkId(micOutId);
-          vcAnalyser.connect(ctx.destination);
-          directCableSinkUsed = true;
-        } catch {
-          directCableSinkUsed = false;
-        }
-      }
-      if (!directCableSinkUsed) {
+      try {
         const cableEl = new Audio() as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
         cableEl.srcObject = dest.stream;
         cableEl.volume = 1.0;
@@ -825,20 +885,57 @@ export async function startVoiceChangerPipeline() {
         }
         await cableEl.play();
         vcCableAudio = cableEl;
+        micPassthroughStatus.set("active");
+      } catch (cableErr) {
+        console.warn("Virtual Cable routing failed:", cableErr);
+        micPassthroughStatus.set("error");
       }
-      micPassthroughStatus.set("active");
     }
 
     if (monitor) {
       const speakerId = get(soundSpeakerDeviceId);
-      const monEl = new Audio() as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
-      monEl.srcObject = dest.stream;
-      monEl.volume = 0.9;
-      if (speakerId && typeof monEl.setSinkId === "function") {
-        await monEl.setSinkId(speakerId);
+      const useCustomSink =
+        Boolean(speakerId) && speakerId !== "default" && speakerId !== "communications";
+      let startedMonCtx = false;
+      try {
+        let monCtx: AudioContext;
+        if (useCustomSink) {
+          try {
+            monCtx = new AudioCtx({ latencyHint: "interactive", sinkId: speakerId } as any);
+          } catch {
+            monCtx = new AudioCtx({ latencyHint: "interactive" });
+          }
+        } else {
+          monCtx = new AudioCtx({ latencyHint: "interactive" });
+        }
+        if (monCtx.state === "suspended") {
+          await monCtx.resume().catch(() => {});
+        }
+        const monSrc = monCtx.createMediaStreamSource(dest.stream);
+        const monGain = monCtx.createGain();
+        monGain.gain.value = 0.9;
+        monSrc.connect(monGain);
+        monGain.connect(monCtx.destination);
+        vcMonitorCtx = monCtx;
+        startedMonCtx = true;
+      } catch (monErr) {
+        console.warn("Monitor AudioContext fallback to HTMLAudioElement:", monErr);
       }
-      await monEl.play();
-      vcMonitorAudio = monEl;
+
+      if (!startedMonCtx) {
+        try {
+          const monEl = new Audio() as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+          monEl.srcObject = dest.stream;
+          monEl.volume = 0.9;
+          if (useCustomSink && typeof monEl.setSinkId === "function") {
+            await monEl.setSinkId(speakerId).catch(() => {});
+          }
+          await monEl.play();
+          vcMonitorAudio = monEl;
+        } catch (elErr) {
+          console.warn("Hear Myself playback failed:", elErr);
+        }
+      }
     }
 
     voiceChangerStatus.set("active");
@@ -855,6 +952,7 @@ export function selectAnimeVoicePreset(presetId: string) {
   voiceChangerPresetId.set(p.id);
   voiceChangerParams.set({
     pitchSemitones: p.pitchSemitones,
+    formantShiftSemitones: p.formantShiftSemitones ?? 0,
     warmthDb: p.warmthDb,
     formantDb: p.formantDb,
     brightnessDb: p.brightnessDb,
@@ -876,6 +974,7 @@ export function saveCustomVoicePreset(
     category: params.pitchSemitones >= 1.5 ? "female" : "male",
     color,
     pitchSemitones: params.pitchSemitones,
+    formantShiftSemitones: params.formantShiftSemitones,
     highpassHz: base.highpassHz,
     lowpassHz: base.lowpassHz,
     warmthDb: params.warmthDb,
@@ -1024,10 +1123,13 @@ export function stopVoiceTestRecording() {
 export async function startVoiceTestRecording(autoStopMs = 5000) {
   if (!get(voiceChangerEnabled)) {
     voiceChangerEnabled.set(true);
-    await new Promise((r) => setTimeout(r, 400));
+  }
+  const deadline = Date.now() + 2500;
+  while (!vcDestStream && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100));
   }
   if (!vcDestStream) {
-    voiceChangerError.set("Aktifkan Voice Changer terlebih dahulu sebelum merekam.");
+    voiceChangerError.set("Voice Changer belum siap atau mic gagal diakses.");
     return;
   }
   clearVoiceTestRecording();
@@ -1190,3 +1292,16 @@ playingPadIds.subscribe((set) => {
   const shouldDuck = get(voiceAutoDucking) && set.size > 0;
   vcDuckGain.gain.setTargetAtTime(shouldDuck ? 0.3 : 1.0, vcAudioCtx.currentTime, shouldDuck ? 0.04 : 0.14);
 });
+
+// Auto-recover Voice Changer when Windows/USB audio devices reset or replug
+if (typeof navigator !== "undefined" && navigator.mediaDevices?.addEventListener) {
+  let vcDeviceChangeTimer: ReturnType<typeof setTimeout> | null = null;
+  navigator.mediaDevices.addEventListener("devicechange", () => {
+    if (vcDeviceChangeTimer) clearTimeout(vcDeviceChangeTimer);
+    vcDeviceChangeTimer = setTimeout(() => {
+      if (get(voiceChangerEnabled)) {
+        startVoiceChangerPipeline();
+      }
+    }, 600);
+  });
+}

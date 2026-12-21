@@ -173,9 +173,6 @@ function getIceConfig(): RTCConfiguration {
   const iceServers: RTCIceServer[] = [
     { urls: 'stun:stun.raydrop.web.id:3479' },
     { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:stun.relay.metered.ca:80' },
     {
       urls: 'turn:stun.raydrop.web.id:3479',
       username: 'raydrop',
@@ -203,7 +200,7 @@ function getIceConfig(): RTCConfiguration {
   } catch {}
   return {
     iceServers,
-    iceCandidatePoolSize: 10,
+    iceCandidatePoolSize: 4,
   };
 }
 
@@ -269,6 +266,7 @@ export async function initLocalAudio() {
       t.enabled = !muted;
     });
     localAudioStream.set(finalStream);
+    await replaceMeetingAudioTrackInPeers(finalStream);
 
     // Setup speaking level analyser
     try {
@@ -1091,9 +1089,38 @@ function getOrCreatePeerConnection(peerDeviceId: string): RTCPeerConnection {
     pushFreshStream();
   };
 
-  // Only handle terminal failure (never delete participant on transient 'disconnected')
+  // Attempt automatic ICE restart on failure before removing participant
+  let iceRestartAttempted = false;
+  const triggerIceRestart = async () => {
+    if (!pc || iceRestartAttempted) return;
+    iceRestartAttempted = true;
+    try {
+      if (typeof pc.restartIce === 'function') pc.restartIce();
+      const rawOffer = await pc.createOffer({ iceRestart: true });
+      const offer = { type: rawOffer.type, sdp: boostMeetingSdpBitrate(rawOffer.sdp || '', 15000) };
+      await pc.setLocalDescription(offer);
+      sendDirectSignal(peerDeviceId, {
+        type: 'webrtc_offer',
+        sdp: offer,
+      });
+    } catch (err) {
+      console.warn(`ICE restart failed for ${peerDeviceId}:`, err);
+    }
+  };
+
+  pc.oniceconnectionstatechange = () => {
+    if (pc?.iceConnectionState === 'connected' || pc?.iceConnectionState === 'completed') {
+      iceRestartAttempted = false;
+    } else if (pc?.iceConnectionState === 'failed') {
+      triggerIceRestart();
+    }
+  };
+
   pc.onconnectionstatechange = () => {
-    if (pc?.connectionState === 'failed') {
+    if (pc?.connectionState === 'connected') {
+      iceRestartAttempted = false;
+    } else if (pc?.connectionState === 'failed') {
+      triggerIceRestart();
       setTimeout(() => {
         if (pc?.connectionState === 'failed') {
           participants.update((map) => {
@@ -1102,7 +1129,7 @@ function getOrCreatePeerConnection(peerDeviceId: string): RTCPeerConnection {
           });
           peerConnections.delete(peerDeviceId);
         }
-      }, 5000);
+      }, 8000);
     }
   };
 
@@ -1196,8 +1223,15 @@ async function flushPendingCandidates(peerDeviceId: string, pc: RTCPeerConnectio
 
 async function handleReceivedOffer(peerDeviceId: string, sdp: RTCSessionDescriptionInit) {
   const pc = getOrCreatePeerConnection(peerDeviceId);
+  const myId = getMyInfo().deviceId || '';
+  const isPolite = myId < peerDeviceId;
+  const offerCollision = pc.signalingState !== 'stable';
+  if (offerCollision && !isPolite) {
+    // Impolite peer ignores colliding offer; polite peer will accept ours
+    return;
+  }
   try {
-    if (pc.signalingState !== 'stable') {
+    if (offerCollision) {
       await Promise.all([
         pc.setLocalDescription({ type: 'rollback' } as any),
         pc.setRemoteDescription(new RTCSessionDescription(sdp)),
