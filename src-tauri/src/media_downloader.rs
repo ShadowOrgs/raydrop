@@ -1,0 +1,829 @@
+use base64::Engine as _;
+use directories::BaseDirs;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
+use tauri::Emitter;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaPreviewItem {
+    pub id: String,
+    pub kind: String, // "image" | "gif" | "video" | "audio"
+    pub title: String,
+    pub preview_url: String,
+    pub download_url: String,
+    pub ext: String,
+    pub resolution: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaInspectResult {
+    pub platform: String,
+    pub source_url: String,
+    pub title: String,
+    pub author: Option<String>,
+    pub thumbnail: Option<String>,
+    pub duration_sec: Option<f64>,
+    pub supports_mp3: bool,
+    pub video_qualities: Vec<String>,
+    pub items: Vec<MediaPreviewItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaDownloadOutput {
+    pub file_path: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    pub kind: String,
+}
+
+fn managed_ytdlp_path() -> Result<PathBuf, String> {
+    let base = BaseDirs::new()
+        .map(|b| b.data_local_dir().join("raydrop").join("bin"))
+        .unwrap_or_else(|| PathBuf::from(".raydrop-bin"));
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let name = if cfg!(target_os = "windows") {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    };
+    Ok(base.join(name))
+}
+
+async fn find_or_install_ytdlp() -> Result<String, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return Err("yt-dlp hanya didukung di Desktop (Windows/macOS/Linux).".to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+    if let Ok(p) = managed_ytdlp_path() {
+        if p.is_file() {
+            return Ok(p.to_string_lossy().to_string());
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let winget = PathBuf::from(local_app).join("Microsoft\\WinGet\\Links\\yt-dlp.exe");
+        if winget.is_file() {
+            return Ok(winget.to_string_lossy().to_string());
+        }
+    }
+    let mut probe = tokio::process::Command::new("yt-dlp");
+    probe.arg("--version");
+    #[cfg(target_os = "windows")]
+    probe.creation_flags(0x08000000);
+    if let Ok(out) = probe.output().await {
+        if out.status.success() {
+            return Ok("yt-dlp".to_string());
+        }
+    }
+
+    let url = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", _) => "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+        ("macos", _) => "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos",
+        ("linux", "aarch64") => {
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64"
+        }
+        _ => "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
+    };
+
+    let target = managed_ytdlp_path()?;
+    let tmp = target.with_extension("tmp");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Gagal mengunduh yt-dlp: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Gagal mengunduh yt-dlp: HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+    }
+    if target.exists() {
+        let _ = std::fs::remove_file(&target);
+    }
+    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().to_string())
+    }
+}
+
+async fn has_ffmpeg() -> bool {
+    if find_ffmpeg_dir().is_some() {
+        return true;
+    }
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.arg("-version");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
+    cmd.output().await.map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn find_ffmpeg_dir() -> Option<String> {
+    if let Some(base) = BaseDirs::new() {
+        let bin_dir = base.data_local_dir().join("raydrop").join("bin");
+        let name = if cfg!(target_os = "windows") {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
+        if bin_dir.join(name).is_file() {
+            return Some(bin_dir.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+fn detect_platform(url: &str) -> String {
+    let u = url.to_lowercase();
+    if u.contains("youtube.com") || u.contains("youtu.be") {
+        "youtube".to_string()
+    } else if u.contains("instagram.com") || u.contains("instagr.am") {
+        "instagram".to_string()
+    } else if u.contains("pinterest.") || u.contains("pin.it") {
+        "pinterest".to_string()
+    } else if u.contains("facebook.com") || u.contains("fb.watch") || u.contains("fb.com") {
+        "facebook".to_string()
+    } else if u.contains("tiktok.com") {
+        "tiktok".to_string()
+    } else if u.contains("twitter.com") || u.contains("x.com") {
+        "x".to_string()
+    } else {
+        "web".to_string()
+    }
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "raydrop_media".to_string()
+    } else {
+        trimmed.chars().take(72).collect()
+    }
+}
+
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("\\u0026", "&")
+        .replace("\\/", "/")
+}
+
+fn extract_meta_content(html: &str, prop: &str) -> Option<String> {
+    let patterns = [
+        format!("property=\"{}\"", prop),
+        format!("property='{}'", prop),
+        format!("name=\"{}\"", prop),
+        format!("name='{}'", prop),
+    ];
+    for pat in &patterns {
+        if let Some(pos) = html.find(pat.as_str()) {
+            let window_start = pos.saturating_sub(180);
+            let window_end = (pos + 500).min(html.len());
+            let slice = &html[window_start..window_end];
+            if let Some(c_pos) = slice.find("content=\"") {
+                let rest = &slice[c_pos + 9..];
+                if let Some(end) = rest.find('"') {
+                    let val = decode_html_entities(&rest[..end]);
+                    if !val.trim().is_empty() {
+                        return Some(val);
+                    }
+                }
+            }
+            if let Some(c_pos) = slice.find("content='") {
+                let rest = &slice[c_pos + 9..];
+                if let Some(end) = rest.find('\'') {
+                    let val = decode_html_entities(&rest[..end]);
+                    if !val.trim().is_empty() {
+                        return Some(val);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_urls_matching(html: &str, needle: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut idx = 0;
+    while let Some(found) = html[idx..].find(needle) {
+        let abs = idx + found;
+        let start = html[..abs]
+            .rfind(|c: char| c == '"' || c == '\'' || c.is_whitespace())
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let end = html[abs..]
+            .find(|c: char| c == '"' || c == '\'' || c == '<' || c == '>' || c.is_whitespace())
+            .map(|i| abs + i)
+            .unwrap_or(html.len());
+        let raw = decode_html_entities(&html[start..end]);
+        if raw.starts_with("http") && !out.contains(&raw) {
+            out.push(raw);
+        }
+        idx = abs + needle.len();
+        if out.len() >= 12 {
+            break;
+        }
+    }
+    out
+}
+
+fn infer_ext_and_kind(url: &str, default_kind: &str) -> (String, String) {
+    let lower = url.to_lowercase();
+    if lower.contains(".gif") {
+        ("gif".to_string(), "gif".to_string())
+    } else if lower.contains(".mp4") || lower.contains(".webm") || lower.contains(".mov") {
+        let ext = if lower.contains(".webm") {
+            "webm"
+        } else {
+            "mp4"
+        };
+        ("video".to_string(), ext.to_string())
+    } else if lower.contains(".png") {
+        ("image".to_string(), "png".to_string())
+    } else if lower.contains(".webp") {
+        ("image".to_string(), "webp".to_string())
+    } else if default_kind == "video" {
+        ("video".to_string(), "mp4".to_string())
+    } else {
+        ("image".to_string(), "jpg".to_string())
+    }
+}
+
+async fn inspect_html_social(url: &str, platform: &str) -> Option<MediaInspectResult> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::limited(6))
+        .build()
+        .ok()?;
+
+    let mut target_urls = vec![url.to_string()];
+    if platform == "instagram" {
+        let clean = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+        target_urls.push(format!("{}/embed/captioned/", clean));
+    }
+
+    let mut items: Vec<MediaPreviewItem> = Vec::new();
+    let mut title = String::new();
+    let mut thumbnail: Option<String> = None;
+
+    for target in target_urls {
+        let Ok(resp) = client
+            .get(&target)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            )
+            .header("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(html) = resp.text().await else {
+            continue;
+        };
+
+        if title.is_empty() {
+            if let Some(t) = extract_meta_content(&html, "og:title")
+                .or_else(|| extract_meta_content(&html, "twitter:title"))
+            {
+                title = t;
+            }
+        }
+
+        if let Some(vid) = extract_meta_content(&html, "og:video")
+            .or_else(|| extract_meta_content(&html, "og:video:secure_url"))
+        {
+            let (kind, ext) = infer_ext_and_kind(&vid, "video");
+            items.push(MediaPreviewItem {
+                id: format!("item_{}", items.len() + 1),
+                kind,
+                title: if title.is_empty() { "Video".to_string() } else { title.clone() },
+                preview_url: vid.clone(),
+                download_url: vid,
+                ext,
+                resolution: None,
+            });
+        }
+
+        if platform == "pinterest" {
+            let pin_origs = extract_urls_matching(&html, "https://i.pinimg.com/originals/");
+            for u in pin_origs {
+                if !items.iter().any(|x| x.download_url == u) {
+                    let (kind, ext) = infer_ext_and_kind(&u, "image");
+                    if thumbnail.is_none() {
+                        thumbnail = Some(u.clone());
+                    }
+                    items.push(MediaPreviewItem {
+                        id: format!("item_{}", items.len() + 1),
+                        kind,
+                        title: if title.is_empty() { "Pinterest Pin".to_string() } else { title.clone() },
+                        preview_url: u.clone(),
+                        download_url: u,
+                        ext,
+                        resolution: Some("Original".to_string()),
+                    });
+                }
+            }
+        }
+
+        if platform == "instagram" {
+            for pat in ["\"display_url\":\"", "\"video_url\":\""] {
+                let mut idx = 0;
+                while let Some(pos) = html[idx..].find(pat) {
+                    let start = idx + pos + pat.len();
+                    if let Some(end) = html[start..].find('"') {
+                        let u = decode_html_entities(&html[start..start + end]);
+                        if u.starts_with("http") && !items.iter().any(|x| x.download_url == u) {
+                            let def_kind = if pat.contains("video") { "video" } else { "image" };
+                            let (kind, ext) = infer_ext_and_kind(&u, def_kind);
+                            if thumbnail.is_none() && kind == "image" {
+                                thumbnail = Some(u.clone());
+                            }
+                            items.push(MediaPreviewItem {
+                                id: format!("item_{}", items.len() + 1),
+                                kind,
+                                title: if title.is_empty() { "Instagram Media".to_string() } else { title.clone() },
+                                preview_url: u.clone(),
+                                download_url: u,
+                                ext,
+                                resolution: None,
+                            });
+                        }
+                        idx = start + end;
+                    } else {
+                        break;
+                    }
+                    if items.len() >= 12 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(img) = extract_meta_content(&html, "og:image")
+            .or_else(|| extract_meta_content(&html, "twitter:image"))
+        {
+            let upgraded = if platform == "pinterest" {
+                img.replace("/236x/", "/originals/")
+                    .replace("/474x/", "/originals/")
+                    .replace("/564x/", "/originals/")
+                    .replace("/736x/", "/originals/")
+            } else {
+                img.clone()
+            };
+            if thumbnail.is_none() {
+                thumbnail = Some(upgraded.clone());
+            }
+            if items.is_empty() {
+                let (kind, ext) = infer_ext_and_kind(&upgraded, "image");
+                items.push(MediaPreviewItem {
+                    id: "item_1".to_string(),
+                    kind,
+                    title: if title.is_empty() { "Image".to_string() } else { title.clone() },
+                    preview_url: upgraded.clone(),
+                    download_url: upgraded,
+                    ext,
+                    resolution: None,
+                });
+            }
+        }
+
+        if !items.is_empty() {
+            break;
+        }
+    }
+
+    if items.is_empty() {
+        return None;
+    }
+
+    Some(MediaInspectResult {
+        platform: platform.to_string(),
+        source_url: url.to_string(),
+        title: if title.is_empty() {
+            format!("{} Media", platform.to_uppercase())
+        } else {
+            title
+        },
+        author: None,
+        thumbnail,
+        duration_sec: None,
+        supports_mp3: items.iter().any(|i| i.kind == "video"),
+        video_qualities: vec!["Best".to_string()],
+        items,
+    })
+}
+
+async fn inspect_with_ytdlp(url: &str, platform: &str) -> Result<MediaInspectResult, String> {
+    let ytdlp = find_or_install_ytdlp().await?;
+    let mut cmd = tokio::process::Command::new(&ytdlp);
+    cmd.args([
+        "--dump-single-json",
+        "--no-playlist",
+        "--no-warnings",
+        url,
+    ]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Gagal menjalankan yt-dlp: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err.lines().last().unwrap_or(err.trim()).to_string());
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Gagal parse metadata yt-dlp: {e}"))?;
+
+    let title = val["title"].as_str().unwrap_or("Media").to_string();
+    let author = val["uploader"]
+        .as_str()
+        .or_else(|| val["channel"].as_str())
+        .map(|s| s.to_string());
+    let thumbnail = val["thumbnail"].as_str().map(|s| s.to_string());
+    let duration_sec = val["duration"].as_f64();
+
+    let mut qualities: Vec<String> = Vec::new();
+    if let Some(formats) = val["formats"].as_array() {
+        for f in formats {
+            if let Some(h) = f["height"].as_u64() {
+                let q = format!("{}p", h);
+                if [2160, 1440, 1080, 720, 480, 360].contains(&h) && !qualities.contains(&q) {
+                    qualities.push(q);
+                }
+            }
+        }
+    }
+    qualities.sort_by(|a, b| {
+        let na: u32 = a.trim_end_matches('p').parse().unwrap_or(0);
+        let nb: u32 = b.trim_end_matches('p').parse().unwrap_or(0);
+        nb.cmp(&na)
+    });
+    if qualities.is_empty() {
+        qualities.push("Best".to_string());
+    }
+
+    let mut items: Vec<MediaPreviewItem> = Vec::new();
+    if let Some(entries) = val["entries"].as_array() {
+        for (idx, ent) in entries.iter().take(10).enumerate() {
+            let e_url = ent["url"].as_str().unwrap_or(url).to_string();
+            let e_thumb = ent["thumbnail"].as_str().unwrap_or(&e_url).to_string();
+            let ext = ent["ext"].as_str().unwrap_or("mp4").to_string();
+            let kind = if ext == "gif" {
+                "gif"
+            } else if ["jpg", "jpeg", "png", "webp"].contains(&ext.as_str()) {
+                "image"
+            } else {
+                "video"
+            };
+            items.push(MediaPreviewItem {
+                id: format!("yt_{}", idx + 1),
+                kind: kind.to_string(),
+                title: ent["title"].as_str().unwrap_or(&title).to_string(),
+                preview_url: e_thumb,
+                download_url: e_url,
+                ext,
+                resolution: None,
+            });
+        }
+    } else {
+        let direct_url = val["url"].as_str().unwrap_or("").to_string();
+        let ext = val["ext"].as_str().unwrap_or("mp4").to_string();
+        let kind = if ext == "gif" {
+            "gif"
+        } else if ["jpg", "jpeg", "png", "webp"].contains(&ext.as_str()) {
+            "image"
+        } else {
+            "video"
+        };
+        items.push(MediaPreviewItem {
+            id: "yt_1".to_string(),
+            kind: kind.to_string(),
+            title: title.clone(),
+            preview_url: thumbnail.clone().unwrap_or_else(|| direct_url.clone()),
+            download_url: if direct_url.is_empty() {
+                url.to_string()
+            } else {
+                direct_url
+            },
+            ext,
+            resolution: qualities.first().cloned(),
+        });
+    }
+
+    Ok(MediaInspectResult {
+        platform: platform.to_string(),
+        source_url: url.to_string(),
+        title,
+        author,
+        thumbnail,
+        duration_sec,
+        supports_mp3: true,
+        video_qualities: qualities,
+        items,
+    })
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn media_downloader_inspect(url: String) -> Result<MediaInspectResult, String> {
+    let trimmed = url.trim().to_string();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("URL harus diawali http:// atau https://".to_string());
+    }
+    let platform = detect_platform(&trimmed);
+
+    // Direct image / gif URL shortcut
+    let lower = trimmed.to_lowercase();
+    if [".jpg", ".jpeg", ".png", ".webp", ".gif"]
+        .iter()
+        .any(|ext| lower.split('?').next().unwrap_or("").ends_with(ext))
+    {
+        let (kind, ext) = infer_ext_and_kind(&trimmed, "image");
+        return Ok(MediaInspectResult {
+            platform,
+            source_url: trimmed.clone(),
+            title: "Direct Media".to_string(),
+            author: None,
+            thumbnail: Some(trimmed.clone()),
+            duration_sec: None,
+            supports_mp3: false,
+            video_qualities: vec![],
+            items: vec![MediaPreviewItem {
+                id: "direct_1".to_string(),
+                kind,
+                title: "Direct Media".to_string(),
+                preview_url: trimmed.clone(),
+                download_url: trimmed,
+                ext,
+                resolution: None,
+            }],
+        });
+    }
+
+    if platform == "youtube" {
+        return inspect_with_ytdlp(&trimmed, &platform).await;
+    }
+
+    // For Instagram, Pinterest, Facebook, etc., try HTML/social extractor for images/carousels AND yt-dlp for videos
+    if let Some(social) = inspect_html_social(&trimmed, &platform).await {
+        if social.items.iter().any(|i| i.kind == "image" || i.kind == "gif") {
+            return Ok(social);
+        }
+        // If it's a video, yt-dlp usually gives cleaner multi-resolution formats; fallback to social if yt-dlp fails
+        if let Ok(yt) = inspect_with_ytdlp(&trimmed, &platform).await {
+            return Ok(yt);
+        }
+        return Ok(social);
+    }
+
+    inspect_with_ytdlp(&trimmed, &platform).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn media_downloader_fetch_preview_data_url(url: String) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&url)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        )
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .split(';')
+        .next()
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > 15_000_000 {
+        return Err("Preview terlalu besar".to_string());
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{};base64,{}", ct, b64))
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn media_downloader_download(
+    #[cfg(feature = "desktop")] app: tauri::AppHandle,
+    url: String,
+    direct_url: Option<String>,
+    mode: String, // "image" | "gif" | "video" | "mp3"
+    quality: Option<String>,
+    save_dir: Option<String>,
+    filename_hint: Option<String>,
+) -> Result<MediaDownloadOutput, String> {
+    let out_dir = if let Some(d) = save_dir.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(d)
+    } else {
+        directories::UserDirs::new()
+            .and_then(|u| u.download_dir().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("Gagal membuat folder tujuan: {e}"))?;
+
+    let base_name = sanitize_filename(filename_hint.as_deref().unwrap_or("raydrop_media"));
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    #[cfg(feature = "desktop")]
+    let _ = app.emit("media-downloader-progress", serde_json::json!({ "percent": 5, "status": "Memulai download..." }));
+
+    // Direct HTTP download for images, GIFs, or direct MP4 URLs
+    if let Some(d_url) = direct_url.filter(|s| s.starts_with("http") && (mode == "image" || mode == "gif" || !s.contains("youtube.com"))) {
+        if mode == "image" || mode == "gif" || d_url.contains(".mp4") || d_url.contains("cdninstagram") || d_url.contains("pinimg.com") {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let resp = client
+                .get(&d_url)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                )
+                .send()
+                .await
+                .map_err(|e| format!("Gagal mengunduh media: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Server mengembalikan HTTP {}", resp.status()));
+            }
+            let ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_lowercase();
+            let (_, guessed_ext) = infer_ext_and_kind(&d_url, &mode);
+            let ext = if ct.contains("image/png") {
+                "png"
+            } else if ct.contains("image/gif") {
+                "gif"
+            } else if ct.contains("image/webp") {
+                "webp"
+            } else if ct.contains("video/mp4") {
+                "mp4"
+            } else if ct.contains("image/jpeg") {
+                "jpg"
+            } else {
+                guessed_ext.as_str()
+            };
+
+            let filename = format!("{}_{}.{}", base_name, ts, ext);
+            let dest = out_dir.join(&filename);
+            let total = resp.content_length().unwrap_or(0);
+            let mut written: u64 = 0;
+            let mut file = std::fs::File::create(&dest).map_err(|e| e.to_string())?;
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk_res) = stream.next().await {
+                let chunk = chunk_res.map_err(|e| e.to_string())?;
+                file.write_all(&chunk).map_err(|e| e.to_string())?;
+                written += chunk.len() as u64;
+                if total > 0 {
+                    let pct = ((written * 100) / total).min(100);
+                    #[cfg(feature = "desktop")]
+                    let _ = app.emit("media-downloader-progress", serde_json::json!({ "percent": pct, "status": "Mengunduh..." }));
+                }
+            }
+            file.flush().map_err(|e| e.to_string())?;
+            return Ok(MediaDownloadOutput {
+                file_path: dest.to_string_lossy().to_string(),
+                filename,
+                size_bytes: written,
+                kind: mode,
+            });
+        }
+    }
+
+    // Video / MP3 download via yt-dlp
+    let ytdlp = find_or_install_ytdlp().await?;
+    let template = out_dir.join(format!("{}_{}.%(ext)s", base_name, ts));
+    let mut cmd = tokio::process::Command::new(&ytdlp);
+    let mut args = vec![
+        "--no-playlist".to_string(),
+        "--no-warnings".to_string(),
+        "--print".to_string(),
+        "after_move:filepath".to_string(),
+        "-o".to_string(),
+        template.to_string_lossy().to_string(),
+    ];
+    let ffmpeg_ok = has_ffmpeg().await;
+    if let Some(ff_dir) = find_ffmpeg_dir() {
+        args.push("--ffmpeg-location".to_string());
+        args.push(ff_dir);
+    }
+    if mode == "mp3" {
+        if ffmpeg_ok {
+            args.extend([
+                "-x".to_string(),
+                "--audio-format".to_string(),
+                "mp3".to_string(),
+                "--audio-quality".to_string(),
+                "192K".to_string(),
+            ]);
+        } else {
+            args.extend(["-f".to_string(), "bestaudio[ext=m4a]/bestaudio/best".to_string()]);
+        }
+    } else {
+        let max_h = quality
+            .as_deref()
+            .and_then(|q| q.trim_end_matches('p').parse::<u32>().ok());
+        let fmt = if ffmpeg_ok {
+            if let Some(h) = max_h {
+                format!("bestvideo[height<={}]+bestaudio/best[height<={}]/best", h, h)
+            } else {
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best".to_string()
+            }
+        } else if let Some(h) = max_h {
+            format!("best[height<={}][ext=mp4]/best[height<={}]/best", h, h)
+        } else {
+            "best[ext=mp4]/best".to_string()
+        };
+        args.extend(["-f".to_string(), fmt]);
+        if ffmpeg_ok {
+            args.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
+        }
+    }
+    args.push(url);
+    cmd.args(&args);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
+
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Gagal menjalankan yt-dlp: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("yt-dlp gagal: {}", err.lines().last().unwrap_or(err.trim())));
+    }
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let saved_path = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && Path::new(l).is_file())
+        .last()
+        .map(PathBuf::from)
+        .ok_or_else(|| "File hasil download tidak ditemukan.".to_string())?;
+
+    let size_bytes = std::fs::metadata(&saved_path).map(|m| m.len()).unwrap_or(0);
+    let filename = saved_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("media")
+        .to_string();
+
+    #[cfg(feature = "desktop")]
+    let _ = app.emit("media-downloader-progress", serde_json::json!({ "percent": 100, "status": "Selesai!" }));
+
+    Ok(MediaDownloadOutput {
+        file_path: saved_path.to_string_lossy().to_string(),
+        filename,
+        size_bytes,
+        kind: mode,
+    })
+}

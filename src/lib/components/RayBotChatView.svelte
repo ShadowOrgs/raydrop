@@ -552,6 +552,115 @@
   const WAKE_TRIGGER_KEY = "raydrop_wake_trigger_name_v1";
   const WAKE_VERIFIED_FOR_KEY = "raydrop_wake_verified_for_v1";
   const WAKE_SILENCE_MS_KEY = "raydrop_wake_silence_ms_v1";
+  const RAYBOT_AI_VOICE_ENABLED_KEY = "raydrop_raybot_ai_voice_enabled_v1";
+  const RAYBOT_AI_VOICE_MODEL_KEY = "raydrop_raybot_ai_voice_model_v1";
+  const RAYBOT_AI_VOICE_PITCH_KEY = "raydrop_raybot_ai_voice_pitch_v1";
+
+  interface RaybotAiModelItem {
+    id: string;
+    name: string;
+    category: string;
+    format: string;
+    installed: boolean;
+  }
+  let raybotAiVoiceEnabled =
+    typeof localStorage !== "undefined" && localStorage.getItem(RAYBOT_AI_VOICE_ENABLED_KEY) === "true";
+  let raybotAiVoiceModelId =
+    (typeof localStorage !== "undefined" && localStorage.getItem(RAYBOT_AI_VOICE_MODEL_KEY)) || "";
+  let raybotAiVoicePitch = Number(
+    (typeof localStorage !== "undefined" && localStorage.getItem(RAYBOT_AI_VOICE_PITCH_KEY)) ?? "0",
+  ) || 0;
+  let raybotAiModels: RaybotAiModelItem[] = [];
+  let raybotAiRuntimeReady = false;
+  let raybotAiWarming = false;
+  let raybotAiReady = false;
+  let raybotAiError = "";
+
+  async function loadRaybotAiModels() {
+    try {
+      const st = await invoke<{ runtime_installed: boolean; models: RaybotAiModelItem[] }>("ai_voice_get_status");
+      raybotAiRuntimeReady = !!st?.runtime_installed;
+      raybotAiModels = (st?.models || []).filter((m) => m.format === "pth" && m.installed);
+      if (!raybotAiVoiceModelId && raybotAiModels.length > 0) {
+        const preferred =
+          raybotAiModels.find((m) => (personaGender === "male" ? m.category === "male" : m.category === "female")) ||
+          raybotAiModels[0];
+        raybotAiVoiceModelId = preferred.id;
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(RAYBOT_AI_VOICE_MODEL_KEY, raybotAiVoiceModelId);
+        }
+      }
+    } catch {}
+  }
+
+  function replayMessageVoice(msg: RaybotMessage) {
+    if (!msg?.content) return;
+    if (speakingMessageId === msg.id && $stopRayBotVoice) {
+      $stopRayBotVoice();
+      speakingMessageId = null;
+      return;
+    }
+    speakingMessageId = msg.id;
+    void speakWakeReply(msg.content, true);
+  }
+
+  async function syncRaybotAiWorker() {
+    if (!raybotAiVoiceEnabled || !heyRayTtsEnabled) {
+      raybotAiReady = false;
+      raybotAiWarming = false;
+      await invoke("ai_voice_tts_stop").catch(() => {});
+      return;
+    }
+    if (!raybotAiModels.length) {
+      await loadRaybotAiModels();
+    }
+    if (!raybotAiVoiceModelId) {
+      raybotAiError = "Belum ada model AI (.pth) terinstall di Soundboard -> AI Voices.";
+      raybotAiReady = false;
+      return;
+    }
+    raybotAiWarming = true;
+    raybotAiError = "";
+    try {
+      await invoke<string>("ai_voice_tts_warmup", { modelId: raybotAiVoiceModelId });
+      raybotAiReady = true;
+    } catch (e: any) {
+      raybotAiReady = false;
+      raybotAiError = String(e);
+    } finally {
+      raybotAiWarming = false;
+    }
+  }
+
+  function toggleRaybotAiVoice() {
+    raybotAiVoiceEnabled = !raybotAiVoiceEnabled;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(RAYBOT_AI_VOICE_ENABLED_KEY, String(raybotAiVoiceEnabled));
+    }
+    void syncRaybotAiWorker();
+  }
+
+  function handleRaybotAiModelChange(evOrId: Event | string) {
+    const newId =
+      typeof evOrId === "string"
+        ? evOrId
+        : (evOrId.currentTarget as HTMLSelectElement)?.value || "";
+    raybotAiVoiceModelId = newId;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(RAYBOT_AI_VOICE_MODEL_KEY, newId);
+    }
+    const picked = raybotAiModels.find((m) => m.id === newId);
+    if (picked) {
+      // Base Indonesian TTS is female-sounding; auto-suggest pitch when targeting male model
+      raybotAiVoicePitch = picked.category === "male" ? -5 : 0;
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(RAYBOT_AI_VOICE_PITCH_KEY, String(raybotAiVoicePitch));
+      }
+    }
+    if (raybotAiVoiceEnabled) {
+      void syncRaybotAiWorker();
+    }
+  }
 
   let heyRayEnabled =
     typeof localStorage !== "undefined" && localStorage.getItem(HEY_RAY_STORAGE_KEY) === "true";
@@ -782,6 +891,7 @@
   let activeUtterance: SpeechSynthesisUtterance | null = null;
   let ttsTimer: ReturnType<typeof setTimeout> | null = null;
   let ttsGeneration = 0;
+  let speakingMessageId: string | null = null;
 
   function releaseTtsAudio() {
     if (activeTtsAudio) {
@@ -799,6 +909,7 @@
 
   function stopAllTtsPlayback() {
     ttsGeneration += 1;
+    speakingMessageId = null;
     if (ttsTimer !== null) clearTimeout(ttsTimer);
     ttsTimer = null;
     stopRayBotVoice.set(null);
@@ -868,12 +979,17 @@
     }
   }
 
-  async function speakWakeReply(rawText: string) {
-    if (!heyRayTtsEnabled) return;
+  async function speakWakeReply(rawText: string, forcePlay = false) {
+    if (!heyRayTtsEnabled && !forcePlay) return;
     const clean = stripMarkdownForSpeech(rawText);
-    if (!clean) return;
+    if (!clean) {
+      speakingMessageId = null;
+      return;
+    }
 
+    const activeMsgId = forcePlay ? speakingMessageId : null;
     stopAllTtsPlayback();
+    speakingMessageId = activeMsgId;
     const generation = ttsGeneration;
     heyRayStatus = "speaking";
 
@@ -901,6 +1017,32 @@
     ttsTimer = setTimeout(() => finishSpeaking(false), 90_000);
 
     const idVoice = pickIndonesianVoice(personaGender);
+    if (raybotAiVoiceEnabled && raybotAiVoiceModelId) {
+      try {
+        const rawTtsUrl = await invoke<string>("tts_speak_indonesian", { text: clean });
+        if (generation !== ttsGeneration) return;
+        const convertedUrl = await invoke<string>("ai_voice_tts_convert", {
+          audioDataUrl: rawTtsUrl,
+          modelId: raybotAiVoiceModelId,
+          pitchShift: raybotAiVoicePitch,
+        });
+        if (generation !== ttsGeneration) return;
+        raybotAiReady = true;
+        const audio = new Audio(convertedUrl);
+        activeTtsAudio = audio;
+        audio.playbackRate = speechRate;
+        audio.onended = () => finishSpeaking(true);
+        await audio.play();
+        if (generation === ttsGeneration) audio.onerror = () => finishSpeaking(false);
+        return;
+      } catch (err) {
+        if (generation !== ttsGeneration) return;
+        releaseTtsAudio();
+        raybotAiError = String(err);
+        console.warn("[TTS] AI Voice RVC conversion failed, falling back to standard TTS:", err);
+      }
+    }
+
     if (!idVoice) {
       try {
         const audioDataUrl = await invoke<string>("tts_speak_indonesian", { text: clean });
@@ -1450,7 +1592,12 @@
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(HEY_RAY_TTS_KEY, String(heyRayTtsEnabled));
     }
-    if (!heyRayTtsEnabled) $stopRayBotVoice?.();
+    if (!heyRayTtsEnabled) {
+      $stopRayBotVoice?.();
+      void invoke("ai_voice_tts_stop").catch(() => {});
+    } else if (raybotAiVoiceEnabled) {
+      void syncRaybotAiWorker();
+    }
   }
 
   const QUICK_PROMPTS = [
@@ -1511,6 +1658,11 @@
     if (heyRayEnabled) {
       startHeyRayEngine();
     }
+    loadRaybotAiModels().then(() => {
+      if (raybotAiVoiceEnabled && heyRayTtsEnabled) {
+        void syncRaybotAiWorker();
+      }
+    });
     loadChatLlmOptions().then(async () => {
       try {
         const cfg = await raydropApi.getAiMcpConfig();
@@ -2278,6 +2430,26 @@
                 <option value={rate}>{rate}×</option>
               {/each}
             </select>
+            <button
+              type="button"
+              on:click={toggleRaybotAiVoice}
+              class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer {raybotAiVoiceEnabled
+                ? raybotAiWarming
+                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                  : raybotAiReady
+                    ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/50'
+                    : 'bg-rose-500/15 text-rose-200 border-rose-500/40'
+                : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:text-white'}"
+              title={raybotAiVoiceEnabled
+                ? raybotAiWarming
+                  ? "Memuat model AI Voice ke worker..."
+                  : raybotAiReady
+                    ? "AI Voice Reply aktif (keep-warm)"
+                    : raybotAiError || "AI Voice Reply aktif"
+                : "Aktifkan balasan suara AI (RVC)"}
+            >
+              <span>{raybotAiVoiceEnabled ? (raybotAiWarming ? "AI Loading..." : raybotAiReady ? "AI Voice" : "AI Voice (!)") : "AI Voice"}</span>
+            </button>
           {/if}
           {#if $stopRayBotVoice}
             <button
@@ -2518,6 +2690,24 @@
                   <span></span>
                 {/if}
                 <div class="flex items-center gap-2 shrink-0">
+                  {#if msg.role === "assistant" && msg.content}
+                    <button
+                      type="button"
+                      on:click={() => replayMessageVoice(msg)}
+                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border transition cursor-pointer {speakingMessageId === msg.id
+                        ? 'bg-indigo-500/25 border-indigo-400/50 text-indigo-200'
+                        : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700/80 text-slate-300 hover:text-white'}"
+                      title={speakingMessageId === msg.id ? "Stop suara" : "Putar ulang suara"}
+                    >
+                      {#if speakingMessageId === msg.id}
+                        <Square class="w-3 h-3" />
+                        <span>Stop</span>
+                      {:else}
+                        <Volume2 class="w-3 h-3" />
+                        <span>Dengar</span>
+                      {/if}
+                    </button>
+                  {/if}
                   {#if msg.content}
                     <button
                       type="button"
@@ -2920,6 +3110,69 @@
             {$stopRayBotVoice ? "Stop suara" : "Test TTS"}
           </button>
         </div>
+      </div>
+
+      <div class="p-3 rounded-xl bg-slate-950/70 border border-indigo-500/25 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <div class="text-[11px] font-bold text-indigo-200">AI Voice Reply (RVC Keep-Warm Worker)</div>
+            <div class="text-[10px] text-slate-400">
+              Pakai model AI dari Soundboard (Cewek / Cowok) &amp; keep-warm di GPU agar balasan cepat.
+            </div>
+          </div>
+          <button
+            type="button"
+            on:click={toggleRaybotAiVoice}
+            class="px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 {raybotAiVoiceEnabled
+              ? 'bg-indigo-500 text-white border-indigo-400'
+              : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'}"
+          >
+            {raybotAiVoiceEnabled ? (raybotAiWarming ? "Warming..." : raybotAiReady ? "Aktif (Warm)" : "Aktif") : "Nonaktif"}
+          </button>
+        </div>
+
+        {#if raybotAiModels.length > 0}
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <select
+              value={raybotAiVoiceModelId}
+              on:change={handleRaybotAiModelChange}
+              class="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white outline-none"
+            >
+              {#each raybotAiModels as m}
+                <option value={m.id}>
+                  [{m.category === "male" ? "Cowok" : "Cewek"}] {m.name}
+                </option>
+              {/each}
+            </select>
+            <div class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs">
+              <span class="text-slate-400 text-[10px] shrink-0">Pitch</span>
+              <input
+                type="number"
+                min="-12"
+                max="12"
+                step="1"
+                bind:value={raybotAiVoicePitch}
+                on:change={() => {
+                  if (typeof localStorage !== "undefined") {
+                    localStorage.setItem(RAYBOT_AI_VOICE_PITCH_KEY, String(raybotAiVoicePitch));
+                  }
+                }}
+                class="w-full bg-transparent text-indigo-300 font-mono text-xs outline-none text-right"
+              />
+              <span class="text-slate-500 text-[10px]">st</span>
+            </div>
+          </div>
+        {:else}
+          <div class="text-[11px] text-amber-300/90">
+            {raybotAiRuntimeReady
+              ? "Download model AI (.pth) Cewek/Cowok dulu di Soundboard -> Voice Changer -> AI Voices."
+              : "Siapkan AI Voice Runtime & download model di Soundboard -> Voice Changer -> AI Voices."}
+          </div>
+        {/if}
+
+        {#if raybotAiError}
+          <div class="text-[11px] text-rose-300">{raybotAiError}</div>
+        {/if}
       </div>
 
       <div class="space-y-1.5">

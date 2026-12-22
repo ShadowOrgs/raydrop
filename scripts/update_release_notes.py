@@ -102,17 +102,17 @@ if __name__ == "__main__":
         with open("package.json", encoding="utf-8") as package_file:
             tag = f"v{json.load(package_file)['version']}"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: Remote Desktop Stability & Windows Installer Fixes"
+    title = f"Raydrop {tag}: AI Voice Studio, TTS API & Universal Media Downloader"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: Remote Desktop Stability & Windows Installer Fixes</h2>
+<h2 align="center">Raydrop {tag}: AI Voice Studio, TTS API & Universal Media Downloader</h2>
 
 <p align="center">
-  <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, BitTorrent Swarm Engine & High-Speed Multi-Threaded Download Accelerator.</strong><br/>
-  Windows release.
+  <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, AI Voice Studio & Universal Media Downloader.</strong><br/>
+  Multi-platform release.
 </p>
 
 ---
@@ -127,9 +127,9 @@ if __name__ == "__main__":
 
 ### What's New
 
-- Improved remote-session lifecycle to avoid freezes when the host minimizes, maximizes, or closes the Raydrop window.
-- Restored remote keyboard and mouse input on the Windows lock screen, including PIN entry.
-- Improved Windows install, upgrade, and uninstall cleanup; the installer stops Raydrop processes and services and restarts the service after installation.
+- **AI Voice Studio & TTS API**: Text-to-Speech with local RVC AI voices (including new AI Male `Nanzhu`), Prompt Voice Design, Audio/Video-to-SRT transcription, Podcast & Dubbing, persistent Voice Gallery, and ElevenLabs-compatible HTTP TTS API (LAN & Tailscale).
+- **RayBot Voice Reply & Replay**: Keep-warm AI voice replies in RayBot Chat plus inline speaker replay buttons on chat bubbles.
+- **Universal Media Downloader**: Download Images, GIFs, MP4 Videos (with resolution picker), and MP3 Audio from Instagram, Pinterest, Facebook, TikTok, X, and YouTube with an interactive Preview Modal.
 """
     notes_path = Path(__file__).resolve().parent.parent / ".github" / "release-notes" / f"{tag}.md"
     if notes_path.is_file():

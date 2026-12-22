@@ -68,7 +68,8 @@ export type MainTab =
   | 'llmbridge'
   | 'whatsappbot'
   | 'devops'
-  | 'soundboard';
+  | 'soundboard'
+  | 'voicestudio';
 
 export const activeMainTab = writable<MainTab>('transfers');
 export const stopRayBotVoice = writable<(() => void) | null>(null);

@@ -932,6 +932,23 @@
     const unsubscribeDurations = soundPads.subscribe(probeDurations);
     refreshAudioDevices();
     window.addEventListener("keydown", handleShortcutRecordKeydown, true);
+    try {
+      const rawProf = localStorage.getItem("raydrop_vc_ai_profile_v1");
+      if (rawProf) {
+        const prof = JSON.parse(rawProf);
+        if (prof?.model_id) {
+          lastAiModelId = prof.model_id;
+          if (Number.isFinite(Number(prof.stability))) aiFilterRadius = Number(prof.stability);
+          if (Number.isFinite(Number(prof.protect))) aiProtect = Number(prof.protect);
+          if (Number.isFinite(Number(prof.rms_mix))) aiRmsMix = Number(prof.rms_mix);
+          if (Number.isFinite(Number(prof.noise_gate_db))) aiNoiseGateDb = Number(prof.noise_gate_db);
+          activeViewMode = "voicechanger";
+          vcEngineTab = "ai";
+          aiEngineNotice = `Profile "${prof.name}" dimuat dari Voice Studio. Klik Pakai untuk mengaktifkan.`;
+          localStorage.removeItem("raydrop_vc_ai_profile_v1");
+        }
+      }
+    } catch {}
     return () => {
       unsubscribeDurations();
       durationProbeAbort?.abort();

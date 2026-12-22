@@ -15,9 +15,15 @@
     Archive,
     Sliders,
     ExternalLink,
+    Download,
+    Globe,
+    X,
   } from "lucide-svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import { openWithLastDir } from "../utils/filePicker";
-  import { cliConvertFiles } from "../stores/state";
+  import { cliConvertFiles, cliQueuedFiles, activeMainTab } from "../stores/state";
+  import { addCustomSoundPad, activeSoundBoardId } from "../stores/soundboard";
   import {
     raydropApi,
     formatBytes,
@@ -30,7 +36,7 @@
     type MediaConvertResult,
   } from "../utils/tauri-ipc";
 
-  let mode: "convert" | "document" | "media" | "mobile_icons" = "convert";
+  let mode: "convert" | "document" | "media" | "mobile_icons" | "downloader" = "convert";
 
   // Convert / Resize / Compress state
   let selectedFiles: ImageMeta[] = [];
@@ -70,6 +76,142 @@
   let mediaProgressPercent = 0;
   let unlistenMediaProgress: (() => void) | null = null;
   let unlistenFfmpegStatus: (() => void) | null = null;
+
+  // Universal Social & YouTube Downloader state
+  interface MediaPreviewItem {
+    id: string;
+    kind: string;
+    title: string;
+    preview_url: string;
+    download_url: string;
+    ext: string;
+    resolution?: string | null;
+  }
+  interface MediaInspectResult {
+    platform: string;
+    source_url: string;
+    title: string;
+    author?: string | null;
+    thumbnail?: string | null;
+    duration_sec?: number | null;
+    supports_mp3: boolean;
+    video_qualities: string[];
+    items: MediaPreviewItem[];
+  }
+  interface MediaDownloadOutput {
+    file_path: string;
+    filename: string;
+    size_bytes: number;
+    kind: string;
+  }
+  let dlUrl = "";
+  let dlSaveDir = "";
+  let dlInspecting = false;
+  let dlDownloading = false;
+  let dlError = "";
+  let dlNotice = "";
+  let dlProgressPct = 0;
+  let dlInspect: MediaInspectResult | null = null;
+  let dlModalOpen = false;
+  let dlSelectedIdx = 0;
+  let dlMode: "image" | "gif" | "video" | "mp3" = "image";
+  let dlQuality = "Best";
+  let dlPreviewDataUrls: Record<string, string> = {};
+  let dlHistory: MediaDownloadOutput[] = [];
+
+  async function pickDlSaveDir() {
+    const picked = await openWithLastDir("downloader_dir", {
+      directory: true,
+      multiple: false,
+      title: "Pilih Folder Simpan Download",
+    });
+    if (typeof picked === "string") dlSaveDir = picked;
+  }
+
+  async function loadSafePreview(key: string, url: string) {
+    if (!url || dlPreviewDataUrls[key]) return;
+    try {
+      const dataUrl = await invoke<string>("media_downloader_fetch_preview_data_url", { url });
+      dlPreviewDataUrls = { ...dlPreviewDataUrls, [key]: dataUrl };
+    } catch {}
+  }
+
+  async function handleInspectDownloadUrl() {
+    if (!dlUrl.trim() || dlInspecting) return;
+    dlInspecting = true;
+    dlError = "";
+    dlNotice = "";
+    dlInspect = null;
+    dlPreviewDataUrls = {};
+    try {
+      const res = await invoke<MediaInspectResult>("media_downloader_inspect", { url: dlUrl.trim() });
+      dlInspect = res;
+      dlSelectedIdx = 0;
+      const first = res.items[0];
+      if (first?.kind === "gif") dlMode = "gif";
+      else if (first?.kind === "video" || res.platform === "youtube") dlMode = "video";
+      else dlMode = "image";
+      dlQuality = res.video_qualities[0] || "Best";
+      dlModalOpen = true;
+      for (const it of res.items) {
+        if (it.kind === "image" || it.kind === "gif") {
+          void loadSafePreview(it.id, it.preview_url);
+        }
+      }
+      if (res.thumbnail) {
+        void loadSafePreview("thumb", res.thumbnail);
+      }
+    } catch (e: any) {
+      dlError = String(e);
+    } finally {
+      dlInspecting = false;
+    }
+  }
+
+  async function handleConfirmDownload() {
+    if (!dlInspect || dlDownloading) return;
+    dlDownloading = true;
+    dlError = "";
+    dlProgressPct = 0;
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<{ percent: number; status: string }>("media-downloader-progress", (ev) => {
+        if (ev.payload?.percent !== undefined) dlProgressPct = ev.payload.percent;
+      });
+      const item = dlInspect.items[dlSelectedIdx] || dlInspect.items[0];
+      const out = await invoke<MediaDownloadOutput>("media_downloader_download", {
+        url: dlInspect.source_url,
+        directUrl: dlMode === "mp3" ? null : item?.download_url || null,
+        mode: dlMode,
+        quality: dlMode === "video" ? dlQuality : null,
+        saveDir: dlSaveDir.trim() || null,
+        filenameHint: item?.title || dlInspect.title,
+      });
+      dlHistory = [out, ...dlHistory.slice(0, 14)];
+      dlNotice = `Berhasil diunduh: ${out.filename} (${formatBytes(out.size_bytes)})`;
+      dlModalOpen = false;
+    } catch (e: any) {
+      dlError = String(e);
+    } finally {
+      if (unlisten) unlisten();
+      dlDownloading = false;
+    }
+  }
+
+  function sendDlToTransfer(filePath: string) {
+    cliQueuedFiles.update((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));
+    activeMainTab.set("transfers");
+  }
+
+  async function sendDlMp3ToSoundboard(item: MediaDownloadOutput) {
+    try {
+      const res = await invoke<string>("ai_voice_gallery_read_data_url", { filePath: item.file_path });
+      addCustomSoundPad(item.filename, res, $activeSoundBoardId, "cyan");
+      dlNotice = `"${item.filename}" ditambahkan ke Soundboard!`;
+    } catch (e) {
+      dlError = String(e);
+    }
+  }
 
   onMount(async () => {
     try {
@@ -421,6 +563,17 @@
       >
         <Smartphone class="w-3.5 h-3.5" />
         <span>Mobile Icon Pack (ZIP)</span>
+      </button>
+      <button
+        type="button"
+        on:click={() => (mode = "downloader")}
+        class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer {mode ===
+        'downloader'
+          ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50'
+          : 'text-slate-400 hover:text-slate-200'}"
+      >
+        <Download class="w-3.5 h-3.5" />
+        <span>Downloader (IG / Pinterest / YT)</span>
       </button>
     </div>
   </div>
@@ -1196,5 +1349,249 @@
         </button>
       </div>
     </div>
+  {:else if mode === "downloader"}
+    <div class="space-y-4">
+      <div class="bg-slate-900/80 border border-indigo-500/30 rounded-2xl p-4 sm:p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+              <Globe class="w-4 h-4 text-indigo-400" />
+              <span>Universal Media Downloader (Image, GIF, Video &amp; YouTube MP3)</span>
+            </h3>
+            <p class="text-[11px] text-slate-400 mt-0.5">
+              Tempel link Instagram, Pinterest, Facebook, TikTok, X, atau YouTube — preview dulu di popup modal sebelum download.
+            </p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+          <input
+            type="url"
+            bind:value={dlUrl}
+            on:keydown={(e) => e.key === "Enter" && handleInspectDownloadUrl()}
+            placeholder="https://www.instagram.com/p/... atau https://id.pinterest.com/pin/... atau link YouTube..."
+            class="flex-1 min-w-[240px] px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-indigo-400"
+          />
+          <button
+            type="button"
+            disabled={dlInspecting || !dlUrl.trim()}
+            on:click={handleInspectDownloadUrl}
+            class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download class="w-3.5 h-3.5" />
+            <span>{dlInspecting ? "Mengambil Preview..." : "Preview & Download"}</span>
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <input
+            type="text"
+            readonly
+            value={dlSaveDir}
+            placeholder="Folder simpan: Default (Downloads)"
+            class="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-300"
+          />
+          <button
+            type="button"
+            on:click={pickDlSaveDir}
+            class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
+          >
+            <FolderOpen class="w-3.5 h-3.5" />
+            <span>Pilih Folder</span>
+          </button>
+        </div>
+
+        {#if dlNotice}
+          <div class="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+            {dlNotice}
+          </div>
+        {/if}
+        {#if dlError}
+          <div class="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+            {dlError}
+          </div>
+        {/if}
+      </div>
+
+      {#if dlHistory.length > 0}
+        <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 space-y-2.5">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400">Riwayat Download</h4>
+          <div class="space-y-2">
+            {#each dlHistory as item}
+              <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-white/[0.06]">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold text-white truncate">{item.filename}</div>
+                  <div class="text-[10px] text-slate-400 truncate">{item.file_path} • {formatBytes(item.size_bytes)}</div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  {#if item.kind === "mp3"}
+                    <button
+                      type="button"
+                      on:click={() => sendDlMp3ToSoundboard(item)}
+                      class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-pink-300 cursor-pointer"
+                    >
+                      Ke Soundboard
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    on:click={() => sendDlToTransfer(item.file_path)}
+                    class="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-[11px] text-indigo-200 border border-indigo-500/40 cursor-pointer"
+                  >
+                    Share
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+    </div>
   {/if}
 </div>
+
+{#if dlModalOpen && dlInspect}
+  {@const activeItem = dlInspect.items[dlSelectedIdx] || dlInspect.items[0]}
+  <!-- svelte-ignore a11y-click-events-have-key-events -->
+  <!-- svelte-ignore a11y-no-static-element-interactions -->
+  <div
+    class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"
+    on:click|self={() => !dlDownloading && (dlModalOpen = false)}
+  >
+    <div class="w-full max-w-xl rounded-2xl bg-slate-900 border border-indigo-500/40 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-indigo-500/20 text-indigo-300">
+              {dlInspect.platform}
+            </span>
+            <h3 class="text-sm font-bold text-white truncate">{dlInspect.title}</h3>
+          </div>
+          {#if dlInspect.author || dlInspect.duration_sec}
+            <div class="text-[11px] text-slate-400 mt-0.5">
+              {dlInspect.author || ""} {dlInspect.duration_sec ? `• ${Math.round(dlInspect.duration_sec)}s` : ""}
+            </div>
+          {/if}
+        </div>
+        <button
+          type="button"
+          disabled={dlDownloading}
+          on:click={() => (dlModalOpen = false)}
+          class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+        >
+          <X class="w-4 h-4" />
+        </button>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-4">
+        {#if activeItem}
+          <div class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden flex items-center justify-center max-h-80">
+            {#if activeItem.kind === "image" || activeItem.kind === "gif"}
+              <img
+                src={dlPreviewDataUrls[activeItem.id] || activeItem.preview_url}
+                alt={activeItem.title}
+                class="max-h-80 object-contain"
+              />
+            {:else if dlPreviewDataUrls["thumb"] || dlInspect.thumbnail}
+              <img
+                src={dlPreviewDataUrls["thumb"] || dlInspect.thumbnail || ""}
+                alt={dlInspect.title}
+                class="max-h-72 object-contain"
+              />
+            {:else}
+              <div class="p-8 text-xs text-slate-400">Preview siap diunduh ({activeItem.ext.toUpperCase()})</div>
+            {/if}
+          </div>
+        {/if}
+
+        {#if dlInspect.items.length > 1}
+          <div class="flex items-center gap-2 overflow-x-auto pb-1">
+            {#each dlInspect.items as it, idx}
+              <button
+                type="button"
+                on:click={() => {
+                  dlSelectedIdx = idx;
+                  dlMode = it.kind === "gif" ? "gif" : it.kind === "video" ? "video" : "image";
+                }}
+                class="w-14 h-14 rounded-lg border overflow-hidden shrink-0 cursor-pointer {dlSelectedIdx === idx
+                  ? 'border-indigo-400 ring-2 ring-indigo-500/40'
+                  : 'border-slate-700 opacity-70 hover:opacity-100'}"
+              >
+                <img
+                  src={dlPreviewDataUrls[it.id] || it.preview_url}
+                  alt={it.id}
+                  class="w-full h-full object-cover"
+                />
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[10px] font-semibold text-slate-400 uppercase mb-1">Format Download</label>
+            <select
+              bind:value={dlMode}
+              class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+            >
+              {#if activeItem?.kind === "image"}
+                <option value="image">Image ({activeItem.ext.toUpperCase()})</option>
+              {:else if activeItem?.kind === "gif"}
+                <option value="gif">GIF Animation</option>
+              {:else}
+                <option value="video">Video (MP4)</option>
+                {#if dlInspect.supports_mp3}
+                  <option value="mp3">Audio Only (MP3)</option>
+                {/if}
+              {/if}
+            </select>
+          </div>
+          {#if dlMode === "video" && dlInspect.video_qualities.length > 0}
+            <div>
+              <label class="block text-[10px] font-semibold text-slate-400 uppercase mb-1">Resolusi Video</label>
+              <select
+                bind:value={dlQuality}
+                class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+              >
+                {#each dlInspect.video_qualities as q}
+                  <option value={q}>{q}</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+        </div>
+
+        {#if dlError}
+          <div class="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+            {dlError}
+          </div>
+        {/if}
+      </div>
+
+      <div class="px-5 py-3.5 border-t border-slate-800 flex items-center justify-between gap-3">
+        <span class="text-[11px] text-slate-400">
+          {dlDownloading ? `Mengunduh... ${dlProgressPct}%` : `Tipe: ${dlMode.toUpperCase()}`}
+        </span>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={dlDownloading}
+            on:click={() => (dlModalOpen = false)}
+            class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            disabled={dlDownloading}
+            on:click={handleConfirmDownload}
+            class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download class="w-3.5 h-3.5" />
+            <span>{dlDownloading ? `Downloading ${dlProgressPct}%...` : "Download Sekarang"}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}

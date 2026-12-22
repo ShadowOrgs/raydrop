@@ -11,6 +11,14 @@ use tauri::Emitter;
 static SIDECAR_PROC: Mutex<Option<Child>> = Mutex::new(None);
 static ACTIVE_MODEL_ID: Mutex<Option<String>> = Mutex::new(None);
 
+struct TtsWorkerState {
+    model_id: String,
+    child: Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+static TTS_WORKER: Mutex<Option<TtsWorkerState>> = Mutex::new(None);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiVoiceModelEntry {
     pub id: String,
@@ -366,6 +374,21 @@ fn curated_open_models() -> Vec<AiVoiceModelEntry> {
             download_url: Some("https://huggingface.co/wok000/vcclient_model/resolve/main/rvc/kikoto_mahiro_48k_256/kikoto_mahiro.pth".to_string()),
             size_mb: Some(53),
             installed: models_dir().join("kikoto_mahiro48k.pth").exists(),
+            is_custom: false,
+        },
+        AiVoiceModelEntry {
+            id: "ai_nanzhu_male".to_string(),
+            name: "Nanzhu (AI Male)".to_string(),
+            subtitle: "Suara cowok hangat, natural & jelas (RVC v2)".to_string(),
+            category: "male".to_string(),
+            format: "pth".to_string(),
+            license: "Open Voice (Richopera)".to_string(),
+            recommended_pitch: -2,
+            model_path: models_dir().join("nanzhu_200e_77800s.pth").to_string_lossy().to_string(),
+            index_path: None,
+            download_url: Some("https://huggingface.co/Richopera/nanpiao-rvc-v2/resolve/main/nanzhu_200e_77800s.pth".to_string()),
+            size_mb: Some(53),
+            installed: models_dir().join("nanzhu_200e_77800s.pth").exists(),
             is_custom: false,
         },
     ]
@@ -1269,4 +1292,705 @@ pub async fn ai_voice_start_sidecar(
     }
 
     Ok(format!("AI Voice Engine aktif ({} • {})", model.name, provider.to_uppercase()))
+}
+
+fn write_tts_worker_script(r_dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(r_dir).map_err(|e| e.to_string())?;
+    let worker_script = r_dir.join("ai_voice_tts_worker.py");
+    let script_content = r#"#!/usr/bin/env python3
+"""
+Raydrop Keep-Warm RVC TTS Worker.
+Keeps RVC + HuBERT + RMVPE loaded in GPU/CPU memory and converts TTS audio chunks via stdin/stdout JSON lines.
+"""
+import argparse
+import base64
+import io
+import json
+import sys
+
+def detect_rvc_version(torch, model_path):
+    try:
+        ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
+        ver = ckpt.get("version")
+        if ver in ("v1", "v2"):
+            return ver
+        emb = ckpt.get("weight", {}).get("enc_p.emb_phone.weight")
+        if emb is not None and len(emb.shape) == 2 and emb.shape[1] == 768:
+            return "v2"
+    except Exception:
+        pass
+    return "v1"
+
+def decode_audio_16k(av, np, raw_bytes):
+    buf = io.BytesIO(raw_bytes)
+    container = av.open(buf)
+    resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+    chunks = []
+    for packet in container.demux(audio=0):
+        for frame in packet.decode():
+            for rf in resampler.resample(frame):
+                chunks.append(rf.to_ndarray().reshape(-1))
+    for rf in resampler.resample(None):
+        chunks.append(rf.to_ndarray().reshape(-1))
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32)
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--provider", default="directml")
+    args = parser.parse_args()
+
+    import av
+    import numpy as np
+    import soundfile as sf
+    import torch
+    from rvc_python.infer import RVCInference
+    from rvc_python.modules.vc.modules import load_hubert
+
+    orig_load = torch.load
+    def patched_load(*a, **kw):
+        kw.setdefault("weights_only", False)
+        d = orig_load(*a, **kw)
+        if isinstance(d, dict) and "config" in d and isinstance(d["config"], list) and len(d["config"]) == 19:
+            d["config"] = d["config"][:-2] + [d["config"][-1]]
+        return d
+    torch.load = patched_load
+
+    device = "cuda:0" if args.provider == "cuda" and torch.cuda.is_available() else "cpu:0"
+    ver = detect_rvc_version(torch, args.model)
+    rvc = RVCInference(device=device)
+    rvc.load_model(args.model, version=ver)
+    rvc.set_params(f0up_key=0, f0method="rmvpe")
+    if rvc.vc.hubert_model is None:
+        rvc.vc.hubert_model = load_hubert(rvc.vc.config, rvc.vc.lib_dir)
+
+    out_sr = int(rvc.vc.tgt_sr) if getattr(rvc.vc, "tgt_sr", 0) else 48000
+
+    # Warmup RMVPE + CUDA kernels once
+    try:
+        warm = np.zeros(8000, dtype=np.float32)
+        rvc.vc.pipeline.pipeline(
+            rvc.vc.hubert_model, rvc.vc.net_g, 0, warm, "", [0, 0, 0],
+            0, "rmvpe", "", 0.0, rvc.vc.if_f0, 5,
+            out_sr, 0, 0.15, rvc.vc.version, 0.45, ""
+        )
+    except Exception:
+        pass
+
+    print(f"READY ver={ver} device={device} sr={out_sr}", flush=True)
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            raw = base64.b64decode(req["audio_b64"])
+            pitch = int(req.get("pitch", 0))
+            filter_radius = int(req.get("filter_radius", 5))
+            protect = float(req.get("protect", 0.45))
+            rms_mix = float(req.get("rms_mix", 0.15))
+
+            audio = decode_audio_16k(av, np, raw)
+            if len(audio) == 0:
+                print(json.dumps({"ok": False, "error": "Empty audio"}), flush=True)
+                continue
+            peak = float(np.abs(audio).max()) / 0.95
+            if peak > 1.0:
+                audio = audio / peak
+
+            y = rvc.vc.pipeline.pipeline(
+                rvc.vc.hubert_model, rvc.vc.net_g, 0, audio, "", [0, 0, 0],
+                pitch, "rmvpe", "", 0.0, rvc.vc.if_f0, filter_radius,
+                out_sr, 0, rms_mix, rvc.vc.version, protect, ""
+            )
+            yf = y.astype(np.float32) / 32768.0 if y.dtype == np.int16 else y.astype(np.float32)
+            if len(yf) > 3:
+                yf[1:-1] = 0.12 * yf[:-2] + 0.76 * yf[1:-1] + 0.12 * yf[2:]
+            out_buf = io.BytesIO()
+            sf.write(out_buf, np.clip(yf, -1.0, 1.0), out_sr, format="WAV", subtype="PCM_16")
+            out_b64 = base64.b64encode(out_buf.getvalue()).decode("ascii")
+            print(json.dumps({"ok": True, "audio_b64": out_b64}), flush=True)
+        except Exception as e:
+            print(json.dumps({"ok": False, "error": str(e)}), flush=True)
+
+if __name__ == "__main__":
+    main()
+"#;
+    std::fs::write(&worker_script, script_content).map_err(|e| e.to_string())?;
+    Ok(worker_script)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_tts_stop() -> Result<(), String> {
+    if let Ok(mut guard) = TTS_WORKER.lock() {
+        if let Some(mut w) = guard.take() {
+            let _ = w.child.kill();
+            let _ = w.child.wait();
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_tts_warmup(model_id: String) -> Result<String, String> {
+    // Fast check if already warm with this model
+    {
+        if let Ok(mut guard) = TTS_WORKER.lock() {
+            if let Some(w) = guard.as_mut() {
+                if w.model_id == model_id {
+                    if let Ok(None) = w.child.try_wait() {
+                        return Ok("AI Voice TTS worker sudah siap (keep-warm).".to_string());
+                    }
+                }
+                if let Some(mut old) = guard.take() {
+                    let _ = old.child.kill();
+                    let _ = old.child.wait();
+                }
+            }
+        }
+    }
+
+    let mut all = curated_open_models();
+    all.extend(load_custom_models());
+    let model = all
+        .into_iter()
+        .find(|m| m.id == model_id)
+        .ok_or_else(|| "Model AI Voice tidak ditemukan.".to_string())?;
+
+    if model.format != "pth" {
+        return Err("AI Voice TTS hanya mendukung model RVC (.pth).".to_string());
+    }
+    if !Path::new(&model.model_path).exists() {
+        return Err(format!("Model '{}' belum di-download.", model.name));
+    }
+
+    let v_py = venv_python_path();
+    if !v_py.is_file() {
+        return Err("AI Voice Runtime belum disiapkan. Buka Soundboard -> AI Voices -> Setup AI Runtime terlebih dahulu.".to_string());
+    }
+
+    let r_dir = runtime_dir();
+    let worker_script = write_tts_worker_script(&r_dir)?;
+    let (provider, _) = detect_gpu_info();
+    let py_exe = v_py.to_string_lossy().to_string();
+    let model_path = model.model_path.clone();
+    let m_id = model.id.clone();
+    let m_name = model.name.clone();
+
+    let worker = tokio::task::spawn_blocking(move || -> Result<TtsWorkerState, String> {
+        use std::io::{BufRead, BufReader};
+        let mut cmd = Command::new(&py_exe);
+        cmd.current_dir(&r_dir)
+            .args([
+                worker_script.to_string_lossy().as_ref(),
+                "--model",
+                &model_path,
+                "--provider",
+                &provider,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Gagal menjalankan TTS AI Worker: {}", e))?;
+        let stdin = child.stdin.take().ok_or("No stdin")?;
+        let stdout = child.stdout.take().ok_or("No stdout")?;
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let start = std::time::Instant::now();
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+            if n == 0 {
+                let mut err_msg = String::new();
+                if let Some(mut se) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = se.read_to_string(&mut err_msg);
+                }
+                let _ = child.kill();
+                return Err(format!(
+                    "TTS AI Worker berhenti sebelum siap: {}",
+                    err_msg.lines().last().unwrap_or(err_msg.trim())
+                ));
+            }
+            if line.trim().starts_with("READY ") {
+                break;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(90) {
+                let _ = child.kill();
+                return Err("Timeout warmup TTS AI Worker.".to_string());
+            }
+        }
+        Ok(TtsWorkerState {
+            model_id: m_id,
+            child,
+            stdin,
+            stdout: reader,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Ok(mut guard) = TTS_WORKER.lock() {
+        *guard = Some(worker);
+    }
+    Ok(format!("AI Voice TTS aktif & siap ({})", m_name))
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_tts_convert(
+    audio_data_url: String,
+    model_id: String,
+    pitch_shift: Option<i32>,
+) -> Result<String, String> {
+    ai_voice_tts_convert_with_params(audio_data_url, model_id, pitch_shift, None, None, None).await
+}
+
+pub async fn ai_voice_tts_convert_with_params(
+    audio_data_url: String,
+    model_id: String,
+    pitch_shift: Option<i32>,
+    filter_radius: Option<i32>,
+    protect: Option<f32>,
+    rms_mix: Option<f32>,
+) -> Result<String, String> {
+    ai_voice_tts_warmup(model_id.clone()).await?;
+
+    let b64_raw = audio_data_url
+        .split_once("base64,")
+        .map(|(_, b)| b.trim())
+        .unwrap_or_else(|| audio_data_url.trim())
+        .to_string();
+
+    let pitch = pitch_shift.unwrap_or(0);
+    let f_rad = filter_radius.unwrap_or(5).clamp(1, 7);
+    let prot = protect.unwrap_or(0.45).clamp(0.05, 0.5);
+    let rms = rms_mix.unwrap_or(0.15).clamp(0.0, 1.0);
+    let payload = serde_json::json!({
+        "audio_b64": b64_raw,
+        "pitch": pitch,
+        "filter_radius": f_rad,
+        "protect": prot,
+        "rms_mix": rms,
+    })
+    .to_string();
+
+    let out_b64 = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        use std::io::BufRead;
+        let mut guard = TTS_WORKER.lock().map_err(|e| e.to_string())?;
+        let w = guard
+            .as_mut()
+            .ok_or_else(|| "TTS AI Worker tidak aktif.".to_string())?;
+        w.stdin
+            .write_all(payload.as_bytes())
+            .and_then(|_| w.stdin.write_all(b"\n"))
+            .and_then(|_| w.stdin.flush())
+            .map_err(|e| format!("Gagal mengirim audio ke TTS worker: {}", e))?;
+
+        let mut resp_line = String::new();
+        let n = w
+            .stdout
+            .read_line(&mut resp_line)
+            .map_err(|e| format!("Gagal membaca respon TTS worker: {}", e))?;
+        if n == 0 {
+            return Err("TTS AI Worker terputus.".to_string());
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(resp_line.trim()).map_err(|e| e.to_string())?;
+        if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+            v.get("audio_b64")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .ok_or_else(|| "Respon audio_b64 kosong.".to_string())
+        } else {
+            Err(v
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("Gagal konversi TTS AI")
+                .to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    Ok(format!("data:audio/wav;base64,{}", out_b64))
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_tts_convert_studio(
+    audio_data_url: String,
+    model_id: String,
+    pitch_shift: Option<i32>,
+    filter_radius: Option<i32>,
+    protect: Option<f32>,
+    rms_mix: Option<f32>,
+) -> Result<String, String> {
+    ai_voice_tts_convert_with_params(
+        audio_data_url,
+        model_id,
+        pitch_shift,
+        filter_radius,
+        protect,
+        rms_mix,
+    )
+    .await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_dub_media_file(
+    media_path: String,
+    model_id: String,
+    pitch_shift: Option<i32>,
+    filter_radius: Option<i32>,
+    protect: Option<f32>,
+    rms_mix: Option<f32>,
+) -> Result<String, String> {
+    use base64::Engine as _;
+    let bytes = std::fs::read(&media_path).map_err(|e| format!("Gagal membaca file media: {e}"))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    ai_voice_tts_convert_with_params(
+        format!("data:application/octet-stream;base64,{}", b64),
+        model_id,
+        pitch_shift,
+        filter_radius,
+        protect,
+        rms_mix,
+    )
+    .await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_transcribe_to_srt(
+    state: crate::runtime::State<'_, std::sync::Arc<crate::state::AppState>>,
+    media_path: String,
+    language: Option<String>,
+) -> Result<String, String> {
+    let src = PathBuf::from(media_path.trim());
+    if !src.is_file() {
+        return Err("File audio/video tidak ditemukan.".to_string());
+    }
+    let v_py = venv_python_path();
+    if !v_py.is_file() {
+        return Err("AI Voice Runtime belum disiapkan (butuh PyAV untuk ekstrak audio dari video/mp3).".to_string());
+    }
+
+    let tmp_wav = std::env::temp_dir().join(format!("raydrop_srt_{}.wav", uuid::Uuid::new_v4().simple()));
+    let src_str = src.to_string_lossy().to_string();
+    let wav_str = tmp_wav.to_string_lossy().to_string();
+    let py_exe = v_py.to_string_lossy().to_string();
+
+    let extract_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let script = r#"import sys, av, numpy as np, soundfile as sf
+src, dst = sys.argv[1], sys.argv[2]
+c = av.open(src)
+r = av.AudioResampler(format='flt', layout='mono', rate=16000)
+chunks = []
+for pkt in c.demux(audio=0):
+    for fr in pkt.decode():
+        for rf in r.resample(fr):
+            chunks.append(rf.to_ndarray().reshape(-1))
+for rf in r.resample(None):
+    chunks.append(rf.to_ndarray().reshape(-1))
+if not chunks:
+    raise RuntimeError('Tidak ada track audio di file ini')
+sf.write(dst, np.concatenate(chunks), 16000, format='WAV', subtype='PCM_16')
+"#;
+        let mut cmd = Command::new(&py_exe);
+        cmd.args(["-c", script, &src_str, &wav_str]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let out = cmd.output().map_err(|e| format!("Gagal menjalankan ekstraktor PyAV: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("Gagal ekstrak audio: {}", err.lines().last().unwrap_or(err.trim())));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Err(e) = extract_res {
+        let _ = std::fs::remove_file(&tmp_wav);
+        return Err(e);
+    }
+
+    let cfg = crate::ai_agent::load_ai_mcp_config(&state.db);
+    let res = if !cfg.llm_api_key.trim().is_empty() && !cfg.llm_base_url.trim().is_empty() {
+        crate::ai_agent::transcribe_audio_to_srt(
+            &cfg,
+            tmp_wav.to_string_lossy().as_ref(),
+            language.as_deref(),
+        )
+        .await
+    } else {
+        let wav_path_off = tmp_wav.to_string_lossy().to_string();
+        let py_exe_off = venv_python_path().to_string_lossy().to_string();
+        let lang_off = language.unwrap_or_else(|| "auto".to_string());
+        let uv_cmd = if local_uv_path().is_file() {
+            local_uv_path().to_string_lossy().to_string()
+        } else {
+            "uv".to_string()
+        };
+        tokio::task::spawn_blocking(move || -> Result<String, String> {
+            // Ensure faster-whisper is installed in isolated venv
+            let mut chk = Command::new(&py_exe_off);
+            chk.args(["-c", "import faster_whisper"]);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                chk.creation_flags(0x08000000);
+            }
+            if !chk.output().map(|o| o.status.success()).unwrap_or(false) {
+                let mut inst = Command::new(&uv_cmd);
+                inst.args([
+                    "pip",
+                    "install",
+                    "--no-cache",
+                    "--python",
+                    &py_exe_off,
+                    "--link-mode",
+                    "copy",
+                    "faster-whisper",
+                ]);
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    inst.creation_flags(0x08000000);
+                }
+                let out = inst.output().map_err(|e| format!("Gagal install faster-whisper: {e}"))?;
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    return Err(format!("Gagal install faster-whisper: {}", err.lines().last().unwrap_or(err.trim())));
+                }
+            }
+
+            let script = r#"import sys
+from faster_whisper import WhisperModel
+wav_path, lang = sys.argv[1], sys.argv[2]
+def fmt_ts(sec):
+    ms = int(round(sec * 1000))
+    h, rem = divmod(ms, 3600000)
+    m, rem = divmod(rem, 60000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+try:
+    model = WhisperModel("small", device="auto", compute_type="int8")
+except Exception:
+    model = WhisperModel("small", device="cpu", compute_type="int8")
+kw = {} if lang == "auto" else {"language": lang}
+segments, _ = model.transcribe(wav_path, **kw)
+lines = []
+for i, seg in enumerate(segments, 1):
+    lines.append(f"{i}\n{fmt_ts(seg.start)} --> {fmt_ts(seg.end)}\n{seg.text.strip()}\n")
+print("\n".join(lines))
+"#;
+            let mut run = Command::new(&py_exe_off);
+            run.args(["-c", script, &wav_path_off, &lang_off]);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                run.creation_flags(0x08000000);
+            }
+            let out = run.output().map_err(|e| format!("Gagal menjalankan faster-whisper: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(format!("Gagal transkripsi offline: {}", err.lines().last().unwrap_or(err.trim())));
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
+    let _ = std::fs::remove_file(&tmp_wav);
+    res
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_design_from_prompt(
+    state: crate::runtime::State<'_, std::sync::Arc<crate::state::AppState>>,
+    prompt: String,
+) -> Result<String, String> {
+    let cfg = crate::ai_agent::load_ai_mcp_config(&state.db);
+    let mut all = curated_open_models();
+    all.extend(load_custom_models());
+    let summary = all
+        .iter()
+        .map(|m| format!("- id: {}, name: {}, gender: {}, installed: {}", m.id, m.name, m.category, m.installed))
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::ai_agent::generate_voice_design_json(&cfg, &prompt, &summary).await
+}
+
+pub fn shutdown_all() {
+    if let Ok(mut guard) = SIDECAR_PROC.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    if let Ok(mut act) = ACTIVE_MODEL_ID.lock() {
+        *act = None;
+    }
+    if let Ok(mut guard) = TTS_WORKER.lock() {
+        if let Some(mut w) = guard.take() {
+            let _ = w.child.kill();
+            let _ = w.child.wait();
+        }
+    }
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_write_binary_file(path: String, data_url: String) -> Result<(), String> {
+    use base64::Engine as _;
+    let b64 = data_url
+        .split_once("base64,")
+        .map(|(_, b)| b.trim())
+        .unwrap_or_else(|| data_url.trim());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| format!("Gagal decode file audio: {e}"))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("Gagal menulis file: {e}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceGalleryItem {
+    pub id: String,
+    pub kind: String, // "tts" | "podcast" | "dubbing" | "srt"
+    pub title: String,
+    pub profile_name: String,
+    pub file_path: String,
+    pub created_at: u64,
+}
+
+fn gallery_dir() -> PathBuf {
+    ai_voice_root().join("gallery")
+}
+
+fn gallery_manifest_path() -> PathBuf {
+    gallery_dir().join("gallery.json")
+}
+
+fn load_gallery_items() -> Vec<VoiceGalleryItem> {
+    let p = gallery_manifest_path();
+    let Ok(raw) = std::fs::read_to_string(&p) else {
+        return Vec::new();
+    };
+    let mut list: Vec<VoiceGalleryItem> = serde_json::from_str(&raw).unwrap_or_default();
+    list.retain(|item| Path::new(&item.file_path).is_file());
+    list
+}
+
+fn save_gallery_items(items: &[VoiceGalleryItem]) -> Result<(), String> {
+    let dir = gallery_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    std::fs::write(gallery_manifest_path(), json).map_err(|e| e.to_string())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_gallery_list() -> Result<Vec<VoiceGalleryItem>, String> {
+    Ok(load_gallery_items())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_gallery_save(
+    kind: String,
+    title: String,
+    profile_name: String,
+    content_or_data_url: String,
+) -> Result<VoiceGalleryItem, String> {
+    use base64::Engine as _;
+    let dir = gallery_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let id = format!("vg_{}", now_ms);
+    let is_srt = kind.eq_ignore_ascii_case("srt");
+    let ext = if is_srt { "srt" } else { "wav" };
+    let file_path = dir.join(format!("{}_{}.{}", kind, now_ms, ext));
+
+    if is_srt {
+        std::fs::write(&file_path, content_or_data_url.as_bytes()).map_err(|e| e.to_string())?;
+    } else {
+        let b64 = content_or_data_url
+            .split_once("base64,")
+            .map(|(_, b)| b.trim())
+            .unwrap_or_else(|| content_or_data_url.trim());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("Gagal decode audio gallery: {e}"))?;
+        std::fs::write(&file_path, bytes).map_err(|e| e.to_string())?;
+    }
+
+    let item = VoiceGalleryItem {
+        id,
+        kind,
+        title: if title.trim().is_empty() {
+            format!("Voice Output {}", now_ms)
+        } else {
+            title.trim().chars().take(80).collect()
+        },
+        profile_name,
+        file_path: file_path.to_string_lossy().to_string(),
+        created_at: now_ms,
+    };
+
+    let mut list = load_gallery_items();
+    list.insert(0, item.clone());
+    if list.len() > 100 {
+        for removed in list.drain(100..) {
+            let _ = std::fs::remove_file(removed.file_path);
+        }
+    }
+    save_gallery_items(&list)?;
+    Ok(item)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_gallery_delete(id: String) -> Result<(), String> {
+    let mut list = load_gallery_items();
+    if let Some(pos) = list.iter().position(|x| x.id == id) {
+        let removed = list.remove(pos);
+        let _ = std::fs::remove_file(removed.file_path);
+        save_gallery_items(&list)?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_gallery_read_data_url(file_path: String) -> Result<String, String> {
+    use base64::Engine as _;
+    let p = Path::new(&file_path);
+    if !p.is_file() {
+        return Err("File gallery tidak ditemukan.".to_string());
+    }
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "srt" || ext == "json" {
+        return std::fs::read_to_string(p).map_err(|e| e.to_string());
+    }
+    let mime = match ext.as_str() {
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        _ => "audio/wav",
+    };
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{};base64,{}", mime, b64))
 }

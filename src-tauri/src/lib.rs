@@ -42,6 +42,8 @@ pub mod remote_portable;
 #[cfg(feature = "desktop")]
 pub mod soundboard;
 pub mod ai_voice_engine;
+pub mod media_downloader;
+pub mod voice_api;
 pub mod runtime;
 pub mod skills;
 pub mod ssh_manager;
@@ -1106,6 +1108,26 @@ pub fn run() {
             ai_voice_engine::ai_voice_delete_model,
             ai_voice_engine::ai_voice_start_sidecar,
             ai_voice_engine::ai_voice_stop_sidecar,
+            ai_voice_engine::ai_voice_tts_warmup,
+            ai_voice_engine::ai_voice_tts_convert,
+            ai_voice_engine::ai_voice_tts_convert_studio,
+            ai_voice_engine::ai_voice_tts_stop,
+            ai_voice_engine::ai_voice_dub_media_file,
+            ai_voice_engine::ai_voice_transcribe_to_srt,
+            ai_voice_engine::ai_voice_design_from_prompt,
+            ai_voice_engine::ai_voice_gallery_list,
+            ai_voice_engine::ai_voice_gallery_save,
+            ai_voice_engine::ai_voice_gallery_delete,
+            ai_voice_engine::ai_voice_gallery_read_data_url,
+            ai_voice_engine::ai_voice_write_binary_file,
+            voice_api::voice_api_get_status,
+            voice_api::voice_api_sync_profiles,
+            voice_api::voice_api_set_config,
+            voice_api::voice_api_start,
+            voice_api::voice_api_stop,
+            media_downloader::media_downloader_inspect,
+            media_downloader::media_downloader_fetch_preview_data_url,
+            media_downloader::media_downloader_download,
             soundboard::soundboard_build_share_bundle_json,
             soundboard::soundboard_save_imported_audio,
             soundboard::soundboard_save_share_bundle,
@@ -1122,6 +1144,8 @@ pub fn run() {
                 crate::remote_input::restore_client_gamebar_setting();
                 crate::remote_audio::stop_host_audio_loopback();
                 crate::remote_capture::stop_native_screen_capture();
+                crate::ai_voice_engine::shutdown_all();
+                crate::voice_api::shutdown_sync();
                 if let Some(state_ref) = app_handle.try_state::<Arc<AppState>>() {
                     crate::android_mirror::shutdown_all_scrcpy(&state_ref.android_mirror);
                     crate::ios_mirror::shutdown_ios_mirror(&state_ref.ios_mirror);

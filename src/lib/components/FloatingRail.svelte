@@ -53,7 +53,7 @@
     { id: "clipboard", label: "Copy History", icon: ClipboardList },
     { id: "copyeverywhere", label: "Copy Paste Everywhere", icon: ClipboardPaste },
     { id: "notes", label: "Notes & Lists", icon: StickyNote },
-    { id: "converter", label: "File Converter", icon: Wand2 },
+    { id: "converter", label: "Converter & Downloader", icon: Wand2 },
     { id: "webdebugger", label: "Web Debugger", icon: Globe },
     { id: "skills", label: "AI Skills Library", icon: Sparkles },
     { id: "mcplibrary", label: "MCP Library", icon: Plug },
@@ -61,6 +61,7 @@
     { id: "whatsappbot", label: "WhatsApp Bot", icon: MessageCircle },
     { id: "devops", label: "DevOps (SSH • DB • Uptime)", icon: Terminal },
     { id: "soundboard", label: "Soundboard", icon: Volume2 },
+    { id: "voicestudio", label: "AI Voice Studio", icon: Sparkles },
   ];
 
   let moreMenuOpen = false;

@@ -418,6 +418,129 @@ pub async fn transcribe_audio_file_with_prompt(
     Ok(val["text"].as_str().unwrap_or("").trim().to_string())
 }
 
+pub async fn transcribe_audio_to_srt(
+    cfg: &AiMcpConfig,
+    file_path: &str,
+    language: Option<&str>,
+) -> Result<String, String> {
+    let bytes = std::fs::read(file_path).map_err(|e| format!("Failed to read audio: {e}"))?;
+    let base = cfg.llm_base_url.trim_end_matches('/');
+    if base.is_empty() || cfg.llm_api_key.trim().is_empty() {
+        return Err("No STT API key configured".to_string());
+    }
+    let url = format!("{}/audio/transcriptions", base);
+    let model = if cfg.llm_provider == "groq" {
+        "whisper-large-v3-turbo"
+    } else {
+        "whisper-1"
+    };
+    let fname = std::path::Path::new(file_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("audio.wav");
+
+    let boundary = format!("----raydropSrtAudio{}", uuid::Uuid::new_v4().simple());
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n").as_bytes(),
+    );
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\nsrt\r\n").as_bytes(),
+    );
+    if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty() && *s != "auto") {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{lang}\r\n").as_bytes(),
+        );
+    }
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(&bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(&url)
+        .bearer_auth(cfg.llm_api_key.trim())
+        .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("STT HTTP {}", resp.status()));
+    }
+    let srt_text = resp.text().await.map_err(|e| e.to_string())?;
+    Ok(srt_text.trim().to_string())
+}
+
+pub async fn generate_voice_design_json(cfg: &AiMcpConfig, prompt: &str, models_summary: &str) -> Result<String, String> {
+    let base = cfg.llm_base_url.trim_end_matches('/');
+    if base.is_empty() || cfg.llm_api_key.trim().is_empty() {
+        return Err("LLM API key belum dikonfigurasi di RayBot Settings.".to_string());
+    }
+    let sys = format!(
+        "You are an AI Voice Designer. Given a user description of a desired voice, output ONLY a valid JSON object (no markdown fences) with these exact keys:\n\
+        {{\"name\": string, \"description\": string, \"model_id\": string, \"base_gender\": \"female\"|\"male\", \"pitch_shift\": integer (-8..10), \"speed\": number (0.75..1.4), \"stability\": integer (1..7), \"protect\": number (0.1..0.5), \"rms_mix\": number (0.05..0.5), \"noise_gate_db\": integer (-46..-20)}}.\n\
+        Available models:\n{}",
+        models_summary
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| e.to_string())?;
+    if cfg.llm_provider == "anthropic" {
+        let url = format!("{}/messages", base);
+        let body = serde_json::json!({
+            "model": cfg.llm_model,
+            "max_tokens": 512,
+            "system": sys,
+            "messages": [{"role": "user", "content": prompt}]
+        });
+        let resp = client
+            .post(&url)
+            .header("x-api-key", cfg.llm_api_key.trim())
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("LLM HTTP {}", resp.status()));
+        }
+        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        return Ok(val["content"][0]["text"].as_str().unwrap_or("{}").trim().to_string());
+    }
+    let url = format!("{}/chat/completions", base);
+    let body = serde_json::json!({
+        "model": cfg.llm_model,
+        "temperature": 0.4,
+        "messages": [
+            {"role": "system", "content": sys},
+            {"role": "user", "content": prompt}
+        ]
+    });
+    let resp = client
+        .post(&url)
+        .bearer_auth(cfg.llm_api_key.trim())
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("LLM HTTP {}", resp.status()));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(val["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("{}")
+        .trim()
+        .to_string())
+}
+
 pub async fn chat_with_mcp_tools(
     app: &AppHandle,
     state: &Arc<AppState>,

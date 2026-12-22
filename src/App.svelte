@@ -86,6 +86,7 @@
     Database,
     Share2,
     Volume2,
+    Sparkles,
   } from "lucide-svelte";
   import {
     appSettings,
@@ -175,7 +176,7 @@
     { id: "clipboard", label: "Copy History" },
     { id: "copyeverywhere", label: "Copy Everywhere" },
     { id: "notes", label: "Notes" },
-    { id: "converter", label: "Converter" },
+    { id: "converter", label: "Converter & DL" },
     { id: "skills", label: "AI Skills" },
     { id: "raybot", label: "RayBot Chat" },
     { id: "llmbridge", label: "LLM Bridge" },
@@ -184,6 +185,7 @@
     { id: "webdebugger", label: "Web Debug" },
     { id: "devops", label: "DevOps" },
     { id: "soundboard", label: "Soundboard" },
+    { id: "voicestudio", label: "Voice Studio" },
   ] as const;
   type BottomMenuId = (typeof ALL_BOTTOM_MENUS)[number]["id"];
   const DEFAULT_BOTTOM_TAB_IDS: BottomMenuId[] = [
@@ -1201,9 +1203,9 @@
                   <Wand2 class="w-5 h-5" />
                 </div>
                 <div class="mt-2">
-                  <div class="text-xs font-bold text-white">File Converter</div>
+                  <div class="text-xs font-bold text-white">Converter &amp; Downloader</div>
                   <div class="text-[10px] text-amber-200/75 truncate">
-                    Image, Icon ZIP &amp; PDF
+                    Convert, IG, Pinterest &amp; YT
                   </div>
                 </div>
               </button>
@@ -1439,6 +1441,25 @@
                   <div class="text-xs font-bold text-white">Soundboard</div>
                   <div class="text-[10px] text-blue-200/75 truncate">
                     Pads, Hotkeys &amp; Discord Mic
+                  </div>
+                </div>
+              </button>
+
+              <!-- AI Voice Studio -->
+              <button
+                type="button"
+                on:click={() => activeMainTab.set("voicestudio")}
+                class="relative p-3.5 rounded-2xl bg-gradient-to-br from-indigo-600/25 to-slate-900 border border-indigo-500/40 text-left flex flex-col justify-between min-h-[100px] shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                <div
+                  class="w-9 h-9 rounded-xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300"
+                >
+                  <Sparkles class="w-5 h-5" />
+                </div>
+                <div class="mt-2">
+                  <div class="text-xs font-bold text-white">AI Voice Studio</div>
+                  <div class="text-[10px] text-indigo-200/75 truncate">
+                    TTS, Voice Design, SRT &amp; API
                   </div>
                 </div>
               </button>
@@ -1690,6 +1711,21 @@
               <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
             {:then view}
               <svelte:component this={view.default} active={$activeMainTab === "soundboard"} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
+          </div>
+        {/if}
+        {#if $enabledFeaturesSet.has("voicestudio") && visitedTabs.voicestudio}
+          <div
+            class="h-full w-full {$activeMainTab === 'voicestudio'
+              ? 'flex flex-col'
+              : 'hidden'}"
+          >
+            {#await import("./lib/components/VoiceStudioView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
             {:catch error}
               <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
             {/await}

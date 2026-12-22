@@ -44,14 +44,12 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Soundboard duration and local-audio metadata improvements.
+            AI Voice Studio, ElevenLabs-compatible TTS API, RayBot Voice Reply, and Universal Media Downloader.
 
-            - Remove the misleading unknown-duration 0:02 placeholder.
-            - Measure newly imported audio and preserve encoded local asset URLs.
-            - Update duration during playback and surface playback errors.
+            - Added AI Male voice model (Nanzhu) and keep-warm RayBot Voice Reply with inline speaker replay button.
+            - Added AI Voice Studio with Prompt Voice Design, Audio/Video-to-SRT transcription, Podcast/Dubbing, Voice Gallery, and ElevenLabs-compatible HTTP TTS API (LAN & Tailscale).
+            - Added Universal Media Downloader (Instagram, Pinterest, Facebook, TikTok, X, YouTube) for Images, GIFs, MP4 Video, and MP3 Audio with Preview Modal.
 
-            All 11 regression tests and the frontend build passed locally.
-            A supplied MP3 completed accelerated playback in Edge; early stopping in the installed native WebView was not reproduced.
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
           releaseDraft: false
@@ -120,14 +118,12 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Soundboard duration and local-audio metadata improvements.
+            AI Voice Studio, ElevenLabs-compatible TTS API, RayBot Voice Reply, and Universal Media Downloader.
 
-            - Remove the misleading unknown-duration 0:02 placeholder.
-            - Measure newly imported audio and preserve encoded local asset URLs.
-            - Update duration during playback and surface playback errors.
+            - Added AI Male voice model (Nanzhu) and keep-warm RayBot Voice Reply with inline speaker replay button.
+            - Added AI Voice Studio with Prompt Voice Design, Audio/Video-to-SRT transcription, Podcast/Dubbing, Voice Gallery, and ElevenLabs-compatible HTTP TTS API (LAN & Tailscale).
+            - Added Universal Media Downloader (Instagram, Pinterest, Facebook, TikTok, X, YouTube) for Images, GIFs, MP4 Video, and MP3 Audio with Preview Modal.
 
-            All 11 regression tests and the frontend build passed locally.
-            A supplied MP3 completed accelerated playback in Edge; early stopping in the installed native WebView was not reproduced.
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
           releaseDraft: false

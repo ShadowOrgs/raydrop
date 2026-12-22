@@ -174,9 +174,9 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### What's New in $tag
-- Improved remote-session lifecycle so minimizing, maximizing, or closing the host window does not leave remote sessions frozen or unrecoverable.
-- Restored remote keyboard and mouse input on the Windows lock screen, including PIN entry.
-- Improved Windows upgrades and uninstall cleanup by stopping Raydrop processes and services, removing stale service registrations, and restarting the service after installation.
+- **AI Voice Studio & TTS API**: Text-to-Speech with local RVC AI voices (including new AI Male `Nanzhu`), Prompt Voice Design, Audio/Video-to-SRT transcription, Podcast & Dubbing, persistent Voice Gallery, and ElevenLabs-compatible HTTP TTS API (LAN & Tailscale).
+- **RayBot Voice Reply & Replay**: Keep-warm AI voice replies in RayBot Chat plus inline speaker replay buttons on chat bubbles.
+- **Universal Media Downloader**: Download Images, GIFs, MP4 Videos (with resolution picker), and MP3 Audio from Instagram, Pinterest, Facebook, TikTok, X, and YouTube with an interactive Preview Modal.
 "@
 
 # 7. Create or Get GitHub Release

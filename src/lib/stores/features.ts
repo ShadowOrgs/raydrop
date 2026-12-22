@@ -87,8 +87,8 @@ export const RAYDROP_FEATURES: FeatureDefinition[] = [
   },
   {
     id: 'converter',
-    label: 'File Converter',
-    description: 'Media, image & document format converter',
+    label: 'Converter & Downloader',
+    description: 'Image, media & document converter + IG/Pinterest/YouTube downloader',
     category: 'productivity',
     categoryLabel: 'Productivity & Media',
     section: 'more',
@@ -97,6 +97,14 @@ export const RAYDROP_FEATURES: FeatureDefinition[] = [
     id: 'soundboard',
     label: 'Soundboard',
     description: 'Instant audio clips & voice effects for meetings',
+    category: 'productivity',
+    categoryLabel: 'Productivity & Media',
+    section: 'more',
+  },
+  {
+    id: 'voicestudio',
+    label: 'AI Voice Studio',
+    description: 'ElevenLabs-style TTS, Voice Design prompt, Dubbing, SRT & TTS API',
     category: 'productivity',
     categoryLabel: 'Productivity & Media',
     section: 'more',
@@ -171,8 +179,8 @@ export const FEATURE_PRESETS: { id: string; name: string; subtitle: string; feat
   {
     id: 'ai_dev',
     name: 'AI & Developer',
-    subtitle: 'Transfer, RayBot, Skills, MCP, LLM Bridge & DevOps',
-    features: ['transfers', 'lan', 'raybot', 'skills', 'mcplibrary', 'llmbridge', 'devops', 'webdebugger', 'clipboard'],
+    subtitle: 'Transfer, RayBot, Skills, MCP, LLM Bridge, Voice Studio & DevOps',
+    features: ['transfers', 'lan', 'raybot', 'skills', 'mcplibrary', 'llmbridge', 'voicestudio', 'devops', 'webdebugger', 'clipboard'],
   },
   {
     id: 'remote_work',
@@ -183,8 +191,8 @@ export const FEATURE_PRESETS: { id: string; name: string; subtitle: string; feat
   {
     id: 'soundboard_voice',
     name: 'Soundboard & Voice',
-    subtitle: 'Soundboard, Voice Changer & AI Voices saja',
-    features: ['soundboard'],
+    subtitle: 'Soundboard, Voice Changer, AI Voices & Voice Studio',
+    features: ['soundboard', 'voicestudio'],
   },
   {
     id: 'full',
