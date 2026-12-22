@@ -33,6 +33,11 @@
   import { convertFileSrc, invoke } from "@tauri-apps/api/core";
   import { activeMainTab, cliQueuedFiles, appSettings } from "../stores/state";
   import {
+    voiceProfiles,
+    activeVoiceProfileId,
+    type VoiceProfileConfig,
+  } from "../stores/voice_profiles";
+  import {
     ANIME_VOICE_PRESETS,
     voiceChangerEnabled,
     voiceChangerPresetId,
@@ -74,6 +79,8 @@
     soundMicOutputDeviceId,
     soundRealMicDeviceId,
     soundMicPassthrough,
+    stopMicPassthrough,
+    restartMicPassthrough,
     playingPadIds,
     recordingShortcutPadId,
     micPassthroughStatus,
@@ -320,6 +327,9 @@
         await invoke("ai_voice_stop_sidecar");
         aiEngineNotice = "AI Voice Engine dihentikan.";
         await refreshAiVoiceStatus();
+        if (get(soundMicPassthrough) && !get(voiceChangerEnabled)) {
+          void restartMicPassthrough();
+        }
       } catch (e: any) {
         aiEngineError = String(e);
       } finally {
@@ -354,6 +364,9 @@
       if (aiEngineStatus?.sidecar_running && aiEngineStatus?.active_model_id === model.id) {
         await invoke("ai_voice_stop_sidecar");
         aiEngineNotice = "AI Voice Engine dihentikan.";
+        if (get(soundMicPassthrough) && !get(voiceChangerEnabled)) {
+          void restartMicPassthrough();
+        }
       } else {
         lastAiModelId = model.id;
         startingModelId = model.id;
@@ -361,9 +374,8 @@
         if (get(voiceChangerEnabled)) {
           voiceChangerEnabled.set(false);
         }
-        if (get(soundMicPassthrough)) {
-          soundMicPassthrough.set(false);
-        }
+        // Pause raw mic passthrough while AI Voice sidecar owns the mic, without unchecking user preference
+        stopMicPassthrough();
         unlisten = await listen<string>("ai-voice-setup-progress", (ev) => {
           if (ev.payload) aiEngineNotice = ev.payload;
         });
@@ -385,6 +397,32 @@
       if (unlisten) unlisten();
       startingModelId = null;
       aiEngineBusy = false;
+    }
+  }
+
+  async function applyVoiceProfileToAiVc(prof: VoiceProfileConfig, autoStart = false) {
+    activeVoiceProfileId.set(prof.id);
+    lastAiModelId = prof.model_id;
+    aiPitchOffset = Math.max(-6, Math.min(6, Math.round(prof.pitch_shift || 0)));
+    aiFilterRadius = Math.max(1, Math.min(7, Math.round(prof.stability || 5)));
+    aiProtect = Math.max(0.1, Math.min(0.5, Number(prof.protect ?? 0.45)));
+    aiRmsMix = Math.max(0.05, Math.min(1, Number(prof.rms_mix ?? 0.15)));
+    aiNoiseGateDb = Math.max(-46, Math.min(-20, Math.round(prof.noise_gate_db ?? -33)));
+    aiEngineError = "";
+    const targetModel = aiEngineStatus?.models.find((m) => m.id === prof.model_id);
+    if (!targetModel) return;
+    if (!targetModel.installed) {
+      aiEngineNotice = `Profile "${prof.name}" dipilih — silakan download model '${targetModel.name}' di bawah.`;
+      return;
+    }
+    if (autoStart) {
+      if (aiEngineStatus?.sidecar_running && aiEngineStatus?.active_model_id === targetModel.id) {
+        await invoke("ai_voice_stop_sidecar").catch(() => {});
+        await refreshAiVoiceStatus();
+      }
+      await handleToggleAiModel(targetModel);
+    } else {
+      aiEngineNotice = `Profile "${prof.name}" diterapkan (${targetModel.name}). Klik Pakai untuk mengaktifkan.`;
     }
   }
 
@@ -1498,6 +1536,46 @@
             {aiEngineError}
           </div>
         {/if}
+
+        <div class="p-3 rounded-2xl bg-slate-900/70 border border-indigo-500/25 flex flex-wrap items-center justify-between gap-2.5">
+          <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+            <span class="text-[11px] font-bold text-indigo-300 shrink-0">Voice Profile:</span>
+            <select
+              value={$activeVoiceProfileId}
+              on:change={(e) => {
+                const prof = $voiceProfiles.find((p) => p.id === e.currentTarget.value);
+                if (prof) void applyVoiceProfileToAiVc(prof, false);
+              }}
+              class="flex-1 min-w-[180px] max-w-xs px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white outline-none"
+            >
+              {#each $voiceProfiles as prof}
+                <option value={prof.id}>
+                  [{prof.base_gender === "male" ? "Cowok" : "Cewek"}] {prof.name}
+                </option>
+              {/each}
+            </select>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={aiEngineBusy || startingModelId !== null}
+              on:click={() => {
+                const prof = $voiceProfiles.find((p) => p.id === $activeVoiceProfileId) || $voiceProfiles[0];
+                if (prof) void applyVoiceProfileToAiVc(prof, true);
+              }}
+              class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+            >
+              Pakai Profile
+            </button>
+            <button
+              type="button"
+              on:click={() => activeMainTab.set("voicestudio")}
+              class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 cursor-pointer"
+            >
+              Kelola di Voice Studio
+            </button>
+          </div>
+        </div>
 
         <div class="p-3 rounded-2xl bg-slate-900/60 border border-white/[0.07] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>

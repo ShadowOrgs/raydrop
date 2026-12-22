@@ -174,9 +174,9 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### What's New in $tag
-- **Dedicated Media Downloader & Gallery**: Separated Media Downloader into its own full page with persistent Gallery, lightbox preview, folder shortcut, and fixed Instagram image post extraction.
-- **Voice Studio Auto Public Tunnel & Model Download**: Auto-starts Cloudflare Quick Tunnel (`trycloudflare.com`) for ElevenLabs-compatible TTS API, added one-click AI model download inside Voice Studio, and expanded anime/podcast voice profiles & Voice Changer presets.
-- **macOS Release CI Fix**: Split macOS DMG builds into parallel `aarch64` and `x86_64` jobs to prevent 15-minute runner cancellations.
+- **Voice Changer Voice Profiles & Hear Myself Fix**: Added Voice Studio Profile selector to AI Voices, real-time `Hear Myself` sync to the AI Voice worker, and preserved `Mix Real Mic` checkbox state when toggling AI Voice.
+- **Discord Loudness & Clarity Boost**: Added input auto-leveling + output soft limiter to AI Voice Engine and makeup gain + brickwall limiter to DSP Voice Changer.
+- **Soundboard Playback Fix**: Added automatic `Blob` fallback when WebView reports `The element has no supported sources.` on sound pads.
 "@
 
 # 7. Create or Get GitHub Release

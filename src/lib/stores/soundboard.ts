@@ -422,9 +422,26 @@ export function stopAllSounds() {
   playingPadIds.set(new Set());
 }
 
-async function spawnRoutedAudio(src: string, volume: number, sinkId: string, padId: string) {
+function guessAudioMime(src: string): string {
+  const lower = src.toLowerCase().split("?")[0];
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".ogg")) return "audio/ogg";
+  if (lower.endsWith(".m4a")) return "audio/mp4";
+  if (lower.endsWith(".webm")) return "audio/webm";
+  return "audio/mpeg";
+}
+
+function normalizePlayableSrc(src: string): string {
+  if (src.startsWith("/sounds/") && !src.includes("%")) {
+    return encodeURI(src);
+  }
+  return src;
+}
+
+async function spawnRoutedAudio(src: string, volume: number, sinkId: string, padId: string, isBlobRetry = false) {
+  const resolvedSrc = isBlobRetry ? src : normalizePlayableSrc(src);
   // The browser escapes plain paths; Tauri asset URLs are already escaped.
-  const audio = new Audio(src) as HTMLAudioElement & {
+  const audio = new Audio(resolvedSrc) as HTMLAudioElement & {
     setSinkId?: (id: string) => Promise<void>;
   };
   audio.volume = volume;
@@ -450,6 +467,11 @@ async function spawnRoutedAudio(src: string, volume: number, sinkId: string, pad
   activeAudios.get(padId)!.add(audio);
 
   const cleanup = () => {
+    if (isBlobRetry && resolvedSrc.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(resolvedSrc);
+      } catch {}
+    }
     const set = activeAudios.get(padId);
     if (set) {
       set.delete(audio);
@@ -464,17 +486,35 @@ async function spawnRoutedAudio(src: string, volume: number, sinkId: string, pad
     }
   };
   audio.addEventListener("ended", cleanup);
-  const reportError = (detail: string) => {
-    const name = get(soundPads).find(p => p.id === padId)?.name || "Audio";
-    soundPlaybackError.set(`Tidak dapat memutar "${name}": ${detail}`);
-    cleanup();
+  let retriedBlob = false;
+  const retryViaBlob = async (detail: string) => {
+    if (isBlobRetry || retriedBlob || resolvedSrc.startsWith("data:") || resolvedSrc.startsWith("blob:")) {
+      const name = get(soundPads).find(p => p.id === padId)?.name || "Audio";
+      soundPlaybackError.set(`Tidak dapat memutar "${name}": ${detail}`);
+      cleanup();
+      return;
+    }
+    retriedBlob = true;
+    try {
+      const resp = await fetch(resolvedSrc);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const buf = await resp.arrayBuffer();
+      const blobUrl = URL.createObjectURL(new Blob([buf], { type: guessAudioMime(resolvedSrc) }));
+      const set = activeAudios.get(padId);
+      if (set) set.delete(audio);
+      await spawnRoutedAudio(blobUrl, volume, sinkId, padId, true);
+    } catch (e) {
+      const name = get(soundPads).find(p => p.id === padId)?.name || "Audio";
+      soundPlaybackError.set(`Tidak dapat memutar "${name}": ${detail}`);
+      cleanup();
+    }
   };
-  audio.addEventListener("error", () => reportError(
-    audio.error?.message || `media error ${audio.error?.code || "unknown"}`,
-  ));
+  audio.addEventListener("error", () => {
+    void retryViaBlob(audio.error?.message || `media error ${audio.error?.code || "unknown"}`);
+  });
   audio.play().catch((err) => {
     console.warn("Soundboard playback error:", err);
-    reportError(err instanceof Error ? err.message : String(err));
+    void retryViaBlob(err instanceof Error ? err.message : String(err));
   });
 }
 

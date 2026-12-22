@@ -481,7 +481,17 @@ def main():
     parser.add_argument("--rms-mix", type=float, default=0.15)
     parser.add_argument("--noise-gate", type=float, default=0.022)
     parser.add_argument("--monitor", action="store_true")
+    parser.add_argument("--monitor-flag", default="")
     args = parser.parse_args()
+
+    def is_monitor_on():
+        if args.monitor_flag:
+            try:
+                with open(args.monitor_flag, "r", encoding="utf-8") as mf:
+                    return mf.read().strip() == "1"
+            except Exception:
+                pass
+        return bool(args.monitor)
 
     try:
         import numpy as np
@@ -538,13 +548,11 @@ def main():
 
         in_dev = sd.default.device[0]
         out_dev = find_device(sd, "output", ["cable input", "vb-audio", "voicemeeter"])
-        if out_dev is None:
-            out_dev = sd.default.device[1]
-        mon_dev = sd.default.device[1] if args.monitor else None
+        mon_dev = sd.default.device[1]
         if mon_dev == out_dev:
             mon_dev = None
 
-        print(f"READY rvc_pth ver={ver} device={device} pitch={args.pitch} sr={out_sr} out={out_dev}", flush=True)
+        print(f"READY rvc_pth ver={ver} device={device} pitch={args.pitch} sr={out_sr} out={out_dev} mon={mon_dev}", flush=True)
 
         ctx_buf = np.zeros(ctx_16k, dtype=np.float32)
         silence_out = np.zeros((hop_out, 1), dtype=np.float32)
@@ -556,10 +564,12 @@ def main():
         gate_hold = 0
 
         in_stream = sd.InputStream(samplerate=16000, blocksize=hop_16k, channels=1, dtype="float32", device=in_dev)
-        out_stream = sd.OutputStream(samplerate=out_sr, blocksize=hop_out, channels=1, dtype="float32", device=out_dev)
+        out_stream = sd.OutputStream(samplerate=out_sr, blocksize=hop_out, channels=1, dtype="float32", device=out_dev) if out_dev is not None else None
         mon_stream = sd.OutputStream(samplerate=out_sr, blocksize=hop_out, channels=1, dtype="float32", device=mon_dev) if mon_dev is not None else None
 
-        with in_stream, out_stream:
+        with in_stream:
+            if out_stream is not None:
+                out_stream.start()
             if mon_stream is not None:
                 mon_stream.start()
             try:
@@ -589,15 +599,18 @@ def main():
                     ctx_buf = np.concatenate([ctx_buf[hop_16k:], hp_chunk])
                     if gate_hold <= 0:
                         prev_tail.fill(0.0)
-                        out_stream.write(silence_out)
+                        if out_stream is not None:
+                            out_stream.write(silence_out)
                         if mon_stream is not None:
                             mon_stream.write(silence_out)
                         continue
                     try:
                         audio_in = ctx_buf.copy()
-                        peak = np.abs(audio_in).max() / 0.95
-                        if peak > 1.0:
-                            audio_in = audio_in / peak
+                        in_peak = float(np.abs(audio_in).max())
+                        if in_peak > 0.01:
+                            # Auto-level mic input so HuBERT/RMVPE receives a strong, clear vocal signal
+                            in_gain = min(3.5, 0.78 / in_peak)
+                            audio_in = np.clip(audio_in * in_gain, -0.98, 0.98)
                         y = rvc.vc.pipeline.pipeline(
                             rvc.vc.hubert_model, rvc.vc.net_g, 0, audio_in, "", [0, 0, 0],
                             args.pitch, "rmvpe", "", 0.0, rvc.vc.if_f0, args.filter_radius,
@@ -609,30 +622,42 @@ def main():
                                 out_1d = yf[-hop_out:].copy()
                             else:
                                 out_1d = np.pad(yf, (hop_out - len(yf), 0))
-                            # Gentle high-frequency de-harshing (3-tap warmth filter)
+                            # Light de-harshing while keeping consonant clarity crisp for Discord
                             if len(out_1d) > 3:
-                                out_1d[1:-1] = 0.12 * out_1d[:-2] + 0.76 * out_1d[1:-1] + 0.12 * out_1d[2:]
+                                out_1d[1:-1] = 0.05 * out_1d[:-2] + 0.90 * out_1d[1:-1] + 0.05 * out_1d[2:]
+                            # Output loudness boost + soft limiter so Discord receives clear, full volume
+                            out_peak = float(np.abs(out_1d).max())
+                            if out_peak > 0.01:
+                                out_gain = min(3.8, 0.85 / out_peak)
+                                out_1d = np.tanh(out_1d * out_gain * 1.1)
                             if fade_len > 0 and len(out_1d) > fade_len:
                                 w = np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
                                 out_1d[:fade_len] = prev_tail * (1.0 - w) + out_1d[:fade_len] * w
                                 prev_tail = out_1d[-fade_len:].copy()
-                            out_chunk = np.clip(out_1d, -1.0, 1.0).reshape(hop_out, 1)
-                            out_stream.write(out_chunk)
+                            out_chunk = np.clip(out_1d, -0.98, 0.98).reshape(hop_out, 1)
+                            if out_stream is not None:
+                                out_stream.write(out_chunk)
                             if mon_stream is not None:
-                                mon_stream.write(out_chunk)
+                                mon_stream.write(out_chunk if is_monitor_on() else silence_out)
                         else:
-                            out_stream.write(silence_out)
+                            if out_stream is not None:
+                                out_stream.write(silence_out)
                             if mon_stream is not None:
                                 mon_stream.write(silence_out)
                     except Exception as e:
                         print(f"INFER_ERR: {e}", file=sys.stderr, flush=True)
-                        out_stream.write(silence_out)
+                        if out_stream is not None:
+                            out_stream.write(silence_out)
                         if mon_stream is not None:
                             mon_stream.write(silence_out)
             finally:
-                if mon_stream is not None:
-                    mon_stream.stop()
-                    mon_stream.close()
+                for st_obj in (out_stream, mon_stream):
+                    if st_obj is not None:
+                        try:
+                            st_obj.stop()
+                            st_obj.close()
+                        except Exception:
+                            pass
     else:
         try:
             import onnxruntime as ort
@@ -1118,6 +1143,15 @@ pub async fn ai_voice_delete_model(model_id: String) -> Result<(), String> {
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_voice_set_monitor(enabled: bool) -> Result<(), String> {
+    let r_dir = runtime_dir();
+    std::fs::create_dir_all(&r_dir).map_err(|e| e.to_string())?;
+    let flag_path = r_dir.join(".monitor_enabled");
+    std::fs::write(&flag_path, if enabled { "1" } else { "0" }).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_voice_stop_sidecar() -> Result<(), String> {
     if let Ok(mut guard) = SIDECAR_PROC.lock() {
         if let Some(mut child) = guard.take() {
@@ -1182,6 +1216,12 @@ pub async fn ai_voice_start_sidecar(
         "python".to_string()
     };
 
+    let monitor_flag_path = r_dir.join(".monitor_enabled");
+    let _ = std::fs::write(
+        &monitor_flag_path,
+        if monitor.unwrap_or(false) { "1" } else { "0" },
+    );
+
     let mut cmd = Command::new(&python_exe);
     cmd.current_dir(&r_dir);
     let mut args = vec![
@@ -1200,6 +1240,8 @@ pub async fn ai_voice_start_sidecar(
         format!("{:.2}", rms),
         "--noise-gate".to_string(),
         format!("{:.4}", gate),
+        "--monitor-flag".to_string(),
+        monitor_flag_path.to_string_lossy().to_string(),
     ];
     if monitor.unwrap_or(false) {
         args.push("--monitor".to_string());

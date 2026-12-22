@@ -102,13 +102,13 @@ if __name__ == "__main__":
         with open("package.json", encoding="utf-8") as package_file:
             tag = f"v{json.load(package_file)['version']}"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: Dedicated Media Downloader, Auto TTS Tunnel & Voice Presets"
+    title = f"Raydrop {tag}: Voice Changer Profiles, Discord Loudness & Soundboard Fixes"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: Dedicated Media Downloader, Auto TTS Tunnel & Voice Presets</h2>
+<h2 align="center">Raydrop {tag}: Voice Changer Profiles, Discord Loudness & Soundboard Fixes</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, AI Voice Studio & Universal Media Downloader.</strong><br/>
@@ -127,9 +127,9 @@ if __name__ == "__main__":
 
 ### What's New
 
-- **Dedicated Media Downloader & Gallery**: Separated Media Downloader into its own full page with persistent Gallery, lightbox preview, folder shortcut, and fixed Instagram image post extraction.
-- **Voice Studio Auto Public Tunnel & Model Download**: Auto-starts Cloudflare Quick Tunnel (`trycloudflare.com`) for ElevenLabs-compatible TTS API, added one-click AI model download inside Voice Studio, and expanded anime/podcast voice profiles & Voice Changer presets.
-- **macOS Release CI Fix**: Split macOS DMG builds into parallel `aarch64` and `x86_64` jobs to prevent 15-minute runner cancellations.
+- **Voice Changer Voice Profiles & Hear Myself Fix**: Added Voice Studio Profile selector to AI Voices, real-time `Hear Myself` sync to the AI Voice worker, and preserved `Mix Real Mic` checkbox state when toggling AI Voice.
+- **Discord Loudness & Clarity Boost**: Added input auto-leveling + output soft limiter to AI Voice Engine and makeup gain + brickwall limiter to DSP Voice Changer.
+- **Soundboard Playback Fix**: Added automatic `Blob` fallback when WebView reports `The element has no supported sources.` on sound pads.
 """
     notes_path = Path(__file__).resolve().parent.parent / ".github" / "release-notes" / f"{tag}.md"
     if notes_path.is_file():

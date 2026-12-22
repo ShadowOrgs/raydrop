@@ -1107,6 +1107,7 @@ pub fn run() {
             ai_voice_engine::ai_voice_import_model,
             ai_voice_engine::ai_voice_delete_model,
             ai_voice_engine::ai_voice_start_sidecar,
+            ai_voice_engine::ai_voice_set_monitor,
             ai_voice_engine::ai_voice_stop_sidecar,
             ai_voice_engine::ai_voice_tts_warmup,
             ai_voice_engine::ai_voice_tts_convert,
