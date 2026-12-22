@@ -102,13 +102,13 @@ if __name__ == "__main__":
         with open("package.json", encoding="utf-8") as package_file:
             tag = f"v{json.load(package_file)['version']}"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: Instagram/YouTube Downloader & Voice Changer Off-State Fixes"
+    title = f"Raydrop {tag}: DSP/AI Voice Switching, Clarity & Hear Myself Fixes"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: Instagram/YouTube Downloader & Voice Changer Off-State Fixes</h2>
+<h2 align="center">Raydrop {tag}: DSP/AI Voice Switching, Clarity & Hear Myself Fixes</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, AI Voice Studio & Universal Media Downloader.</strong><br/>
@@ -127,8 +127,8 @@ if __name__ == "__main__":
 
 ### What's New
 
-- **Instagram Image & YouTube Video Downloader Fixes**: Fixed `<meta>` tag boundary parsing for Instagram image posts, added automatic `yt-dlp` format/client fallbacks (`android` + default) for YouTube video downloads, and fixed the **Pilih Folder** dialog in Media Downloader.
-- **Voice Changer & Hear Myself Off-State Fix**: Ensured both `Voice Changer` and `Hear Myself` default to `OFF` on launch and abort cleanly if disabled during async audio pipeline startup.
+- **DSP ↔ AI Voice Switching & Clarity Fix**: Cleanly awaits DSP teardown before starting AI Voice, removes aggressive `1.9x`/brickwall clipping that caused DSP crackling, and prevents `Rekam Test 5s` from re-enabling DSP while AI Voice is active.
+- **AI Voice Hear Myself Fallback**: Automatically selects real speakers/headphones for `Hear Myself` when Windows default output is set to `CABLE Input`.
 """
     notes_path = Path(__file__).resolve().parent.parent / ".github" / "release-notes" / f"{tag}.md"
     if notes_path.is_file():

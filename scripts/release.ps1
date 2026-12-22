@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # Raydrop Automated GitHub Release & Landing Page Sync Script
 # ==============================================================================
 # Usage:
@@ -174,8 +174,8 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### What's New in $tag
-- **Instagram Image & YouTube Video Downloader Fixes**: Fixed `<meta>` tag boundary parsing for Instagram image posts, added automatic `yt-dlp` format/client fallbacks (`android` + default) for YouTube video downloads, and fixed the **Pilih Folder** dialog in Media Downloader.
-- **Voice Changer & Hear Myself Off-State Fix**: Ensured both `Voice Changer` and `Hear Myself` default to `OFF` on launch and abort cleanly if disabled during async audio pipeline startup.
+- **DSP ↔ AI Voice Switching & Clarity Fix**: Cleanly awaits DSP teardown before starting AI Voice, removes aggressive `1.9x`/brickwall clipping that caused DSP crackling, and prevents `Rekam Test 5s` from re-enabling DSP while AI Voice is active.
+- **AI Voice Hear Myself Fallback**: Automatically selects real speakers/headphones for `Hear Myself` when Windows default output is set to `CABLE Input`.
 "@
 
 # 7. Create or Get GitHub Release

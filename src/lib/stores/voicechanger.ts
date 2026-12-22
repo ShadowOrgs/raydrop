@@ -979,22 +979,15 @@ export async function startVoiceChangerPipeline() {
     vcDuckGain.gain.value = 1.0;
 
     const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -20;
-    compressor.knee.value = 10;
-    compressor.ratio.value = 4.5;
-    compressor.attack.value = 0.004;
-    compressor.release.value = 0.10;
+    compressor.threshold.value = -14;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 3.5;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.12;
 
-    // Makeup gain + brickwall limiter so Discord receives clear, full-volume speech
+    // Gentle makeup gain without harsh brickwall clipping
     const makeupGain = ctx.createGain();
-    makeupGain.gain.value = 1.9;
-
-    const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -2.0;
-    limiter.knee.value = 0;
-    limiter.ratio.value = 16;
-    limiter.attack.value = 0.001;
-    limiter.release.value = 0.05;
+    makeupGain.gain.value = 1.2;
 
     vcAnalyser = ctx.createAnalyser();
     vcAnalyser.fftSize = 128;
@@ -1022,8 +1015,7 @@ export async function startVoiceChangerPipeline() {
 
     vcDuckGain.connect(compressor);
     compressor.connect(makeupGain);
-    makeupGain.connect(limiter);
-    limiter.connect(vcAnalyser);
+    makeupGain.connect(vcAnalyser);
     vcAnalyser.connect(dest);
 
     // Silent keepalive sink ensures Chromium always pumps the AudioWorklet & MediaStreamDestination clock

@@ -44,10 +44,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Instagram/YouTube Media Downloader fixes and Voice Changer/Hear Myself off-state fixes.
+            DSP/AI Voice switching, DSP clarity, and Hear Myself fixes.
 
-            - Fixed Instagram og:image meta parsing, YouTube MP4 yt-dlp format fallbacks, and folder picker dialog in Media Downloader.
-            - Ensured Voice Changer and Hear Myself default to OFF on launch and stop cleanly when disabled mid-initialization.
+            - Fixed switching from DSP to AI Voice without mic conflicts or re-enabling DSP via Rekam Test 5s.
+            - Removed aggressive brickwall clipping that caused DSP crackling and added real-speaker fallback for AI Voice Hear Myself.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
@@ -123,10 +123,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Instagram/YouTube Media Downloader fixes and Voice Changer/Hear Myself off-state fixes.
+            DSP/AI Voice switching, DSP clarity, and Hear Myself fixes.
 
-            - Fixed Instagram og:image meta parsing, YouTube MP4 yt-dlp format fallbacks, and folder picker dialog in Media Downloader.
-            - Ensured Voice Changer and Hear Myself default to OFF on launch and stop cleanly when disabled mid-initialization.
+            - Fixed switching from DSP to AI Voice without mic conflicts or re-enabling DSP via Rekam Test 5s.
+            - Removed aggressive brickwall clipping that caused DSP crackling and added real-speaker fallback for AI Voice Hear Myself.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.

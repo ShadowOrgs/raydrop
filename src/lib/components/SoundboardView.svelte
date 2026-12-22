@@ -40,6 +40,7 @@
   import {
     ANIME_VOICE_PRESETS,
     voiceChangerEnabled,
+    stopVoiceChangerPipeline,
     voiceChangerPresetId,
     voiceChangerMonitor,
     voiceChangerGain,
@@ -339,7 +340,10 @@
     }
     if (get(voiceChangerEnabled)) {
       voiceChangerEnabled.set(false);
-      return;
+      await stopVoiceChangerPipeline(false);
+      if (vcEngineTab !== "ai") {
+        return;
+      }
     }
     if (vcEngineTab === "ai") {
       const target =
@@ -374,7 +378,8 @@
         if (get(voiceChangerEnabled)) {
           voiceChangerEnabled.set(false);
         }
-        // Pause raw mic passthrough while AI Voice sidecar owns the mic, without unchecking user preference
+        // Await full DSP pipeline teardown with restoreRawPassthrough=false so mic isn't re-opened
+        await stopVoiceChangerPipeline(false);
         stopMicPassthrough();
         unlisten = await listen<string>("ai-voice-setup-progress", (ev) => {
           if (ev.payload) aiEngineNotice = ev.payload;
@@ -1402,7 +1407,13 @@
           {:else}
             <button
               type="button"
-              on:click={() => startVoiceTestRecording(5000)}
+              on:click={() => {
+                if (aiEngineStatus?.sidecar_running) {
+                  aiEngineNotice = "AI Voice sedang aktif — gunakan tombol Hear Myself: ON untuk mendengar hasil AI secara langsung.";
+                  return;
+                }
+                void startVoiceTestRecording(5000);
+              }}
               class="px-3.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/[0.12] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
             >
               <Circle class="w-3.5 h-3.5 text-rose-400 fill-rose-400" /> Rekam Test 5s

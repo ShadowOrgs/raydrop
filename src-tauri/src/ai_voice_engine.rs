@@ -549,8 +549,18 @@ def main():
         in_dev = sd.default.device[0]
         out_dev = find_device(sd, "output", ["cable input", "vb-audio", "voicemeeter"])
         mon_dev = sd.default.device[1]
-        if mon_dev == out_dev:
+        if mon_dev == out_dev or mon_dev is None:
+            # Find real speakers/headphones if default output was set to CABLE Input
             mon_dev = None
+            try:
+                for idx, d in enumerate(sd.query_devices()):
+                    if d.get("max_output_channels", 0) > 0 and idx != out_dev:
+                        nm = str(d.get("name", "")).lower()
+                        if not any(x in nm for x in ["cable", "vb-audio", "voicemeeter"]):
+                            mon_dev = idx
+                            break
+            except Exception:
+                mon_dev = None
 
         print(f"READY rvc_pth ver={ver} device={device} pitch={args.pitch} sr={out_sr} out={out_dev} mon={mon_dev}", flush=True)
 
@@ -565,7 +575,13 @@ def main():
 
         in_stream = sd.InputStream(samplerate=16000, blocksize=hop_16k, channels=1, dtype="float32", device=in_dev)
         out_stream = sd.OutputStream(samplerate=out_sr, blocksize=hop_out, channels=1, dtype="float32", device=out_dev) if out_dev is not None else None
-        mon_stream = sd.OutputStream(samplerate=out_sr, blocksize=hop_out, channels=1, dtype="float32", device=mon_dev) if mon_dev is not None else None
+        mon_stream = None
+        if mon_dev is not None:
+            try:
+                mon_stream = sd.OutputStream(samplerate=out_sr, blocksize=hop_out, channels=1, dtype="float32", device=mon_dev)
+            except Exception as me:
+                print(f"MON_OPEN_WARN: {me}", file=sys.stderr, flush=True)
+                mon_stream = None
 
         with in_stream:
             if out_stream is not None:
