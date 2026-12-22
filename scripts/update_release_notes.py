@@ -102,13 +102,13 @@ if __name__ == "__main__":
         with open("package.json", encoding="utf-8") as package_file:
             tag = f"v{json.load(package_file)['version']}"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: Voice Changer Profiles, Discord Loudness & Soundboard Fixes"
+    title = f"Raydrop {tag}: Instagram/YouTube Downloader & Voice Changer Off-State Fixes"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: Voice Changer Profiles, Discord Loudness & Soundboard Fixes</h2>
+<h2 align="center">Raydrop {tag}: Instagram/YouTube Downloader & Voice Changer Off-State Fixes</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, AI Voice Studio & Universal Media Downloader.</strong><br/>
@@ -127,9 +127,8 @@ if __name__ == "__main__":
 
 ### What's New
 
-- **Voice Changer Voice Profiles & Hear Myself Fix**: Added Voice Studio Profile selector to AI Voices, real-time `Hear Myself` sync to the AI Voice worker, and preserved `Mix Real Mic` checkbox state when toggling AI Voice.
-- **Discord Loudness & Clarity Boost**: Added input auto-leveling + output soft limiter to AI Voice Engine and makeup gain + brickwall limiter to DSP Voice Changer.
-- **Soundboard Playback Fix**: Added automatic `Blob` fallback when WebView reports `The element has no supported sources.` on sound pads.
+- **Instagram Image & YouTube Video Downloader Fixes**: Fixed `<meta>` tag boundary parsing for Instagram image posts, added automatic `yt-dlp` format/client fallbacks (`android` + default) for YouTube video downloads, and fixed the **Pilih Folder** dialog in Media Downloader.
+- **Voice Changer & Hear Myself Off-State Fix**: Ensured both `Voice Changer` and `Hear Myself` default to `OFF` on launch and abort cleanly if disabled during async audio pipeline startup.
 """
     notes_path = Path(__file__).resolve().parent.parent / ".github" / "release-notes" / f"{tag}.md"
     if notes_path.is_file():

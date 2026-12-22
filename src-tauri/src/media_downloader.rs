@@ -250,9 +250,12 @@ fn extract_meta_content(html: &str, prop: &str) -> Option<String> {
     ];
     for pat in &patterns {
         if let Some(pos) = html.find(pat.as_str()) {
-            let window_start = pos.saturating_sub(180);
-            let window_end = (pos + 500).min(html.len());
-            let slice = &html[window_start..window_end];
+            let tag_start = html[..pos].rfind('<').unwrap_or_else(|| pos.saturating_sub(180));
+            let tag_end = html[pos..]
+                .find('>')
+                .map(|i| pos + i + 1)
+                .unwrap_or_else(|| (pos + 800).min(html.len()));
+            let slice = &html[tag_start..tag_end];
             if let Some(c_pos) = slice.find("content=\"") {
                 let rest = &slice[c_pos + 9..];
                 if let Some(end) = rest.find('"') {
@@ -443,6 +446,7 @@ async fn inspect_html_social(url: &str, platform: &str) -> Option<MediaInspectRe
 
         if let Some(img) = extract_meta_content(&html, "og:image")
             .or_else(|| extract_meta_content(&html, "twitter:image"))
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
         {
             let upgraded = if platform == "pinterest" {
                 img.replace("/236x/", "/originals/")
@@ -805,68 +809,108 @@ pub async fn media_downloader_download(
         }
     }
 
-    // Video / MP3 download via yt-dlp
+    // Video / MP3 download via yt-dlp (with automatic client & format fallbacks for YouTube)
     let ytdlp = find_or_install_ytdlp().await?;
     let template = out_dir.join(format!("{}_{}.%(ext)s", base_name, ts));
-    let mut cmd = tokio::process::Command::new(&ytdlp);
-    let mut args = vec![
-        "--no-playlist".to_string(),
-        "--no-warnings".to_string(),
-        "--print".to_string(),
-        "after_move:filepath".to_string(),
-        "-o".to_string(),
-        template.to_string_lossy().to_string(),
-    ];
     let ffmpeg_ok = has_ffmpeg().await;
-    if let Some(ff_dir) = find_ffmpeg_dir() {
-        args.push("--ffmpeg-location".to_string());
-        args.push(ff_dir);
-    }
-    if mode == "mp3" {
-        if ffmpeg_ok {
-            args.extend([
-                "-x".to_string(),
-                "--audio-format".to_string(),
-                "mp3".to_string(),
-                "--audio-quality".to_string(),
-                "192K".to_string(),
-            ]);
-        } else {
-            args.extend(["-f".to_string(), "bestaudio[ext=m4a]/bestaudio/best".to_string()]);
+    let ff_dir_opt = find_ffmpeg_dir();
+
+    let mut attempts: Vec<Vec<String>> = Vec::new();
+    let base_args = || -> Vec<String> {
+        let mut a = vec![
+            "--no-playlist".to_string(),
+            "--no-warnings".to_string(),
+            "--print".to_string(),
+            "after_move:filepath".to_string(),
+            "-o".to_string(),
+            template.to_string_lossy().to_string(),
+        ];
+        if let Some(ref ff_dir) = ff_dir_opt {
+            a.push("--ffmpeg-location".to_string());
+            a.push(ff_dir.clone());
         }
+        a
+    };
+
+    if mode == "mp3" {
+        let mut a1 = base_args();
+        if ffmpeg_ok {
+            a1.extend(["-x".to_string(), "--audio-format".to_string(), "mp3".to_string(), "--audio-quality".to_string(), "192K".to_string()]);
+        } else {
+            a1.extend(["-f".to_string(), "bestaudio[ext=m4a]/bestaudio/best".to_string()]);
+        }
+        a1.push(url.clone());
+        attempts.push(a1);
+
+        let mut a2 = base_args();
+        a2.extend(["--extractor-args".to_string(), "youtube:player_client=android".to_string()]);
+        if ffmpeg_ok {
+            a2.extend(["-x".to_string(), "--audio-format".to_string(), "mp3".to_string(), "--audio-quality".to_string(), "192K".to_string()]);
+        } else {
+            a2.extend(["-f".to_string(), "ba/b".to_string()]);
+        }
+        a2.push(url.clone());
+        attempts.push(a2);
     } else {
         let max_h = quality
             .as_deref()
             .and_then(|q| q.trim_end_matches('p').parse::<u32>().ok());
-        let fmt = if ffmpeg_ok {
+        let fmt_primary = if ffmpeg_ok {
             if let Some(h) = max_h {
-                format!("bestvideo[height<={}]+bestaudio/best[height<={}]/best", h, h)
+                format!("bv*[height<={}]+ba/b[height<={}]/bv*+ba/b", h, h)
             } else {
-                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best".to_string()
+                "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b[ext=mp4]/b".to_string()
             }
         } else if let Some(h) = max_h {
-            format!("best[height<={}][ext=mp4]/best[height<={}]/best", h, h)
+            format!("b[height<={}][ext=mp4]/b[height<={}]/b[ext=mp4]/b", h, h)
         } else {
-            "best[ext=mp4]/best".to_string()
+            "b[ext=mp4]/b".to_string()
         };
-        args.extend(["-f".to_string(), fmt]);
-        if ffmpeg_ok {
-            args.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
-        }
-    }
-    args.push(url.clone());
-    cmd.args(&args);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
 
-    let out = cmd
-        .output()
-        .await
-        .map_err(|e| format!("Gagal menjalankan yt-dlp: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("yt-dlp gagal: {}", err.lines().last().unwrap_or(err.trim())));
+        let mut a1 = base_args();
+        a1.extend(["-f".to_string(), fmt_primary]);
+        if ffmpeg_ok {
+            a1.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
+        }
+        a1.push(url.clone());
+        attempts.push(a1);
+
+        // Fallback 2: android player client (progressive mp4 / reliable streams)
+        let mut a2 = base_args();
+        a2.extend(["--extractor-args".to_string(), "youtube:player_client=android".to_string()]);
+        if ffmpeg_ok {
+            a2.extend(["-f".to_string(), "bv*+ba/b".to_string(), "--merge-output-format".to_string(), "mp4".to_string()]);
+        } else {
+            a2.extend(["-f".to_string(), "b[ext=mp4]/b".to_string()]);
+        }
+        a2.push(url.clone());
+        attempts.push(a2);
+
+        // Fallback 3: let yt-dlp pick its default format without -f constraints
+        let mut a3 = base_args();
+        a3.push(url.clone());
+        attempts.push(a3);
     }
+
+    let mut out_opt: Option<std::process::Output> = None;
+    let mut last_err = String::new();
+    for args in attempts {
+        let mut cmd = tokio::process::Command::new(&ytdlp);
+        cmd.args(&args);
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x08000000);
+        let out = cmd
+            .output()
+            .await
+            .map_err(|e| format!("Gagal menjalankan yt-dlp: {e}"))?;
+        if out.status.success() {
+            out_opt = Some(out);
+            break;
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        last_err = err.lines().last().unwrap_or(err.trim()).to_string();
+    }
+    let out = out_opt.ok_or_else(|| format!("yt-dlp gagal: {}", last_err))?;
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let saved_path = stdout

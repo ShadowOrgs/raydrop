@@ -439,7 +439,7 @@ const initialPresetId = loadStr(STORAGE_VC_PRESET, "anime_girl");
 
 export const voiceChangerEnabled = writable<boolean>(false);
 export const voiceChangerPresetId = writable<string>(initialPresetId);
-export const voiceChangerMonitor = writable<boolean>(loadBool(STORAGE_VC_MONITOR, false));
+export const voiceChangerMonitor = writable<boolean>(false);
 export const voiceChangerGain = writable<number>(loadNum(STORAGE_VC_GAIN, 1.15));
 export const voiceChangerParams = writable<VoiceTuneParams>(loadInitialParams(initialPresetId));
 export const voiceGateEnabled = writable<boolean>(loadBool(STORAGE_VC_GATE_ON, true));
@@ -907,7 +907,7 @@ export async function startVoiceChangerPipeline() {
   try {
     const realMicId = get(soundRealMicDeviceId);
     const stream = await acquireMicStreamWithFallback(realMicId);
-    if (myGen !== vcPipelineGen) {
+    if (myGen !== vcPipelineGen || !get(voiceChangerEnabled)) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
@@ -942,7 +942,7 @@ export async function startVoiceChangerPipeline() {
       vcWorkletUrl = URL.createObjectURL(blob);
     }
     await ctx.audioWorklet.addModule(vcWorkletUrl);
-    if (myGen !== vcPipelineGen) {
+    if (myGen !== vcPipelineGen || !get(voiceChangerEnabled)) {
       await stopVoiceChangerPipeline(false, false);
       return;
     }
@@ -1044,6 +1044,14 @@ export async function startVoiceChangerPipeline() {
           await cableEl.setSinkId(micOutId);
         }
         await cableEl.play();
+        if (myGen !== vcPipelineGen || !get(voiceChangerEnabled)) {
+          try {
+            cableEl.pause();
+            cableEl.srcObject = null;
+          } catch {}
+          await stopVoiceChangerPipeline(false, false);
+          return;
+        }
         vcCableAudio = cableEl;
         micPassthroughStatus.set("active");
       } catch (cableErr) {
@@ -1052,7 +1060,7 @@ export async function startVoiceChangerPipeline() {
       }
     }
 
-    if (monitor) {
+    if (monitor && myGen === vcPipelineGen && get(voiceChangerEnabled) && get(voiceChangerMonitor)) {
       const speakerId = get(soundSpeakerDeviceId);
       const useCustomSink =
         Boolean(speakerId) && speakerId !== "default" && speakerId !== "communications";
@@ -1070,6 +1078,10 @@ export async function startVoiceChangerPipeline() {
         }
         if (monCtx.state === "suspended") {
           await monCtx.resume().catch(() => {});
+        }
+        if (myGen !== vcPipelineGen || !get(voiceChangerEnabled) || !get(voiceChangerMonitor)) {
+          await monCtx.close().catch(() => {});
+          return;
         }
         const monSrc = monCtx.createMediaStreamSource(dest.stream);
         const monGain = monCtx.createGain();
@@ -1091,6 +1103,13 @@ export async function startVoiceChangerPipeline() {
             await monEl.setSinkId(speakerId).catch(() => {});
           }
           await monEl.play();
+          if (myGen !== vcPipelineGen || !get(voiceChangerEnabled) || !get(voiceChangerMonitor)) {
+            try {
+              monEl.pause();
+              monEl.srcObject = null;
+            } catch {}
+            return;
+          }
           vcMonitorAudio = monEl;
         } catch (elErr) {
           console.warn("Hear Myself playback failed:", elErr);
@@ -1372,7 +1391,7 @@ voiceChangerEnabled.subscribe((enabled) => {
   if (typeof localStorage !== "undefined") localStorage.setItem(STORAGE_VC_ENABLED, String(enabled));
   if (enabled) {
     startVoiceChangerPipeline();
-  } else if (vcAudioCtx || vcMicStream) {
+  } else {
     stopVoiceChangerPipeline(true);
   }
 });

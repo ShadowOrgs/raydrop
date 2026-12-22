@@ -174,9 +174,8 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### What's New in $tag
-- **Voice Changer Voice Profiles & Hear Myself Fix**: Added Voice Studio Profile selector to AI Voices, real-time `Hear Myself` sync to the AI Voice worker, and preserved `Mix Real Mic` checkbox state when toggling AI Voice.
-- **Discord Loudness & Clarity Boost**: Added input auto-leveling + output soft limiter to AI Voice Engine and makeup gain + brickwall limiter to DSP Voice Changer.
-- **Soundboard Playback Fix**: Added automatic `Blob` fallback when WebView reports `The element has no supported sources.` on sound pads.
+- **Instagram Image & YouTube Video Downloader Fixes**: Fixed `<meta>` tag boundary parsing for Instagram image posts, added automatic `yt-dlp` format/client fallbacks (`android` + default) for YouTube video downloads, and fixed the **Pilih Folder** dialog in Media Downloader.
+- **Voice Changer & Hear Myself Off-State Fix**: Ensured both `Voice Changer` and `Hear Myself` default to `OFF` on launch and abort cleanly if disabled during async audio pipeline startup.
 "@
 
 # 7. Create or Get GitHub Release

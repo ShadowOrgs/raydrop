@@ -91,7 +91,7 @@
       : galleryItems.filter((item) => item.kind === galleryFilter);
 
   async function pickDlSaveDir() {
-    const picked = await openWithLastDir("downloader_dir", {
+    const picked = await openWithLastDir({
       directory: true,
       multiple: false,
       title: "Pilih Folder Simpan Download",
