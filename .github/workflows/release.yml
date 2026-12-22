@@ -44,10 +44,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            DSP/AI Voice switching, DSP clarity, and Hear Myself fixes.
+            YouTube/Instagram/X/TikTok/Facebook downloader fixes and warmer DSP female voice tuning.
 
-            - Fixed switching from DSP to AI Voice without mic conflicts or re-enabling DSP via Rekam Test 5s.
-            - Removed aggressive brickwall clipping that caused DSP crackling and added real-speaker fallback for AI Voice Hear Myself.
+            - Fixed YouTube downloaded file lookup, uncropped Instagram image extraction, and video extraction for X/Twitter, TikTok, and Facebook.
+            - Re-tuned DSP female voice presets for a warmer, natural tone without shrillness.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
@@ -123,10 +123,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            DSP/AI Voice switching, DSP clarity, and Hear Myself fixes.
+            YouTube/Instagram/X/TikTok/Facebook downloader fixes and warmer DSP female voice tuning.
 
-            - Fixed switching from DSP to AI Voice without mic conflicts or re-enabling DSP via Rekam Test 5s.
-            - Removed aggressive brickwall clipping that caused DSP crackling and added real-speaker fallback for AI Voice Hear Myself.
+            - Fixed YouTube downloaded file lookup, uncropped Instagram image extraction, and video extraction for X/Twitter, TikTok, and Facebook.
+            - Re-tuned DSP female voice presets for a warmer, natural tone without shrillness.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.

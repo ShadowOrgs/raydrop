@@ -326,6 +326,133 @@ fn infer_ext_and_kind(url: &str, default_kind: &str) -> (String, String) {
     }
 }
 
+fn extract_instagram_shortcode(url: &str) -> Option<String> {
+    let clean = url.split('?').next().unwrap_or(url);
+    for marker in ["/p/", "/reel/", "/tv/"] {
+        if let Some(pos) = clean.find(marker) {
+            let rest = &clean[pos + marker.len()..];
+            let code = rest.split('/').next().unwrap_or("").trim();
+            if !code.is_empty() {
+                return Some(code.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn try_instagram_uncropped_media(shortcode: &str) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::limited(6))
+        .build()
+        .ok()?;
+    let media_url = format!("https://www.instagram.com/p/{}/media/?size=l", shortcode);
+    let resp = client
+        .get(&media_url)
+        .header("User-Agent", "facebookexternalhit/1.1")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    if ct.starts_with("image/") {
+        Some(resp.url().to_string())
+    } else {
+        None
+    }
+}
+
+async fn inspect_fxtwitter(url: &str) -> Option<MediaInspectResult> {
+    let clean = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+    let api_url = if clean.contains("x.com/") {
+        clean.replacen("https://x.com/", "https://api.fxtwitter.com/", 1)
+            .replacen("http://x.com/", "https://api.fxtwitter.com/", 1)
+    } else if clean.contains("twitter.com/") {
+        clean.replacen("https://twitter.com/", "https://api.fxtwitter.com/", 1)
+            .replacen("http://twitter.com/", "https://api.fxtwitter.com/", 1)
+    } else {
+        return None;
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(&api_url)
+        .header("User-Agent", "Raydrop/1.0")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: serde_json::Value = resp.json().await.ok()?;
+    let tweet = val.get("tweet")?;
+    let title = tweet["text"].as_str().unwrap_or("X / Twitter Media").lines().next().unwrap_or("X Media").to_string();
+    let author = tweet["author"]["name"].as_str().map(|s| s.to_string());
+    let mut items: Vec<MediaPreviewItem> = Vec::new();
+    let mut thumbnail: Option<String> = None;
+
+    if let Some(videos) = tweet["media"]["videos"].as_array() {
+        for (idx, v) in videos.iter().enumerate() {
+            if let Some(v_url) = v["url"].as_str() {
+                let thumb = v["thumbnail_url"].as_str().unwrap_or("").to_string();
+                if thumbnail.is_none() && !thumb.is_empty() {
+                    thumbnail = Some(thumb.clone());
+                }
+                items.push(MediaPreviewItem {
+                    id: format!("x_vid_{}", idx + 1),
+                    kind: "video".to_string(),
+                    title: title.clone(),
+                    preview_url: if thumb.is_empty() { v_url.to_string() } else { thumb },
+                    download_url: v_url.to_string(),
+                    ext: "mp4".to_string(),
+                    resolution: v["height"].as_u64().map(|h| format!("{}p", h)),
+                });
+            }
+        }
+    }
+    if let Some(photos) = tweet["media"]["photos"].as_array() {
+        for (idx, p) in photos.iter().enumerate() {
+            if let Some(p_url) = p["url"].as_str() {
+                if thumbnail.is_none() {
+                    thumbnail = Some(p_url.to_string());
+                }
+                items.push(MediaPreviewItem {
+                    id: format!("x_img_{}", idx + 1),
+                    kind: "image".to_string(),
+                    title: title.clone(),
+                    preview_url: p_url.to_string(),
+                    download_url: p_url.to_string(),
+                    ext: "jpg".to_string(),
+                    resolution: None,
+                });
+            }
+        }
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(MediaInspectResult {
+        platform: "twitter".to_string(),
+        source_url: url.to_string(),
+        title,
+        author,
+        thumbnail,
+        duration_sec: None,
+        supports_mp3: items.iter().any(|i| i.kind == "video"),
+        video_qualities: vec!["Best".to_string()],
+        items,
+    })
+}
+
 async fn inspect_html_social(url: &str, platform: &str) -> Option<MediaInspectResult> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
@@ -646,16 +773,71 @@ pub async fn media_downloader_inspect(url: String) -> Result<MediaInspectResult,
         });
     }
 
-    if platform == "youtube" {
+    if platform == "youtube" || platform == "tiktok" || platform == "facebook" {
         return inspect_with_ytdlp(&trimmed, &platform).await;
     }
 
-    // For Instagram, Pinterest, Facebook, etc., try HTML/social extractor for images/carousels AND yt-dlp for videos
+    if platform == "twitter" {
+        if let Ok(yt) = inspect_with_ytdlp(&trimmed, &platform).await {
+            return Ok(yt);
+        }
+        if let Some(fx) = inspect_fxtwitter(&trimmed).await {
+            return Ok(fx);
+        }
+    }
+
+    if platform == "instagram" {
+        if trimmed.contains("/reel/") || trimmed.contains("/tv/") {
+            if let Ok(yt) = inspect_with_ytdlp(&trimmed, &platform).await {
+                return Ok(yt);
+            }
+        }
+        // Try uncropped full-res image first for Instagram /p/ posts
+        if let Some(shortcode) = extract_instagram_shortcode(&trimmed) {
+            if let Some(full_img) = try_instagram_uncropped_media(&shortcode).await {
+                let social_title = inspect_html_social(&trimmed, &platform)
+                    .await
+                    .map(|s| s.title)
+                    .unwrap_or_else(|| format!("Instagram {}", shortcode));
+                let (kind, ext) = infer_ext_and_kind(&full_img, "image");
+                return Ok(MediaInspectResult {
+                    platform,
+                    source_url: trimmed,
+                    title: social_title.clone(),
+                    author: None,
+                    thumbnail: Some(full_img.clone()),
+                    duration_sec: None,
+                    supports_mp3: false,
+                    video_qualities: vec![],
+                    items: vec![MediaPreviewItem {
+                        id: "ig_full_1".to_string(),
+                        kind,
+                        title: social_title,
+                        preview_url: full_img.clone(),
+                        download_url: full_img,
+                        ext,
+                        resolution: Some("Original".to_string()),
+                    }],
+                });
+            }
+        }
+        if let Some(social) = inspect_html_social(&trimmed, &platform).await {
+            if social.items.iter().any(|i| i.kind == "image" || i.kind == "gif") {
+                return Ok(social);
+            }
+            if let Ok(yt) = inspect_with_ytdlp(&trimmed, &platform).await {
+                return Ok(yt);
+            }
+            return Ok(social);
+        }
+        return inspect_with_ytdlp(&trimmed, &platform).await;
+    }
+
+    // Pinterest & other platforms: try HTML/social extractor for images/GIFs first, then yt-dlp
     if let Some(social) = inspect_html_social(&trimmed, &platform).await {
         if social.items.iter().any(|i| i.kind == "image" || i.kind == "gif") {
             return Ok(social);
         }
-        // If it's a video, yt-dlp usually gives cleaner multi-resolution formats; fallback to social if yt-dlp fails
         if let Ok(yt) = inspect_with_ytdlp(&trimmed, &platform).await {
             return Ok(yt);
         }
@@ -820,6 +1002,8 @@ pub async fn media_downloader_download(
         let mut a = vec![
             "--no-playlist".to_string(),
             "--no-warnings".to_string(),
+            "--encoding".to_string(),
+            "utf-8".to_string(),
             "--print".to_string(),
             "after_move:filepath".to_string(),
             "-o".to_string(),
@@ -896,6 +1080,7 @@ pub async fn media_downloader_download(
     let mut last_err = String::new();
     for args in attempts {
         let mut cmd = tokio::process::Command::new(&ytdlp);
+        cmd.env("PYTHONIOENCODING", "utf-8");
         cmd.args(&args);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(0x08000000);
@@ -913,12 +1098,32 @@ pub async fn media_downloader_download(
     let out = out_opt.ok_or_else(|| format!("yt-dlp gagal: {}", last_err))?;
 
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let prefix = format!("{}_{}.", base_name, ts);
     let saved_path = stdout
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && Path::new(l).is_file())
+        .filter(|l| !l.is_empty() && *l != "NA" && Path::new(l).is_file())
         .last()
         .map(PathBuf::from)
+        .or_else(|| {
+            std::fs::read_dir(&out_dir)
+                .ok()?
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| {
+                                n.starts_with(&prefix)
+                                    && !n.ends_with(".part")
+                                    && !n.ends_with(".ytdl")
+                                    && !n.ends_with(".temp")
+                            })
+                            .unwrap_or(false)
+                })
+                .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+        })
         .ok_or_else(|| "File hasil download tidak ditemukan.".to_string())?;
 
     let size_bytes = std::fs::metadata(&saved_path).map(|m| m.len()).unwrap_or(0);

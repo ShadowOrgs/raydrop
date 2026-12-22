@@ -174,8 +174,8 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### What's New in $tag
-- **DSP ↔ AI Voice Switching & Clarity Fix**: Cleanly awaits DSP teardown before starting AI Voice, removes aggressive `1.9x`/brickwall clipping that caused DSP crackling, and prevents `Rekam Test 5s` from re-enabling DSP while AI Voice is active.
-- **AI Voice Hear Myself Fallback**: Automatically selects real speakers/headphones for `Hear Myself` when Windows default output is set to `CABLE Input`.
+- **YouTube, Instagram & Social Video Downloader Fixes**: Fixed YouTube downloaded file lookup for Unicode titles, added uncropped Instagram full-res image extraction (`/media/?size=l`), and prioritized video extraction (`yt-dlp` + `fxtwitter` fallback) for X/Twitter, TikTok, and Facebook.
+- **DSP Female Voice Tuning**: Re-tuned all 8 DSP female presets with natural pitch/formant balance and warmer EQ to eliminate shrill/tinny artifacts.
 "@
 
 # 7. Create or Get GitHub Release
