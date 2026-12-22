@@ -39,6 +39,53 @@ pub struct MediaDownloadOutput {
     pub kind: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaGalleryItem {
+    pub id: String,
+    pub kind: String, // "image" | "gif" | "video" | "mp3"
+    pub title: String,
+    pub platform: String,
+    pub source_url: String,
+    pub file_path: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    pub created_at: u64,
+}
+
+fn gallery_index_path() -> Result<PathBuf, String> {
+    let base = BaseDirs::new()
+        .map(|b| b.data_local_dir().join("raydrop").join("media-downloader"))
+        .unwrap_or_else(|| PathBuf::from(".raydrop-media-downloader"));
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    Ok(base.join("gallery.json"))
+}
+
+fn read_gallery_index() -> Vec<MediaGalleryItem> {
+    let Ok(p) = gallery_index_path() else {
+        return Vec::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<MediaGalleryItem>>(&raw).unwrap_or_default()
+}
+
+fn write_gallery_index(items: &[MediaGalleryItem]) -> Result<(), String> {
+    let p = gallery_index_path()?;
+    let json = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    std::fs::write(p, json).map_err(|e| e.to_string())
+}
+
+fn push_gallery_entry(item: MediaGalleryItem) {
+    let mut items = read_gallery_index();
+    items.retain(|x| x.file_path != item.file_path);
+    items.insert(0, item);
+    if items.len() > 200 {
+        items.truncate(200);
+    }
+    let _ = write_gallery_index(&items);
+}
+
 fn managed_ytdlp_path() -> Result<PathBuf, String> {
     let base = BaseDirs::new()
         .map(|b| b.data_local_dir().join("raydrop").join("bin"))
@@ -189,6 +236,8 @@ fn decode_html_entities(s: &str) -> String {
         .replace("&#x27;", "'")
         .replace("&#39;", "'")
         .replace("\\u0026", "&")
+        .replace("\\u002F", "/")
+        .replace("\\u002f", "/")
         .replace("\\/", "/")
 }
 
@@ -281,23 +330,26 @@ async fn inspect_html_social(url: &str, platform: &str) -> Option<MediaInspectRe
         .build()
         .ok()?;
 
-    let mut target_urls = vec![url.to_string()];
-    if platform == "instagram" {
+    let mut attempts: Vec<(String, &str)> = Vec::new();
+    if platform == "instagram" || platform == "facebook" {
         let clean = url.split('?').next().unwrap_or(url).trim_end_matches('/');
-        target_urls.push(format!("{}/embed/captioned/", clean));
+        attempts.push((url.to_string(), "facebookexternalhit/1.1"));
+        attempts.push((url.to_string(), "WhatsApp/2.23.20.0"));
+        attempts.push((format!("{}/embed/captioned/", clean), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"));
+        attempts.push((format!("{}/embed/", clean), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"));
+    } else {
+        attempts.push((url.to_string(), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"));
+        attempts.push((url.to_string(), "facebookexternalhit/1.1"));
     }
 
     let mut items: Vec<MediaPreviewItem> = Vec::new();
     let mut title = String::new();
     let mut thumbnail: Option<String> = None;
 
-    for target in target_urls {
+    for (target, ua) in attempts {
         let Ok(resp) = client
             .get(&target)
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            )
+            .header("User-Agent", ua)
             .header("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
             .send()
             .await
@@ -723,14 +775,29 @@ pub async fn media_downloader_download(
                 file.write_all(&chunk).map_err(|e| e.to_string())?;
                 written += chunk.len() as u64;
                 if total > 0 {
-                    let pct = ((written * 100) / total).min(100);
+                    let _pct = ((written * 100) / total).min(100);
                     #[cfg(feature = "desktop")]
-                    let _ = app.emit("media-downloader-progress", serde_json::json!({ "percent": pct, "status": "Mengunduh..." }));
+                    let _ = app.emit("media-downloader-progress", serde_json::json!({ "percent": _pct, "status": "Mengunduh..." }));
                 }
             }
             file.flush().map_err(|e| e.to_string())?;
+            let path_str = dest.to_string_lossy().to_string();
+            let platform = detect_platform(&url);
+            push_gallery_entry(MediaGalleryItem {
+                id: format!("dl_{}", ts),
+                kind: mode.clone(),
+                title: base_name.clone(),
+                platform,
+                source_url: url.clone(),
+                file_path: path_str.clone(),
+                filename: filename.clone(),
+                size_bytes: written,
+                created_at: ts,
+            });
+            #[cfg(feature = "desktop")]
+            let _ = app.emit("media-downloader-progress", serde_json::json!({ "percent": 100, "status": "Selesai!" }));
             return Ok(MediaDownloadOutput {
-                file_path: dest.to_string_lossy().to_string(),
+                file_path: path_str,
                 filename,
                 size_bytes: written,
                 kind: mode,
@@ -787,7 +854,7 @@ pub async fn media_downloader_download(
             args.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
         }
     }
-    args.push(url);
+    args.push(url.clone());
     cmd.args(&args);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x08000000);
@@ -817,13 +884,106 @@ pub async fn media_downloader_download(
         .unwrap_or("media")
         .to_string();
 
+    let path_str = saved_path.to_string_lossy().to_string();
+    let platform = detect_platform(&url);
+    push_gallery_entry(MediaGalleryItem {
+        id: format!("dl_{}", ts),
+        kind: mode.clone(),
+        title: base_name,
+        platform,
+        source_url: url,
+        file_path: path_str.clone(),
+        filename: filename.clone(),
+        size_bytes,
+        created_at: ts,
+    });
+
     #[cfg(feature = "desktop")]
     let _ = app.emit("media-downloader-progress", serde_json::json!({ "percent": 100, "status": "Selesai!" }));
 
     Ok(MediaDownloadOutput {
-        file_path: saved_path.to_string_lossy().to_string(),
+        file_path: path_str,
         filename,
         size_bytes,
         kind: mode,
     })
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn media_downloader_gallery_list() -> Result<Vec<MediaGalleryItem>, String> {
+    let items = read_gallery_index()
+        .into_iter()
+        .filter(|item| Path::new(&item.file_path).is_file())
+        .collect::<Vec<_>>();
+    let _ = write_gallery_index(&items);
+    Ok(items)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn media_downloader_gallery_delete(id: String) -> Result<Vec<MediaGalleryItem>, String> {
+    let mut items = read_gallery_index();
+    items.retain(|x| x.id != id);
+    write_gallery_index(&items)?;
+    Ok(items)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn media_downloader_gallery_read_data_url(file_path: String) -> Result<String, String> {
+    let p = Path::new(&file_path);
+    if !p.is_file() {
+        return Err("File tidak ditemukan di disk.".to_string());
+    }
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+    if meta.len() > 25_000_000 {
+        return Err("File terlalu besar untuk preview inline (>25MB).".to_string());
+    }
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "jpg" | "jpeg" => "image/jpeg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        _ => "application/octet-stream",
+    };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{};base64,{}", mime, b64))
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn media_downloader_open_folder(file_path: String) -> Result<(), String> {
+    let p = Path::new(&file_path);
+    #[cfg(target_os = "windows")]
+    {
+        if p.is_file() {
+            let _ = std::process::Command::new("explorer")
+                .args(["/select,", &file_path])
+                .spawn();
+        } else if let Some(parent) = p.parent() {
+            let _ = std::process::Command::new("explorer").arg(parent).spawn();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if p.is_file() {
+            let _ = std::process::Command::new("open").args(["-R", &file_path]).spawn();
+        } else if let Some(parent) = p.parent() {
+            let _ = std::process::Command::new("open").arg(parent).spawn();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let target = p.parent().unwrap_or(p);
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
+    Ok(())
 }

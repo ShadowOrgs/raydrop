@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { get } from "svelte/store";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
     Sparkles,
@@ -58,6 +59,8 @@
 
   let availableModels: AiModelEntry[] = [];
   let runtimeInstalled = false;
+  let downloadingModelId = "";
+  let downloadProgressPct = 0;
   let noticeMsg = "";
   let errorMsg = "";
 
@@ -105,10 +108,13 @@
   let apiPort = 17890;
   let apiKeyInput = "";
   let apiPublicUrlInput = "";
+  let apiAutoTunnel = true;
   let apiBusy = false;
 
   $: activeProfile =
     $voiceProfiles.find((p) => p.id === $activeVoiceProfileId) || $voiceProfiles[0];
+  $: selectedModelEntry =
+    availableModels.find((m) => m.id === activeProfile?.model_id) || null;
 
   function showNotice(msg: string) {
     errorMsg = "";
@@ -118,6 +124,35 @@
   function showError(err: unknown) {
     noticeMsg = "";
     errorMsg = String(err);
+  }
+
+  async function handleDownloadModel(modelId: string) {
+    const model = availableModels.find((m) => m.id === modelId);
+    if (!model || downloadingModelId) return;
+    downloadingModelId = model.id;
+    downloadProgressPct = 0;
+    errorMsg = "";
+    noticeMsg = `Mengunduh model '${model.name}'...`;
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<{ model_id: string; percent: number }>(
+        "ai-voice-download-progress",
+        (ev) => {
+          if (ev.payload?.model_id === model.id) {
+            downloadProgressPct = ev.payload.percent || 0;
+          }
+        },
+      );
+      await invoke("ai_voice_download_model", { modelId: model.id });
+      await refreshModelsAndApi();
+      showNotice(`Model '${model.name}' berhasil di-download & siap digunakan!`);
+    } catch (e) {
+      showError(e);
+    } finally {
+      if (unlisten) unlisten();
+      downloadingModelId = "";
+      downloadProgressPct = 0;
+    }
   }
 
   async function refreshModelsAndApi() {
@@ -653,10 +688,26 @@
       });
       if (apiStatus?.running) {
         apiStatus = await invoke<VoiceApiStatus>("voice_api_stop");
+        if (apiPublicUrlInput.includes(".trycloudflare.com")) {
+          apiPublicUrlInput = "";
+        }
         showNotice("TTS API Server dihentikan.");
       } else {
-        apiStatus = await invoke<VoiceApiStatus>("voice_api_start", { port: Number(apiPort) || 17890 });
-        showNotice(`TTS API Server aktif di port ${apiStatus.port}!`);
+        if (apiAutoTunnel && apiPublicUrlInput.includes(".trycloudflare.com")) {
+          apiPublicUrlInput = "";
+        }
+        apiStatus = await invoke<VoiceApiStatus>("voice_api_start", {
+          port: Number(apiPort) || 17890,
+          autoTunnel: apiAutoTunnel,
+        });
+        if (apiStatus?.public_url) {
+          apiPublicUrlInput = apiStatus.public_url;
+        }
+        showNotice(
+          apiStatus?.public_url
+            ? `TTS API Server & Public Tunnel aktif (${apiStatus.public_url})!`
+            : `TTS API Server aktif di port ${apiStatus.port}!`,
+        );
       }
     } catch (e) {
       showError(e);
@@ -709,8 +760,23 @@
     </div>
   {/if}
   {#if errorMsg}
-    <div class="mx-4 sm:mx-6 mt-3 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
-      {errorMsg}
+    <div class="mx-4 sm:mx-6 mt-3 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex flex-wrap items-center justify-between gap-2">
+      <span>{errorMsg}</span>
+      {#if selectedModelEntry && !selectedModelEntry.installed}
+        <button
+          type="button"
+          on:click={() => handleDownloadModel(selectedModelEntry.id)}
+          disabled={!!downloadingModelId}
+          class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
+        >
+          <Download class="w-3.5 h-3.5" />
+          <span>
+            {downloadingModelId === selectedModelEntry.id
+              ? `Downloading ${downloadProgressPct}%...`
+              : `Download ${selectedModelEntry.name}`}
+          </span>
+        </button>
+      {/if}
     </div>
   {/if}
 
@@ -774,16 +840,45 @@
           <div>
             <div class="flex justify-between text-[10px] text-slate-400 mb-1">
               <span>Model AI</span>
+              {#if selectedModelEntry && !selectedModelEntry.installed}
+                <button
+                  type="button"
+                  on:click={() => handleDownloadModel(selectedModelEntry.id)}
+                  disabled={!!downloadingModelId}
+                  class="text-indigo-400 hover:text-indigo-300 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Download class="w-3 h-3" />
+                  <span>
+                    {downloadingModelId === selectedModelEntry.id
+                      ? `${downloadProgressPct}%`
+                      : "Download"}
+                  </span>
+                </button>
+              {/if}
             </div>
-            <select
-              value={activeProfile.model_id}
-              on:change={(e) => updateActiveField("model_id", e.currentTarget.value)}
-              class="w-full px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-white"
-            >
-              {#each availableModels as m}
-                <option value={m.id}>{m.name} {m.installed ? "" : "(Belum download)"}</option>
-              {/each}
-            </select>
+            <div class="flex items-center gap-1.5">
+              <select
+                value={activeProfile.model_id}
+                on:change={(e) => updateActiveField("model_id", e.currentTarget.value)}
+                class="w-full px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-white"
+              >
+                {#each availableModels as m}
+                  <option value={m.id}>{m.name} {m.installed ? "" : "(Belum download)"}</option>
+                {/each}
+              </select>
+              {#if selectedModelEntry && !selectedModelEntry.installed}
+                <button
+                  type="button"
+                  on:click={() => handleDownloadModel(selectedModelEntry.id)}
+                  disabled={!!downloadingModelId}
+                  title="Download model AI ini"
+                  class="shrink-0 px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Download class="w-3 h-3" />
+                  <span>{downloadingModelId === selectedModelEntry.id ? `${downloadProgressPct}%` : "Unduh"}</span>
+                </button>
+              {/if}
+            </div>
           </div>
           <div>
             <div class="flex justify-between text-[10px] text-slate-400 mb-1">
@@ -1214,16 +1309,26 @@
               Akses via Localhost, LAN, Tailscale (`100.x.x.x`), atau Public Tunnel URL.
             </div>
           </div>
-          <button
-            type="button"
-            disabled={apiBusy}
-            on:click={handleToggleApi}
-            class="px-4 py-2 rounded-xl text-xs font-bold cursor-pointer {apiStatus?.running
-              ? 'bg-rose-600 hover:bg-rose-500 text-white'
-              : 'bg-emerald-600 hover:bg-emerald-500 text-white'}"
-          >
-            {apiStatus?.running ? "Stop TTS API" : "Aktifkan TTS API"}
-          </button>
+          <div class="flex flex-wrap items-center gap-3">
+            <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+              <input type="checkbox" bind:checked={apiAutoTunnel} class="accent-emerald-500 rounded" />
+              <span>Auto Public Tunnel</span>
+            </label>
+            <button
+              type="button"
+              disabled={apiBusy}
+              on:click={handleToggleApi}
+              class="px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 {apiStatus?.running
+                ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                : 'bg-emerald-600 hover:bg-emerald-500 text-white'}"
+            >
+              {apiBusy
+                ? "Menyiapkan Tunnel..."
+                : apiStatus?.running
+                  ? "Stop TTS API"
+                  : "Aktifkan TTS API"}
+            </button>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1244,11 +1349,11 @@
             />
           </div>
           <div>
-            <label class="block text-[10px] text-slate-400 mb-1">Public Tunnel / Relay URL (Opsional)</label>
+            <label class="block text-[10px] text-slate-400 mb-1">Public Tunnel URL (Otomatis / Custom)</label>
             <input
               type="text"
               bind:value={apiPublicUrlInput}
-              placeholder="https://your-tunnel.trycloudflare.com"
+              placeholder={apiAutoTunnel ? "Otomatis dibuat saat Aktifkan TTS API..." : "https://your-tunnel.trycloudflare.com"}
               class="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono"
             />
           </div>
@@ -1268,8 +1373,17 @@
               </div>
             {/if}
             {#if apiStatus.public_url}
-              <div class="text-slate-300">
-                Public: <span class="text-amber-300">{apiStatus.public_url}/v1/text-to-speech/{activeProfile?.id}</span>
+              <div class="flex items-center justify-between gap-2 text-slate-300">
+                <span class="truncate">
+                  Public: <span class="text-amber-300">{apiStatus.public_url}/v1/text-to-speech/{activeProfile?.id}</span>
+                </span>
+                <button
+                  type="button"
+                  on:click={() => copyShareText(`${apiStatus?.public_url}/v1/text-to-speech/${activeProfile?.id}`)}
+                  class="shrink-0 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-amber-200 cursor-pointer"
+                >
+                  Copy
+                </button>
               </div>
             {/if}
           </div>

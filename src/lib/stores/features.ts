@@ -87,8 +87,16 @@ export const RAYDROP_FEATURES: FeatureDefinition[] = [
   },
   {
     id: 'converter',
-    label: 'Converter & Downloader',
-    description: 'Image, media & document converter + IG/Pinterest/YouTube downloader',
+    label: 'File Converter',
+    description: 'Image Studio, DOCX/PDF, Video/Audio & Mobile Icon Pack',
+    category: 'productivity',
+    categoryLabel: 'Productivity & Media',
+    section: 'more',
+  },
+  {
+    id: 'downloader',
+    label: 'Media Downloader',
+    description: 'Download Image, GIF, Video & MP3 from IG, Pinterest, FB, TikTok, X & YouTube + Gallery',
     category: 'productivity',
     categoryLabel: 'Productivity & Media',
     section: 'more',
@@ -197,7 +205,7 @@ export const FEATURE_PRESETS: { id: string; name: string; subtitle: string; feat
   {
     id: 'full',
     name: 'Semua Fitur',
-    subtitle: 'Aktifkan seluruh 18 modul Raydrop',
+    subtitle: 'Aktifkan seluruh 19 modul Raydrop',
     features: [...ALL_FEATURE_IDS],
   },
 ];

@@ -19,6 +19,7 @@
     Volume2,
     LayoutGrid,
     X,
+    Download,
   } from "lucide-svelte";
   import {
     activeMainTab,
@@ -53,7 +54,8 @@
     { id: "clipboard", label: "Copy History", icon: ClipboardList },
     { id: "copyeverywhere", label: "Copy Paste Everywhere", icon: ClipboardPaste },
     { id: "notes", label: "Notes & Lists", icon: StickyNote },
-    { id: "converter", label: "Converter & Downloader", icon: Wand2 },
+    { id: "converter", label: "File Converter", icon: Wand2 },
+    { id: "downloader", label: "Media Downloader", icon: Download },
     { id: "webdebugger", label: "Web Debugger", icon: Globe },
     { id: "skills", label: "AI Skills Library", icon: Sparkles },
     { id: "mcplibrary", label: "MCP Library", icon: Plug },

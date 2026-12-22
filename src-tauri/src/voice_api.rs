@@ -1,7 +1,10 @@
 use base64::Engine as _;
+use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader as StdBufReader};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -49,6 +52,7 @@ struct ElevenLabsVoiceSettings {
 struct ServerHandle {
     port: u16,
     shutdown_tx: oneshot::Sender<()>,
+    tunnel_child: Option<std::process::Child>,
 }
 
 struct VoiceApiShared {
@@ -409,8 +413,88 @@ pub async fn voice_api_set_config(api_key: Option<String>, public_url: Option<St
     Ok(current_status())
 }
 
+fn managed_cloudflared_path() -> Result<PathBuf, String> {
+    let base = BaseDirs::new()
+        .map(|b| b.data_local_dir().join("raydrop").join("bin"))
+        .unwrap_or_else(|| PathBuf::from(".raydrop-bin"));
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let name = if cfg!(target_os = "windows") {
+        "cloudflared.exe"
+    } else {
+        "cloudflared"
+    };
+    Ok(base.join(name))
+}
+
+async fn find_or_install_cloudflared() -> Result<String, String> {
+    if let Ok(p) = managed_cloudflared_path() {
+        if p.is_file() {
+            return Ok(p.to_string_lossy().to_string());
+        }
+    }
+    for candidate in ["cloudflared", "/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"] {
+        let mut probe = tokio::process::Command::new(candidate);
+        probe.arg("--version");
+        #[cfg(target_os = "windows")]
+        probe.creation_flags(0x08000000);
+        if let Ok(out) = probe.output().await {
+            if out.status.success() {
+                return Ok(candidate.to_string());
+            }
+        }
+    }
+
+    let url = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", _) => "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe",
+        ("linux", "aarch64") => "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64",
+        ("linux", _) => "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+        _ => return Err("Silakan install cloudflared (brew install cloudflared) untuk Auto Tunnel di macOS.".to_string()),
+    };
+
+    let target = managed_cloudflared_path()?;
+    let tmp = target.with_extension("tmp");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Gagal mengunduh cloudflared: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Gagal mengunduh cloudflared: HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+    }
+    if target.exists() {
+        let _ = std::fs::remove_file(&target);
+    }
+    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+fn extract_trycloudflare_url(line: &str) -> Option<String> {
+    let start = line.find("https://")?;
+    let rest = &line[start..];
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '|' || c == ')')
+        .unwrap_or(rest.len());
+    let candidate = &rest[..end];
+    if candidate.contains(".trycloudflare.com") {
+        Some(candidate.trim_end_matches('/').to_string())
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn voice_api_start(port: Option<u16>) -> Result<VoiceApiStatus, String> {
+pub async fn voice_api_start(port: Option<u16>, auto_tunnel: Option<bool>) -> Result<VoiceApiStatus, String> {
     voice_api_stop().await?;
     let target_port = port.unwrap_or(17890);
     let st = shared().clone();
@@ -436,10 +520,65 @@ pub async fn voice_api_start(port: Option<u16>) -> Result<VoiceApiStatus, String
         }
     });
 
+    let mut tunnel_child: Option<std::process::Child> = None;
+    let should_tunnel = auto_tunnel.unwrap_or(true);
+    let has_manual_public = shared()
+        .public_url
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|u| !u.trim().is_empty() && !u.contains(".trycloudflare.com"))
+        .unwrap_or(false);
+
+    if should_tunnel && !has_manual_public {
+        if let Ok(cf_bin) = find_or_install_cloudflared().await {
+            let mut cmd = std::process::Command::new(&cf_bin);
+            cmd.args([
+                "tunnel",
+                "--url",
+                &format!("http://127.0.0.1:{}", target_port),
+                "--no-autoupdate",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+            if let Ok(mut child) = cmd.spawn() {
+                let (url_tx, url_rx) = oneshot::channel::<String>();
+                let url_tx_shared = Arc::new(Mutex::new(Some(url_tx)));
+
+                if let Some(stderr) = child.stderr.take() {
+                    let tx_ref = url_tx_shared.clone();
+                    std::thread::spawn(move || {
+                        let reader = StdBufReader::new(stderr);
+                        for line in reader.lines().map_while(Result::ok) {
+                            if let Some(found) = extract_trycloudflare_url(&line) {
+                                if let Ok(mut g) = shared().public_url.lock() {
+                                    *g = Some(found.clone());
+                                }
+                                if let Ok(mut t) = tx_ref.lock() {
+                                    if let Some(sender) = t.take() {
+                                        let _ = sender.send(found);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(10), url_rx).await;
+                tunnel_child = Some(child);
+            }
+        }
+    }
+
     if let Ok(mut guard) = shared().server.lock() {
         *guard = Some(ServerHandle {
             port: target_port,
             shutdown_tx: tx,
+            tunnel_child,
         });
     }
     Ok(current_status())
@@ -454,8 +593,17 @@ pub async fn voice_api_stop() -> Result<VoiceApiStatus, String> {
 pub fn shutdown_sync() {
     let st = shared();
     if let Ok(mut guard) = st.server.lock() {
-        if let Some(h) = guard.take() {
+        if let Some(mut h) = guard.take() {
             let _ = h.shutdown_tx.send(());
+            if let Some(ref mut child) = h.tunnel_child {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    if let Ok(mut g) = st.public_url.lock() {
+        if g.as_deref().map(|u| u.contains(".trycloudflare.com")).unwrap_or(false) {
+            *g = None;
         }
     }
 }

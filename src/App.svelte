@@ -176,7 +176,8 @@
     { id: "clipboard", label: "Copy History" },
     { id: "copyeverywhere", label: "Copy Everywhere" },
     { id: "notes", label: "Notes" },
-    { id: "converter", label: "Converter & DL" },
+    { id: "converter", label: "Converter" },
+    { id: "downloader", label: "Downloader" },
     { id: "skills", label: "AI Skills" },
     { id: "raybot", label: "RayBot Chat" },
     { id: "llmbridge", label: "LLM Bridge" },
@@ -1203,12 +1204,33 @@
                   <Wand2 class="w-5 h-5" />
                 </div>
                 <div class="mt-2">
-                  <div class="text-xs font-bold text-white">Converter &amp; Downloader</div>
+                  <div class="text-xs font-bold text-white">File Converter</div>
                   <div class="text-[10px] text-amber-200/75 truncate">
-                    Convert, IG, Pinterest &amp; YT
+                    Images, Media &amp; Docs
                   </div>
                 </div>
               </button>
+
+              <!-- Media Downloader -->
+              {#if $enabledFeaturesSet.has("downloader")}
+                <button
+                  type="button"
+                  on:click={() => activeMainTab.set("downloader")}
+                  class="relative p-3.5 rounded-2xl bg-gradient-to-br from-indigo-600/30 to-slate-900 border border-indigo-500/40 text-left flex flex-col justify-between min-h-[100px] shadow-md active:scale-[0.98] transition cursor-pointer"
+                >
+                  <div
+                    class="w-9 h-9 rounded-xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300"
+                  >
+                    <Globe class="w-5 h-5" />
+                  </div>
+                  <div class="mt-2">
+                    <div class="text-xs font-bold text-white">Media Downloader</div>
+                    <div class="text-[10px] text-indigo-200/75 truncate">
+                      IG, Pinterest, YT &amp; Gallery
+                    </div>
+                  </div>
+                </button>
+              {/if}
 
               <!-- Copy History -->
               <button
@@ -1588,6 +1610,21 @@
               : 'hidden'}"
           >
             {#await import("./lib/components/ConverterView.svelte")}
+              <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
+            {:then view}
+              <svelte:component this={view.default} />
+            {:catch error}
+              <p class="p-4 text-sm text-rose-400" role="alert">Gagal memuat fitur: {String(error)}</p>
+            {/await}
+          </div>
+        {/if}
+        {#if $enabledFeaturesSet.has("downloader") && visitedTabs.downloader}
+          <div
+            class="h-full w-full {$activeMainTab === 'downloader'
+              ? 'flex flex-col'
+              : 'hidden'}"
+          >
+            {#await import("./lib/components/MediaDownloaderView.svelte")}
               <p class="p-4 text-sm text-slate-400" role="status">Memuat fitur...</p>
             {:then view}
               <svelte:component this={view.default} />

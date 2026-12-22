@@ -61,6 +61,7 @@ export type MainTab =
   | 'copyeverywhere'
   | 'notes'
   | 'converter'
+  | 'downloader'
   | 'webdebugger'
   | 'skills'
   | 'mcplibrary'

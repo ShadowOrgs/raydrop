@@ -102,13 +102,13 @@ if __name__ == "__main__":
         with open("package.json", encoding="utf-8") as package_file:
             tag = f"v{json.load(package_file)['version']}"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: AI Voice Studio, TTS API & Universal Media Downloader"
+    title = f"Raydrop {tag}: Dedicated Media Downloader, Auto TTS Tunnel & Voice Presets"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: AI Voice Studio, TTS API & Universal Media Downloader</h2>
+<h2 align="center">Raydrop {tag}: Dedicated Media Downloader, Auto TTS Tunnel & Voice Presets</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, AI Voice Studio & Universal Media Downloader.</strong><br/>
@@ -127,9 +127,9 @@ if __name__ == "__main__":
 
 ### What's New
 
-- **AI Voice Studio & TTS API**: Text-to-Speech with local RVC AI voices (including new AI Male `Nanzhu`), Prompt Voice Design, Audio/Video-to-SRT transcription, Podcast & Dubbing, persistent Voice Gallery, and ElevenLabs-compatible HTTP TTS API (LAN & Tailscale).
-- **RayBot Voice Reply & Replay**: Keep-warm AI voice replies in RayBot Chat plus inline speaker replay buttons on chat bubbles.
-- **Universal Media Downloader**: Download Images, GIFs, MP4 Videos (with resolution picker), and MP3 Audio from Instagram, Pinterest, Facebook, TikTok, X, and YouTube with an interactive Preview Modal.
+- **Dedicated Media Downloader & Gallery**: Separated Media Downloader into its own full page with persistent Gallery, lightbox preview, folder shortcut, and fixed Instagram image post extraction.
+- **Voice Studio Auto Public Tunnel & Model Download**: Auto-starts Cloudflare Quick Tunnel (`trycloudflare.com`) for ElevenLabs-compatible TTS API, added one-click AI model download inside Voice Studio, and expanded anime/podcast voice profiles & Voice Changer presets.
+- **macOS Release CI Fix**: Split macOS DMG builds into parallel `aarch64` and `x86_64` jobs to prevent 15-minute runner cancellations.
 """
     notes_path = Path(__file__).resolve().parent.parent / ".github" / "release-notes" / f"{tag}.md"
     if notes_path.is_file():

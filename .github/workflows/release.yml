@@ -44,11 +44,12 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            AI Voice Studio, ElevenLabs-compatible TTS API, RayBot Voice Reply, and Universal Media Downloader.
+            Dedicated Media Downloader & Gallery, Auto TTS Public Tunnel, and expanded Voice Presets.
 
-            - Added AI Male voice model (Nanzhu) and keep-warm RayBot Voice Reply with inline speaker replay button.
-            - Added AI Voice Studio with Prompt Voice Design, Audio/Video-to-SRT transcription, Podcast/Dubbing, Voice Gallery, and ElevenLabs-compatible HTTP TTS API (LAN & Tailscale).
-            - Added Universal Media Downloader (Instagram, Pinterest, Facebook, TikTok, X, YouTube) for Images, GIFs, MP4 Video, and MP3 Audio with Preview Modal.
+            - Separated Media Downloader into a dedicated full page with persistent Gallery and fixed Instagram image extraction.
+            - Added automatic Cloudflare Quick Tunnel for Voice Studio TTS API and direct model download button in Voice Studio.
+            - Expanded sample Voice Profiles and default Voice Changer presets (anime, VTuber, podcast, FX).
+            - Split macOS DMG builds into parallel aarch64 and x86_64 jobs.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
@@ -65,8 +66,13 @@ jobs:
           # libspa 0.10 needs newer SPA headers than Ubuntu 22.04 provides.
           - platform: 'ubuntu-24.04'
             args: '--bundles deb,appimage'
+            rust_target: ''
           - platform: 'macos-latest'
-            args: '--target universal-apple-darwin --bundles dmg'
+            args: '--target aarch64-apple-darwin --bundles dmg'
+            rust_target: 'aarch64-apple-darwin'
+          - platform: 'macos-latest'
+            args: '--target x86_64-apple-darwin --bundles dmg'
+            rust_target: 'x86_64-apple-darwin'
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -89,7 +95,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rust_target }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -100,6 +106,7 @@ jobs:
         run: npm ci
 
       - name: Native backend unit tests
+        if: matrix.platform == 'ubuntu-24.04' || matrix.rust_target == 'aarch64-apple-darwin'
         run: cargo test --manifest-path scripts/portable-backend-tests/Cargo.toml --locked
 
       - name: X11 capture and input integration
@@ -118,11 +125,12 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            AI Voice Studio, ElevenLabs-compatible TTS API, RayBot Voice Reply, and Universal Media Downloader.
+            Dedicated Media Downloader & Gallery, Auto TTS Public Tunnel, and expanded Voice Presets.
 
-            - Added AI Male voice model (Nanzhu) and keep-warm RayBot Voice Reply with inline speaker replay button.
-            - Added AI Voice Studio with Prompt Voice Design, Audio/Video-to-SRT transcription, Podcast/Dubbing, Voice Gallery, and ElevenLabs-compatible HTTP TTS API (LAN & Tailscale).
-            - Added Universal Media Downloader (Instagram, Pinterest, Facebook, TikTok, X, YouTube) for Images, GIFs, MP4 Video, and MP3 Audio with Preview Modal.
+            - Separated Media Downloader into a dedicated full page with persistent Gallery and fixed Instagram image extraction.
+            - Added automatic Cloudflare Quick Tunnel for Voice Studio TTS API and direct model download button in Voice Studio.
+            - Expanded sample Voice Profiles and default Voice Changer presets (anime, VTuber, podcast, FX).
+            - Split macOS DMG builds into parallel aarch64 and x86_64 jobs.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.

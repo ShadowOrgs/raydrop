@@ -174,9 +174,9 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### What's New in $tag
-- **AI Voice Studio & TTS API**: Text-to-Speech with local RVC AI voices (including new AI Male `Nanzhu`), Prompt Voice Design, Audio/Video-to-SRT transcription, Podcast & Dubbing, persistent Voice Gallery, and ElevenLabs-compatible HTTP TTS API (LAN & Tailscale).
-- **RayBot Voice Reply & Replay**: Keep-warm AI voice replies in RayBot Chat plus inline speaker replay buttons on chat bubbles.
-- **Universal Media Downloader**: Download Images, GIFs, MP4 Videos (with resolution picker), and MP3 Audio from Instagram, Pinterest, Facebook, TikTok, X, and YouTube with an interactive Preview Modal.
+- **Dedicated Media Downloader & Gallery**: Separated Media Downloader into its own full page with persistent Gallery, lightbox preview, folder shortcut, and fixed Instagram image post extraction.
+- **Voice Studio Auto Public Tunnel & Model Download**: Auto-starts Cloudflare Quick Tunnel (`trycloudflare.com`) for ElevenLabs-compatible TTS API, added one-click AI model download inside Voice Studio, and expanded anime/podcast voice profiles & Voice Changer presets.
+- **macOS Release CI Fix**: Split macOS DMG builds into parallel `aarch64` and `x86_64` jobs to prevent 15-minute runner cancellations.
 "@
 
 # 7. Create or Get GitHub Release
