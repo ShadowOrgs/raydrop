@@ -174,8 +174,7 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### What's New in $tag
-- **YouTube, X/Twitter & Instagram Multi-Slide Downloader**: Enforced combined video+audio streams on YouTube (`tv,web`/`ios` fallbacks), normalized X `/mediaviewer` URLs via `fxtwitter`, added **Download Semua** for multi-slide Instagram carousels, and added a Share-link usage tip.
-- **macOS CI Runner Pool Split**: Assigned `macos-14` (`aarch64`) and `macos-15-intel` (`x86_64`) to separate runner pools in GitHub Actions.
+- **Built-in Social Login & Session Cookies (Media Downloader)**: Added an integrated Tauri WebView login window for Instagram, X/Twitter, TikTok, Facebook, YouTube, and Pinterest with automatic `cookies.txt` sync to `yt-dlp` and HTTP extractors, plus browser cookie mode selection and `cookies.txt` import.
 "@
 
 # 7. Create or Get GitHub Release

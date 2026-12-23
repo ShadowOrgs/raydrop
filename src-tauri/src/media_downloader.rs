@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "desktop")]
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaPreviewItem {
@@ -52,11 +52,165 @@ pub struct MediaGalleryItem {
     pub created_at: u64,
 }
 
-fn gallery_index_path() -> Result<PathBuf, String> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaCookieConfig {
+    pub mode: String, // "auto" | "builtin" | "firefox" | "chrome" | "edge" | "custom" | "none"
+    pub custom_cookies_path: Option<String>,
+    pub saved_platforms: Vec<String>,
+}
+
+impl Default for MediaCookieConfig {
+    fn default() -> Self {
+        Self {
+            mode: "auto".to_string(),
+            custom_cookies_path: None,
+            saved_platforms: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaCookieStatus {
+    pub mode: String,
+    pub custom_cookies_path: Option<String>,
+    pub has_builtin_cookies: bool,
+    pub builtin_cookie_count: usize,
+    pub saved_platforms: Vec<String>,
+}
+
+fn media_downloader_data_dir() -> Result<PathBuf, String> {
     let base = BaseDirs::new()
         .map(|b| b.data_local_dir().join("raydrop").join("media-downloader"))
         .unwrap_or_else(|| PathBuf::from(".raydrop-media-downloader"));
     std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    Ok(base)
+}
+
+fn builtin_cookies_txt_path() -> Result<PathBuf, String> {
+    Ok(media_downloader_data_dir()?.join("cookies.txt"))
+}
+
+fn cookie_config_path() -> Result<PathBuf, String> {
+    Ok(media_downloader_data_dir()?.join("cookie_config.json"))
+}
+
+fn read_cookie_config() -> MediaCookieConfig {
+    let Ok(p) = cookie_config_path() else {
+        return MediaCookieConfig::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        return MediaCookieConfig::default();
+    };
+    serde_json::from_str::<MediaCookieConfig>(&raw).unwrap_or_default()
+}
+
+fn write_cookie_config(cfg: &MediaCookieConfig) -> Result<(), String> {
+    let p = cookie_config_path()?;
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    std::fs::write(p, json).map_err(|e| e.to_string())
+}
+
+fn count_netscape_cookies(path: &Path) -> usize {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    raw.lines()
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#') && t.split('\t').count() >= 7
+        })
+        .count()
+}
+
+fn build_cookie_status() -> MediaCookieStatus {
+    let cfg = read_cookie_config();
+    let count = builtin_cookies_txt_path()
+        .ok()
+        .map(|p| count_netscape_cookies(&p))
+        .unwrap_or(0);
+    MediaCookieStatus {
+        mode: cfg.mode,
+        custom_cookies_path: cfg.custom_cookies_path,
+        has_builtin_cookies: count > 0,
+        builtin_cookie_count: count,
+        saved_platforms: cfg.saved_platforms,
+    }
+}
+
+fn resolve_ytdlp_cookie_args() -> Vec<String> {
+    let cfg = read_cookie_config();
+    match cfg.mode.as_str() {
+        "none" => Vec::new(),
+        "firefox" | "chrome" | "edge" => {
+            vec!["--cookies-from-browser".to_string(), cfg.mode]
+        }
+        "custom" => {
+            if let Some(p) = cfg.custom_cookies_path.filter(|s| Path::new(s).is_file()) {
+                vec!["--cookies".to_string(), p]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => {
+            if let Ok(p) = builtin_cookies_txt_path() {
+                if p.is_file() && count_netscape_cookies(&p) > 0 {
+                    return vec!["--cookies".to_string(), p.to_string_lossy().to_string()];
+                }
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn cookie_header_for_url(url: &str) -> Option<String> {
+    let cfg = read_cookie_config();
+    let cookie_path = match cfg.mode.as_str() {
+        "none" | "firefox" | "chrome" | "edge" => return None,
+        "custom" => cfg.custom_cookies_path.map(PathBuf::from)?,
+        _ => builtin_cookies_txt_path().ok()?,
+    };
+    if !cookie_path.is_file() {
+        return None;
+    }
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(cookie_path).ok()?;
+    let mut pairs = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = t.split('\t').collect();
+        if cols.len() < 7 {
+            continue;
+        }
+        let dom = cols[0].trim().trim_start_matches('.').to_lowercase();
+        if host == dom || host.ends_with(&format!(".{}", dom)) {
+            pairs.push(format!("{}={}", cols[5], cols[6]));
+        }
+    }
+    if pairs.is_empty() {
+        None
+    } else {
+        Some(pairs.join("; "))
+    }
+}
+
+fn gallery_index_path() -> Result<PathBuf, String> {
+    let base = media_downloader_data_dir()?;
     Ok(base.join("gallery.json"))
 }
 
@@ -490,13 +644,14 @@ async fn inspect_html_social(url: &str, platform: &str) -> Option<MediaInspectRe
     let mut thumbnail: Option<String> = None;
 
     for (target, ua) in attempts {
-        let Ok(resp) = client
+        let mut req = client
             .get(&target)
             .header("User-Agent", ua)
-            .header("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
-            .send()
-            .await
-        else {
+            .header("Accept-Language", "en-US,en;q=0.9,id;q=0.8");
+        if let Some(cookie_hdr) = cookie_header_for_url(&target) {
+            req = req.header("Cookie", cookie_hdr);
+        }
+        let Ok(resp) = req.send().await else {
             continue;
         };
         if !resp.status().is_success() {
@@ -642,12 +797,14 @@ async fn inspect_html_social(url: &str, platform: &str) -> Option<MediaInspectRe
 async fn inspect_with_ytdlp(url: &str, platform: &str) -> Result<MediaInspectResult, String> {
     let ytdlp = find_or_install_ytdlp().await?;
     let mut cmd = tokio::process::Command::new(&ytdlp);
-    cmd.args([
-        "--dump-single-json",
-        "--no-playlist",
-        "--no-warnings",
-        url,
-    ]);
+    let mut args = vec![
+        "--dump-single-json".to_string(),
+        "--no-playlist".to_string(),
+        "--no-warnings".to_string(),
+    ];
+    args.extend(resolve_ytdlp_cookie_args());
+    args.push(url.to_string());
+    cmd.args(&args);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x08000000);
     let out = cmd
@@ -1032,6 +1189,7 @@ pub async fn media_downloader_download(
             a.push("--ffmpeg-location".to_string());
             a.push(ff_dir.clone());
         }
+        a.extend(resolve_ytdlp_cookie_args());
         a
     };
 
@@ -1268,4 +1426,196 @@ pub fn media_downloader_open_folder(file_path: String) -> Result<(), String> {
         let _ = std::process::Command::new("xdg-open").arg(target).spawn();
     }
     Ok(())
+}
+
+#[cfg(feature = "desktop")]
+fn sync_webview_cookies_to_disk(app: &tauri::AppHandle, platform_hint: Option<&str>) -> Result<MediaCookieStatus, String> {
+    let win = app
+        .get_webview_window("raydrop-social-login")
+        .ok_or_else(|| "Jendela login belum terbuka.".to_string())?;
+    let cookies = win.cookies().map_err(|e| format!("Gagal membaca cookies WebView: {e}"))?;
+    let mut lines = vec!["# Netscape HTTP Cookie File".to_string()];
+    let mut detected_platforms: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for c in &cookies {
+        let domain = c.domain().unwrap_or("");
+        if domain.is_empty() {
+            continue;
+        }
+        let d_low = domain.to_lowercase();
+        if d_low.contains("instagram") {
+            detected_platforms.insert("instagram".to_string());
+        } else if d_low.contains("x.com") || d_low.contains("twitter") {
+            detected_platforms.insert("twitter".to_string());
+        } else if d_low.contains("tiktok") {
+            detected_platforms.insert("tiktok".to_string());
+        } else if d_low.contains("facebook") {
+            detected_platforms.insert("facebook".to_string());
+        } else if d_low.contains("youtube") || d_low.contains("google") {
+            detected_platforms.insert("youtube".to_string());
+        } else if d_low.contains("pinterest") {
+            detected_platforms.insert("pinterest".to_string());
+        }
+        let include_sub = if domain.starts_with('.') { "TRUE" } else { "FALSE" };
+        let path = c.path().unwrap_or("/");
+        let secure = if c.secure().unwrap_or(false) { "TRUE" } else { "FALSE" };
+        let expiry = c
+            .expires_datetime()
+            .map(|dt| dt.unix_timestamp().max(0))
+            .unwrap_or(1893456000);
+        lines.push(format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            domain,
+            include_sub,
+            path,
+            secure,
+            expiry,
+            c.name(),
+            c.value()
+        ));
+    }
+    let out_path = builtin_cookies_txt_path()?;
+    std::fs::write(&out_path, lines.join("\n")).map_err(|e| e.to_string())?;
+
+    let mut cfg = read_cookie_config();
+    if cfg.mode == "none" {
+        cfg.mode = "auto".to_string();
+    }
+    for p in detected_platforms {
+        if !cfg.saved_platforms.contains(&p) {
+            cfg.saved_platforms.push(p);
+        }
+    }
+    if let Some(hint) = platform_hint {
+        if !hint.is_empty() && !cfg.saved_platforms.contains(&hint.to_string()) && cookies.len() > 0 {
+            cfg.saved_platforms.push(hint.to_string());
+        }
+    }
+    write_cookie_config(&cfg)?;
+    let status = build_cookie_status();
+    let _ = app.emit("media-downloader-cookies-updated", &status);
+    Ok(status)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn media_downloader_get_cookie_status() -> Result<MediaCookieStatus, String> {
+    Ok(build_cookie_status())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn media_downloader_set_cookie_mode(
+    mode: String,
+    custom_path: Option<String>,
+) -> Result<MediaCookieStatus, String> {
+    let mut cfg = read_cookie_config();
+    cfg.mode = mode;
+    if let Some(cp) = custom_path {
+        let trimmed = cp.trim().to_string();
+        cfg.custom_cookies_path = if trimmed.is_empty() { None } else { Some(trimmed) };
+    }
+    write_cookie_config(&cfg)?;
+    Ok(build_cookie_status())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn media_downloader_import_cookies_txt(source_path: String) -> Result<MediaCookieStatus, String> {
+    let src = Path::new(source_path.trim());
+    if !src.is_file() {
+        return Err("File cookies.txt tidak ditemukan.".to_string());
+    }
+    let count = count_netscape_cookies(src);
+    if count == 0 {
+        return Err("File cookies.txt tidak valid atau kosong (harus format Netscape cookies.txt).".to_string());
+    }
+    let dest = builtin_cookies_txt_path()?;
+    std::fs::copy(src, &dest).map_err(|e| format!("Gagal menyalin cookies.txt: {e}"))?;
+    let mut cfg = read_cookie_config();
+    cfg.mode = "builtin".to_string();
+    write_cookie_config(&cfg)?;
+    Ok(build_cookie_status())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn media_downloader_clear_cookies() -> Result<MediaCookieStatus, String> {
+    if let Ok(p) = builtin_cookies_txt_path() {
+        if p.exists() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    let mut cfg = read_cookie_config();
+    cfg.saved_platforms.clear();
+    write_cookie_config(&cfg)?;
+    Ok(build_cookie_status())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn media_downloader_open_login(
+    #[cfg(feature = "desktop")] app: tauri::AppHandle,
+    platform: String,
+) -> Result<(), String> {
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = platform;
+        return Err("Login browser hanya didukung di aplikasi Desktop.".to_string());
+    }
+    #[cfg(feature = "desktop")]
+    {
+        let login_url = match platform.to_lowercase().as_str() {
+            "instagram" => "https://www.instagram.com/accounts/login/",
+            "twitter" | "x" => "https://x.com/i/flow/login",
+            "tiktok" => "https://www.tiktok.com/login",
+            "facebook" => "https://www.facebook.com/",
+            "youtube" => "https://accounts.google.com/ServiceLogin?service=youtube",
+            "pinterest" => "https://www.pinterest.com/login/",
+            _ => "https://www.instagram.com/accounts/login/",
+        };
+        let parsed: tauri::Url = login_url.parse().map_err(|e| format!("URL tidak valid: {e}"))?;
+
+        if let Some(existing) = app.get_webview_window("raydrop-social-login") {
+            let _ = existing.navigate(parsed);
+            let _ = existing.set_focus();
+            return Ok(());
+        }
+
+        let profile_dir = BaseDirs::new()
+            .map(|b| b.data_local_dir().join("raydrop").join("social-webview-profile"))
+            .unwrap_or_else(|| PathBuf::from(".raydrop-social-profile"));
+        std::fs::create_dir_all(&profile_dir).map_err(|e| e.to_string())?;
+
+        let win = tauri::WebviewWindowBuilder::new(
+            &app,
+            "raydrop-social-login",
+            tauri::WebviewUrl::External(parsed),
+        )
+        .title(format!("Raydrop Social Login ({}) — Tutup jendela setelah login", platform.to_uppercase()))
+        .inner_size(980.0, 740.0)
+        .center()
+        .data_directory(profile_dir)
+        .build()
+        .map_err(|e| format!("Gagal membuka jendela login: {e}"))?;
+
+        let app_handle = app.clone();
+        let plat_clone = platform.clone();
+        win.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                let _ = sync_webview_cookies_to_disk(&app_handle, Some(&plat_clone));
+            }
+        });
+        Ok(())
+    }
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn media_downloader_sync_login_cookies(
+    #[cfg(feature = "desktop")] app: tauri::AppHandle,
+    platform: Option<String>,
+) -> Result<MediaCookieStatus, String> {
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = platform;
+        return Err("Login browser hanya didukung di aplikasi Desktop.".to_string());
+    }
+    #[cfg(feature = "desktop")]
+    {
+        sync_webview_cookies_to_disk(&app, platform.as_deref())
+    }
 }

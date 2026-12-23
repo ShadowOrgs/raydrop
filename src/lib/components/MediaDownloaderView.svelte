@@ -16,6 +16,8 @@
     Eye,
     RefreshCw,
     ExternalLink,
+    KeyRound,
+    Upload,
   } from "lucide-svelte";
   import { openWithLastDir } from "../utils/filePicker";
   import { formatBytes } from "../utils/tauri-ipc";
@@ -84,6 +86,17 @@
   let galleryPreviews: Record<string, string> = {};
   let galleryViewerItem: MediaGalleryItem | null = null;
   let galleryViewerDataUrl = "";
+
+  interface MediaCookieStatus {
+    mode: string;
+    custom_cookies_path: string | null;
+    has_builtin_cookies: boolean;
+    builtin_cookie_count: number;
+    saved_platforms: string[];
+  }
+  let cookieStatus: MediaCookieStatus | null = null;
+  let loginWindowActivePlatform = "";
+  let cookieBusy = false;
 
   $: filteredGallery =
     galleryFilter === "all"
@@ -287,8 +300,102 @@
     });
   }
 
+  async function refreshCookieStatus() {
+    try {
+      cookieStatus = await invoke<MediaCookieStatus>("media_downloader_get_cookie_status");
+    } catch {}
+  }
+
+  async function handleOpenSocialLogin(platform: string) {
+    dlError = "";
+    try {
+      loginWindowActivePlatform = platform;
+      await invoke("media_downloader_open_login", { platform });
+      dlNotice = `Jendela login ${platform.toUpperCase()} dibuka. Login di sana lalu klik "Simpan Session" atau tutup jendela login.`;
+    } catch (e) {
+      dlError = String(e);
+    }
+  }
+
+  async function handleSyncSocialCookies() {
+    cookieBusy = true;
+    dlError = "";
+    try {
+      cookieStatus = await invoke<MediaCookieStatus>("media_downloader_sync_login_cookies", {
+        platform: loginWindowActivePlatform || null,
+      });
+      dlNotice = `Session cookies tersimpan (${cookieStatus.builtin_cookie_count} cookies). Sekarang coba ulang Preview & Download!`;
+    } catch (e) {
+      dlError = String(e);
+    } finally {
+      cookieBusy = false;
+    }
+  }
+
+  async function handleCookieModeChange(mode: string) {
+    cookieBusy = true;
+    try {
+      cookieStatus = await invoke<MediaCookieStatus>("media_downloader_set_cookie_mode", {
+        mode,
+        customPath: null,
+      });
+    } catch (e) {
+      dlError = String(e);
+    } finally {
+      cookieBusy = false;
+    }
+  }
+
+  async function handleImportCookiesTxt() {
+    const picked = await openWithLastDir({
+      directory: false,
+      multiple: false,
+      filters: [{ name: "Netscape Cookies", extensions: ["txt"] }],
+      title: "Pilih File cookies.txt",
+    });
+    if (typeof picked !== "string") return;
+    cookieBusy = true;
+    dlError = "";
+    try {
+      cookieStatus = await invoke<MediaCookieStatus>("media_downloader_import_cookies_txt", {
+        sourcePath: picked,
+      });
+      dlNotice = `Berhasil import ${cookieStatus.builtin_cookie_count} cookies dari ${picked}`;
+    } catch (e) {
+      dlError = String(e);
+    } finally {
+      cookieBusy = false;
+    }
+  }
+
+  async function handleClearCookies() {
+    cookieBusy = true;
+    try {
+      cookieStatus = await invoke<MediaCookieStatus>("media_downloader_clear_cookies");
+      loginWindowActivePlatform = "";
+      dlNotice = "Session cookies dibersihkan.";
+    } catch (e) {
+      dlError = String(e);
+    } finally {
+      cookieBusy = false;
+    }
+  }
+
   onMount(() => {
     void refreshGallery();
+    void refreshCookieStatus();
+    let unlistenCookies: (() => void) | null = null;
+    void listen<MediaCookieStatus>("media-downloader-cookies-updated", (ev) => {
+      if (ev.payload) {
+        cookieStatus = ev.payload;
+        dlNotice = `Session login otomatis tersimpan (${ev.payload.builtin_cookie_count} cookies).`;
+      }
+    }).then((fn) => {
+      unlistenCookies = fn;
+    });
+    return () => {
+      if (unlistenCookies) unlistenCookies();
+    };
   });
 </script>
 
@@ -352,6 +459,24 @@
       <div class="text-[11px] text-amber-300/90">
         Tips: Jika URL dari address bar browser gagal, klik tombol <strong>Share → Copy Link</strong> di YouTube/Instagram/X lalu tempel ulang link tersebut.
       </div>
+      {#if dlError.toLowerCase().includes("login") || dlError.toLowerCase().includes("cookies") || dlError.toLowerCase().includes("empty media")}
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            on:click={() => handleOpenSocialLogin("instagram")}
+            class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold cursor-pointer"
+          >
+            Login Instagram Sekarang
+          </button>
+          <button
+            type="button"
+            on:click={() => handleOpenSocialLogin("twitter")}
+            class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
+          >
+            Login X / Twitter
+          </button>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -414,6 +539,93 @@
               {plat}
             </span>
           {/each}
+        </div>
+      </div>
+
+      <!-- Built-in Social Login & Cookies Panel -->
+      <div class="bg-slate-900/70 border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-xs font-bold text-white flex items-center gap-2">
+              <KeyRound class="w-4 h-4 text-cyan-400" />
+              <span>Login Akun Sosmed &amp; Cookies (Untuk Postingan Terkunci / Carousel IG / X / YT)</span>
+            </h3>
+            <p class="text-[11px] text-slate-400 mt-0.5">
+              Login sekali lewat jendela browser internal Raydrop agar link yang butuh login bisa diunduh tanpa bentrok dengan Chrome/Edge.
+            </p>
+          </div>
+          {#if cookieStatus}
+            <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold {cookieStatus.has_builtin_cookies
+              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+              : 'bg-slate-800 text-slate-400'}">
+              {cookieStatus.has_builtin_cookies
+                ? `${cookieStatus.builtin_cookie_count} cookies tersimpan`
+                : "Belum ada session login"}
+            </span>
+          {/if}
+        </div>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          {#each [
+            { id: "instagram", label: "Login Instagram" },
+            { id: "twitter", label: "Login X / Twitter" },
+            { id: "tiktok", label: "Login TikTok" },
+            { id: "facebook", label: "Login Facebook" },
+            { id: "youtube", label: "Login YouTube" },
+            { id: "pinterest", label: "Login Pinterest" },
+          ] as p}
+            <button
+              type="button"
+              on:click={() => handleOpenSocialLogin(p.id)}
+              class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-indigo-600/80 border border-white/[0.08] text-[11px] font-semibold text-slate-200 hover:text-white transition cursor-pointer"
+            >
+              {p.label}
+            </button>
+          {/each}
+          <button
+            type="button"
+            disabled={cookieBusy}
+            on:click={handleSyncSocialCookies}
+            class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-[11px] font-bold text-white cursor-pointer"
+          >
+            Simpan Session
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06] text-xs">
+          <span class="text-[11px] text-slate-400">Sumber Cookies:</span>
+          <select
+            value={cookieStatus?.mode || "auto"}
+            disabled={cookieBusy}
+            on:change={(e) => handleCookieModeChange(e.currentTarget.value)}
+            class="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[11px] text-white"
+          >
+            <option value="auto">Auto (Built-in Login Raydrop)</option>
+            <option value="builtin">Selalu Pakai Built-in Login / Import</option>
+            <option value="firefox">Browser PC: Firefox</option>
+            <option value="edge">Browser PC: Edge (tutup Edge dulu)</option>
+            <option value="chrome">Browser PC: Chrome (tutup Chrome dulu)</option>
+            <option value="none">Tanpa Cookies</option>
+          </select>
+          <button
+            type="button"
+            disabled={cookieBusy}
+            on:click={handleImportCookiesTxt}
+            class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
+          >
+            <Upload class="w-3.5 h-3.5" />
+            <span>Import cookies.txt</span>
+          </button>
+          {#if cookieStatus?.has_builtin_cookies}
+            <button
+              type="button"
+              disabled={cookieBusy}
+              on:click={handleClearCookies}
+              class="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[11px] font-semibold text-rose-300 cursor-pointer"
+            >
+              Hapus Session
+            </button>
+          {/if}
         </div>
       </div>
 

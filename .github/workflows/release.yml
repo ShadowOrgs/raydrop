@@ -44,10 +44,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            YouTube/X/Instagram multi-slide downloader fixes and separate macOS runner pools.
+            Built-in Social Login & Cookie Session Manager for Media Downloader.
 
-            - Enforced video+audio streams on YouTube (tv,web/ios fallbacks), normalized X /mediaviewer URLs, and added Download All Slides for Instagram carousels.
-            - Split macOS builds across macos-14 (aarch64) and macos-15-intel (x86_64) runner pools.
+            - Added integrated WebView login for Instagram, X/Twitter, TikTok, Facebook, YouTube, and Pinterest with automatic cookies.txt sync for yt-dlp and HTTP extractors.
+            - Added cookie source mode selector (Auto, Built-in, Firefox, Edge, Chrome) and cookies.txt import.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
@@ -123,10 +123,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            YouTube/X/Instagram multi-slide downloader fixes and separate macOS runner pools.
+            Built-in Social Login & Cookie Session Manager for Media Downloader.
 
-            - Enforced video+audio streams on YouTube (tv,web/ios fallbacks), normalized X /mediaviewer URLs, and added Download All Slides for Instagram carousels.
-            - Split macOS builds across macos-14 (aarch64) and macos-15-intel (x86_64) runner pools.
+            - Added integrated WebView login for Instagram, X/Twitter, TikTok, Facebook, YouTube, and Pinterest with automatic cookies.txt sync for yt-dlp and HTTP extractors.
+            - Added cookie source mode selector (Auto, Built-in, Firefox, Edge, Chrome) and cookies.txt import.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.

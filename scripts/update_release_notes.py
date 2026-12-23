@@ -102,13 +102,13 @@ if __name__ == "__main__":
         with open("package.json", encoding="utf-8") as package_file:
             tag = f"v{json.load(package_file)['version']}"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: YouTube/X/Instagram Multi-Slide Downloader & macOS CI Split"
+    title = f"Raydrop {tag}: Built-in Social Login & Cookie Session Manager"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: YouTube/X/Instagram Multi-Slide Downloader & macOS CI Split</h2>
+<h2 align="center">Raydrop {tag}: Built-in Social Login & Cookie Session Manager</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, AI Voice Studio & Universal Media Downloader.</strong><br/>
@@ -127,8 +127,7 @@ if __name__ == "__main__":
 
 ### What's New
 
-- **YouTube, X/Twitter & Instagram Multi-Slide Downloader**: Enforced combined video+audio streams on YouTube (`tv,web`/`ios` fallbacks), normalized X `/mediaviewer` URLs via `fxtwitter`, added **Download Semua** for multi-slide Instagram carousels, and added a Share-link usage tip.
-- **macOS CI Runner Pool Split**: Assigned `macos-14` (`aarch64`) and `macos-15-intel` (`x86_64`) to separate runner pools in GitHub Actions.
+- **Built-in Social Login & Session Cookies (Media Downloader)**: Added an integrated Tauri WebView login window for Instagram, X/Twitter, TikTok, Facebook, YouTube, and Pinterest with automatic `cookies.txt` sync to `yt-dlp` and HTTP extractors, plus browser cookie mode selection and `cookies.txt` import.
 """
     notes_path = Path(__file__).resolve().parent.parent / ".github" / "release-notes" / f"{tag}.md"
     if notes_path.is_file():
