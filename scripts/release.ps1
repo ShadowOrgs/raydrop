@@ -174,8 +174,8 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### What's New in $tag
-- **YouTube, Instagram & Social Video Downloader Fixes**: Fixed YouTube downloaded file lookup for Unicode titles, added uncropped Instagram full-res image extraction (`/media/?size=l`), and prioritized video extraction (`yt-dlp` + `fxtwitter` fallback) for X/Twitter, TikTok, and Facebook.
-- **DSP Female Voice Tuning**: Re-tuned all 8 DSP female presets with natural pitch/formant balance and warmer EQ to eliminate shrill/tinny artifacts.
+- **YouTube, X/Twitter & Instagram Multi-Slide Downloader**: Enforced combined video+audio streams on YouTube (`tv,web`/`ios` fallbacks), normalized X `/mediaviewer` URLs via `fxtwitter`, added **Download Semua** for multi-slide Instagram carousels, and added a Share-link usage tip.
+- **macOS CI Runner Pool Split**: Assigned `macos-14` (`aarch64`) and `macos-15-intel` (`x86_64`) to separate runner pools in GitHub Actions.
 "@
 
 # 7. Create or Get GitHub Release

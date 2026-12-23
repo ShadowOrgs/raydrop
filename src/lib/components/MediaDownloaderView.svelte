@@ -194,6 +194,38 @@
     }
   }
 
+  async function handleDownloadAllSlides() {
+    if (!dlInspect || dlDownloading || dlInspect.items.length <= 1) return;
+    dlDownloading = true;
+    dlError = "";
+    dlProgressPct = 0;
+    let count = 0;
+    try {
+      const total = dlInspect.items.length;
+      for (let i = 0; i < total; i++) {
+        const item = dlInspect.items[i];
+        const mode = item.kind === "gif" ? "gif" : item.kind === "video" ? "video" : "image";
+        await invoke<MediaDownloadOutput>("media_downloader_download", {
+          url: dlInspect.source_url,
+          directUrl: item.download_url || null,
+          mode,
+          quality: mode === "video" ? dlQuality : null,
+          saveDir: dlSaveDir.trim() || null,
+          filenameHint: `${item.title || dlInspect.title}_slide_${i + 1}`,
+        });
+        count++;
+        dlProgressPct = Math.round((count / total) * 100);
+      }
+      await refreshGallery();
+      dlNotice = `Berhasil mengunduh ${count} media sekaligus & masuk ke Gallery!`;
+      dlModalOpen = false;
+    } catch (e: any) {
+      dlError = String(e);
+    } finally {
+      dlDownloading = false;
+    }
+  }
+
   async function openGalleryViewer(item: MediaGalleryItem) {
     galleryViewerItem = item;
     galleryViewerDataUrl = galleryPreviews[item.id] || "";
@@ -315,8 +347,11 @@
     </div>
   {/if}
   {#if dlError}
-    <div class="mx-4 sm:mx-6 mt-3 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
-      {dlError}
+    <div class="mx-4 sm:mx-6 mt-3 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 space-y-1">
+      <div>{dlError}</div>
+      <div class="text-[11px] text-amber-300/90">
+        Tips: Jika URL dari address bar browser gagal, klik tombol <strong>Share → Copy Link</strong> di YouTube/Instagram/X lalu tempel ulang link tersebut.
+      </div>
     </div>
   {/if}
 
@@ -330,6 +365,9 @@
           </h3>
           <p class="text-[11px] text-slate-400 mt-0.5">
             Preview muncul di popup modal sebelum diunduh. Semua hasil download otomatis masuk ke tab Gallery.
+          </p>
+          <p class="text-[11px] text-amber-300/85 mt-1">
+            Tips: Jika link dari address bar browser gagal (misal YouTube / Instagram), gunakan tombol <strong>Share → Copy Link</strong> lalu tempel di sini.
           </p>
         </div>
 
@@ -681,6 +719,17 @@
           >
             Batal
           </button>
+          {#if dlInspect.items.length > 1}
+            <button
+              type="button"
+              disabled={dlDownloading}
+              on:click={handleDownloadAllSlides}
+              class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download class="w-3.5 h-3.5" />
+              <span>Download Semua ({dlInspect.items.length})</span>
+            </button>
+          {/if}
           <button
             type="button"
             disabled={dlDownloading}

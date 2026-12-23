@@ -369,8 +369,21 @@ async fn try_instagram_uncropped_media(shortcode: &str) -> Option<String> {
     }
 }
 
-async fn inspect_fxtwitter(url: &str) -> Option<MediaInspectResult> {
+fn normalize_x_status_url(url: &str) -> String {
     let clean = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+    if let Some(pos) = clean.find("/status/") {
+        let prefix = &clean[..pos + 8];
+        let rest = &clean[pos + 8..];
+        let status_id = rest.split('/').next().unwrap_or("").trim();
+        if !status_id.is_empty() {
+            return format!("{}{}", prefix, status_id);
+        }
+    }
+    clean.to_string()
+}
+
+async fn inspect_fxtwitter(url: &str) -> Option<MediaInspectResult> {
+    let clean = normalize_x_status_url(url);
     let api_url = if clean.contains("x.com/") {
         clean.replacen("https://x.com/", "https://api.fxtwitter.com/", 1)
             .replacen("http://x.com/", "https://api.fxtwitter.com/", 1)
@@ -778,12 +791,11 @@ pub async fn media_downloader_inspect(url: String) -> Result<MediaInspectResult,
     }
 
     if platform == "twitter" {
-        if let Ok(yt) = inspect_with_ytdlp(&trimmed, &platform).await {
-            return Ok(yt);
-        }
-        if let Some(fx) = inspect_fxtwitter(&trimmed).await {
+        let norm_x = normalize_x_status_url(&trimmed);
+        if let Some(fx) = inspect_fxtwitter(&norm_x).await {
             return Ok(fx);
         }
+        return inspect_with_ytdlp(&norm_x, &platform).await;
     }
 
     if platform == "instagram" {
@@ -792,12 +804,19 @@ pub async fn media_downloader_inspect(url: String) -> Result<MediaInspectResult,
                 return Ok(yt);
             }
         }
-        // Try uncropped full-res image first for Instagram /p/ posts
+        // Check HTML/social extractor first so multi-slide carousels return all slides
+        let social_opt = inspect_html_social(&trimmed, &platform).await;
+        if let Some(ref social) = social_opt {
+            if social.items.len() > 1 {
+                return Ok(social.clone());
+            }
+        }
+        // For single-photo /p/ posts, prefer uncropped full-res image via /media/?size=l
         if let Some(shortcode) = extract_instagram_shortcode(&trimmed) {
             if let Some(full_img) = try_instagram_uncropped_media(&shortcode).await {
-                let social_title = inspect_html_social(&trimmed, &platform)
-                    .await
-                    .map(|s| s.title)
+                let social_title = social_opt
+                    .as_ref()
+                    .map(|s| s.title.clone())
                     .unwrap_or_else(|| format!("Instagram {}", shortcode));
                 let (kind, ext) = infer_ext_and_kind(&full_img, "image");
                 return Ok(MediaInspectResult {
@@ -821,7 +840,7 @@ pub async fn media_downloader_inspect(url: String) -> Result<MediaInspectResult,
                 });
             }
         }
-        if let Some(social) = inspect_html_social(&trimmed, &platform).await {
+        if let Some(social) = social_opt {
             if social.items.iter().any(|i| i.kind == "image" || i.kind == "gif") {
                 return Ok(social);
             }
@@ -1027,7 +1046,7 @@ pub async fn media_downloader_download(
         attempts.push(a1);
 
         let mut a2 = base_args();
-        a2.extend(["--extractor-args".to_string(), "youtube:player_client=android".to_string()]);
+        a2.extend(["--extractor-args".to_string(), "youtube:player_client=tv,web".to_string()]);
         if ffmpeg_ok {
             a2.extend(["-x".to_string(), "--audio-format".to_string(), "mp3".to_string(), "--audio-quality".to_string(), "192K".to_string()]);
         } else {
@@ -1039,16 +1058,17 @@ pub async fn media_downloader_download(
         let max_h = quality
             .as_deref()
             .and_then(|q| q.trim_end_matches('p').parse::<u32>().ok());
+        // Always require BOTH video + audio (vcodec!=none & acodec!=none) so YouTube never downloads audio-only .webm!
         let fmt_primary = if ffmpeg_ok {
             if let Some(h) = max_h {
-                format!("bv*[height<={}]+ba/b[height<={}]/bv*+ba/b", h, h)
+                format!("bv*[vcodec!=none][height<={}]+ba[acodec!=none]/b[vcodec!=none][acodec!=none][height<={}]/bv*[vcodec!=none]+ba[acodec!=none]/b[vcodec!=none][acodec!=none]", h, h)
             } else {
-                "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b[ext=mp4]/b".to_string()
+                "bv*[vcodec!=none][ext=mp4]+ba[acodec!=none][ext=m4a]/bv*[vcodec!=none]+ba[acodec!=none]/b[vcodec!=none][acodec!=none][ext=mp4]/b[vcodec!=none][acodec!=none]".to_string()
             }
         } else if let Some(h) = max_h {
-            format!("b[height<={}][ext=mp4]/b[height<={}]/b[ext=mp4]/b", h, h)
+            format!("best[vcodec!=none][acodec!=none][height<={}][ext=mp4]/best[vcodec!=none][acodec!=none][height<={}]/best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]", h, h)
         } else {
-            "b[ext=mp4]/b".to_string()
+            "best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]".to_string()
         };
 
         let mut a1 = base_args();
@@ -1059,19 +1079,32 @@ pub async fn media_downloader_download(
         a1.push(url.clone());
         attempts.push(a1);
 
-        // Fallback 2: android player client (progressive mp4 / reliable streams)
+        // Fallback 2: progressive mp4 via tv/web client (avoids android 403)
         let mut a2 = base_args();
-        a2.extend(["--extractor-args".to_string(), "youtube:player_client=android".to_string()]);
+        a2.extend([
+            "--extractor-args".to_string(),
+            "youtube:player_client=tv,web".to_string(),
+            "-f".to_string(),
+            if ffmpeg_ok {
+                "bv*[vcodec!=none]+ba[acodec!=none]/b[vcodec!=none][acodec!=none]".to_string()
+            } else {
+                "best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]".to_string()
+            },
+        ]);
         if ffmpeg_ok {
-            a2.extend(["-f".to_string(), "bv*+ba/b".to_string(), "--merge-output-format".to_string(), "mp4".to_string()]);
-        } else {
-            a2.extend(["-f".to_string(), "b[ext=mp4]/b".to_string()]);
+            a2.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
         }
         a2.push(url.clone());
         attempts.push(a2);
 
-        // Fallback 3: let yt-dlp pick its default format without -f constraints
+        // Fallback 3: ios progressive mp4
         let mut a3 = base_args();
+        a3.extend([
+            "--extractor-args".to_string(),
+            "youtube:player_client=ios".to_string(),
+            "-f".to_string(),
+            "best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]".to_string(),
+        ]);
         a3.push(url.clone());
         attempts.push(a3);
     }

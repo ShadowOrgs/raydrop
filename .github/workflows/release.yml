@@ -44,10 +44,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            YouTube/Instagram/X/TikTok/Facebook downloader fixes and warmer DSP female voice tuning.
+            YouTube/X/Instagram multi-slide downloader fixes and separate macOS runner pools.
 
-            - Fixed YouTube downloaded file lookup, uncropped Instagram image extraction, and video extraction for X/Twitter, TikTok, and Facebook.
-            - Re-tuned DSP female voice presets for a warmer, natural tone without shrillness.
+            - Enforced video+audio streams on YouTube (tv,web/ios fallbacks), normalized X /mediaviewer URLs, and added Download All Slides for Instagram carousels.
+            - Split macOS builds across macos-14 (aarch64) and macos-15-intel (x86_64) runner pools.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
@@ -65,10 +65,10 @@ jobs:
           - platform: 'ubuntu-24.04'
             args: '--bundles deb,appimage'
             rust_target: ''
-          - platform: 'macos-latest'
+          - platform: 'macos-14'
             args: '--target aarch64-apple-darwin --bundles dmg'
             rust_target: 'aarch64-apple-darwin'
-          - platform: 'macos-latest'
+          - platform: 'macos-15-intel'
             args: '--target x86_64-apple-darwin --bundles dmg'
             rust_target: 'x86_64-apple-darwin'
 
@@ -112,7 +112,7 @@ jobs:
         run: env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 xvfb-run -a cargo test --manifest-path scripts/portable-backend-tests/Cargo.toml --locked native_mouse_and_capture_round_trip -- --ignored
 
       - name: Disable Spotlight on macOS (prevents hdiutil Resource busy)
-        if: matrix.platform == 'macos-latest'
+        if: startsWith(matrix.platform, 'macos-')
         run: sudo mdutil -a -i off || true
 
       - name: Build and Publish Tauri Release
@@ -123,10 +123,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            YouTube/Instagram/X/TikTok/Facebook downloader fixes and warmer DSP female voice tuning.
+            YouTube/X/Instagram multi-slide downloader fixes and separate macOS runner pools.
 
-            - Fixed YouTube downloaded file lookup, uncropped Instagram image extraction, and video extraction for X/Twitter, TikTok, and Facebook.
-            - Re-tuned DSP female voice presets for a warmer, natural tone without shrillness.
+            - Enforced video+audio streams on YouTube (tv,web/ios fallbacks), normalized X /mediaviewer URLs, and added Download All Slides for Instagram carousels.
+            - Split macOS builds across macos-14 (aarch64) and macos-15-intel (x86_64) runner pools.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
