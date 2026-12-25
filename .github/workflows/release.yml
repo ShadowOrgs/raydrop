@@ -44,10 +44,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Built-in Social Login & Cookie Session Manager for Media Downloader.
+            RayAmp audio and YouTube playback reliability fixes.
 
-            - Added integrated WebView login for Instagram, X/Twitter, TikTok, Facebook, YouTube, and Pinterest with automatic cookies.txt sync for yt-dlp and HTTP extractors.
-            - Added cookie source mode selector (Auto, Built-in, Firefox, Edge, Chrome) and cookies.txt import.
+            - Removed WebAudio createMediaElementSource hijacking that muted cross-origin YouTube streams in RayAmp.
+            - Prioritized progressive m4a/mp4 YouTube streams with ios and tv,web fallbacks plus automatic frontend retry.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.
@@ -123,10 +123,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Raydrop v__VERSION__'
           releaseBody: |
-            Built-in Social Login & Cookie Session Manager for Media Downloader.
+            RayAmp audio and YouTube playback reliability fixes.
 
-            - Added integrated WebView login for Instagram, X/Twitter, TikTok, Facebook, YouTube, and Pinterest with automatic cookies.txt sync for yt-dlp and HTTP extractors.
-            - Added cookie source mode selector (Auto, Built-in, Firefox, Edge, Chrome) and cookies.txt import.
+            - Removed WebAudio createMediaElementSource hijacking that muted cross-origin YouTube streams in RayAmp.
+            - Prioritized progressive m4a/mp4 YouTube streams with ios and tv,web fallbacks plus automatic frontend retry.
 
             Linux desktop packages target Ubuntu 24.04 or compatible newer distributions.
             Platform assets appear as their build jobs finish.

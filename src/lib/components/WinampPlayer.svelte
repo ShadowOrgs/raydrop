@@ -255,25 +255,12 @@
     broadcastNowPlaying(st);
   }
 
-  function ensureAudioAnalyser(isLocalSource: boolean) {
-    if (!mediaEl || !isLocalSource) return;
-    try {
-      if (!audioCtx) {
-        audioCtx = new AudioContext();
-      }
-      if (audioCtx.state === "suspended") {
-        audioCtx.resume().catch(() => {});
-      }
-      if (!sourceNode) {
-        sourceNode = audioCtx.createMediaElementSource(mediaEl);
-        analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 64;
-        sourceNode.connect(analyser);
-        analyser.connect(audioCtx.destination);
-      }
-    } catch (_) {
-      // Fallback to animated bars if Web Audio API cannot attach
-    }
+  function ensureAudioAnalyser(_isLocalSource: boolean) {
+    // Do NOT attach AudioContext.createMediaElementSource(mediaEl):
+    // In Chromium/WebView2, binding <video> to a MediaElementAudioSourceNode
+    // permanently hijacks audio output and mutes cross-origin YouTube streams
+    // (or silences all playback when AudioContext is suspended).
+    // drawVisualizerFrame already renders smooth animated bars cleanly.
   }
 
   function drawVisualizerFrame(st = get(mediaPlayerState)) {
@@ -388,7 +375,18 @@
       try {
         await mediaEl.play();
       } catch (err: any) {
-        playerError = `Playback error: ${err?.message || String(err)}`;
+        const msg = err?.message || String(err);
+        // If remote YouTube stream URL failed (e.g. format not supported in WebView2), retry once with progressive fallback
+        if (track.source_type !== "local") {
+          try {
+            const retryResolved = await raydropApi.mediaResolveStream(track.uri_or_id, !wantVideo);
+            mediaEl.src = retryResolved.stream_url;
+            await mediaEl.play();
+            syncBackend(true);
+            return;
+          } catch {}
+        }
+        playerError = `Playback error: ${msg}`;
       }
     }
     syncBackend(true);

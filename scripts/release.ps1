@@ -174,7 +174,7 @@ $bodyText = @"
 - **Windows Setup Installer (`.msi`):** \`Raydrop_${ver}_x64_en-US.msi\`
 
 ### What's New in $tag
-- **Built-in Social Login & Session Cookies (Media Downloader)**: Added an integrated Tauri WebView login window for Instagram, X/Twitter, TikTok, Facebook, YouTube, and Pinterest with automatic `cookies.txt` sync to `yt-dlp` and HTTP extractors, plus browser cookie mode selection and `cookies.txt` import.
+- **RayAmp Audio & YouTube Playback Fixes**: Removed WebAudio `createMediaElementSource` hijacking that muted cross-origin YouTube streams, prioritized WebView2-compatible progressive `m4a`/`mp4` formats with `ios`/`tv,web` client fallbacks, and added automatic playback retry.
 "@
 
 # 7. Create or Get GitHub Release

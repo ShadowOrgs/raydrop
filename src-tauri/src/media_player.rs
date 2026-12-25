@@ -763,14 +763,14 @@ pub async fn resolve_ytmusic_stream(
 
     let ytdlp_bin = ensure_ytdlp_installed(app).await?;
     let format_selector = if prefer_video {
-        "best[acodec!=none][vcodec!=none]/best"
+        "best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]/best[ext=mp4]/best"
     } else {
-        "bestaudio/best"
+        "bestaudio[ext=m4a]/best[ext=mp4]/bestaudio[ext=webm]/bestaudio/best"
     };
     let url = format!("https://www.youtube.com/watch?v={}", vid);
 
-    // Attempt 1: default yt-dlp client with preferred format selector
     let attempts: Vec<Vec<&str>> = vec![
+        // Attempt 1: default client with HTML5/WebView2-friendly progressive format selector
         vec![
             "--no-playlist",
             "--no-warnings",
@@ -779,17 +779,30 @@ pub async fn resolve_ytmusic_stream(
             "-g",
             &url,
         ],
-        // Attempt 2: default client without -f so yt-dlp picks any playable format available
-        vec!["--no-playlist", "--no-warnings", "-g", &url],
-        // Attempt 3: fallback with explicit player_client list
+        // Attempt 2: ios client (reliable progressive MP4/M4A without android 403)
         vec![
             "--no-playlist",
             "--no-warnings",
             "--extractor-args",
-            "youtube:player_client=android,ios,web",
+            "youtube:player_client=ios",
+            "-f",
+            format_selector,
             "-g",
             &url,
         ],
+        // Attempt 3: tv,web client fallback
+        vec![
+            "--no-playlist",
+            "--no-warnings",
+            "--extractor-args",
+            "youtube:player_client=tv,web",
+            "-f",
+            format_selector,
+            "-g",
+            &url,
+        ],
+        // Attempt 4: default client without -f constraint
+        vec!["--no-playlist", "--no-warnings", "-g", &url],
     ];
 
     let mut last_err = String::new();

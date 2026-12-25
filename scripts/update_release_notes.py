@@ -102,13 +102,13 @@ if __name__ == "__main__":
         with open("package.json", encoding="utf-8") as package_file:
             tag = f"v{json.load(package_file)['version']}"
     ver = tag.lstrip("v")
-    title = f"Raydrop {tag}: Built-in Social Login & Cookie Session Manager"
+    title = f"Raydrop {tag}: RayAmp Audio & YouTube Playback Fixes"
     
     body = f"""<p align="center">
   <img src="https://raw.githubusercontent.com/ShadowOrgs/raydrop/main/assets/logo.png" alt="Raydrop Logo" width="220" />
 </p>
 
-<h2 align="center">Raydrop {tag}: Built-in Social Login & Cookie Session Manager</h2>
+<h2 align="center">Raydrop {tag}: RayAmp Audio & YouTube Playback Fixes</h2>
 
 <p align="center">
   <strong>Fast, Resumable, End-to-End Encrypted File Sharing Across Devices with Zero Server Storage, AI Voice Studio & Universal Media Downloader.</strong><br/>
@@ -127,7 +127,7 @@ if __name__ == "__main__":
 
 ### What's New
 
-- **Built-in Social Login & Session Cookies (Media Downloader)**: Added an integrated Tauri WebView login window for Instagram, X/Twitter, TikTok, Facebook, YouTube, and Pinterest with automatic `cookies.txt` sync to `yt-dlp` and HTTP extractors, plus browser cookie mode selection and `cookies.txt` import.
+- **RayAmp Audio & YouTube Playback Fixes**: Removed WebAudio `createMediaElementSource` hijacking that muted cross-origin YouTube streams, prioritized WebView2-compatible progressive `m4a`/`mp4` formats with `ios`/`tv,web` client fallbacks, and added automatic playback retry.
 """
     notes_path = Path(__file__).resolve().parent.parent / ".github" / "release-notes" / f"{tag}.md"
     if notes_path.is_file():
