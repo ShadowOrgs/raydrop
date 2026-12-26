@@ -1046,6 +1046,8 @@ export const raydropApi = {
     invoke<YtMusicSearchItem[]>('media_search_ytmusic', { query, filter }),
   mediaResolveStream: (videoId: string, preferVideo = false) =>
     invoke<ResolvedMediaStream>('media_resolve_stream', { videoId, preferVideo }),
+  mediaDownloadPlayableFallback: (videoId: string, preferVideo = false) =>
+    invoke<ResolvedMediaStream>('media_download_playable_fallback', { videoId, preferVideo }),
   mediaDownloadYtmusic: (params: {
     videoId: string;
     title?: string | null;

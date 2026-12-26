@@ -5454,6 +5454,20 @@ pub async fn media_resolve_stream(
 }
 
 #[tauri::command]
+pub async fn media_download_playable_fallback(
+    app: AppHandle,
+    video_id: String,
+    prefer_video: Option<bool>,
+) -> Result<crate::media_player::ResolvedMediaStream, String> {
+    crate::media_player::download_playable_fallback(
+        Some(&app),
+        &video_id,
+        prefer_video.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn media_download_ytmusic(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,

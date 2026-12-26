@@ -65,6 +65,78 @@
   let resolvingStream = false;
   let resolvingMessage = "Resolving stream...";
   let playerError = "";
+  let fallbackAttemptedTrackId = "";
+
+  // Speaker output routing (avoids VB-Cable / Virtual Cable hijacking Windows default output)
+  const RAYAMP_SINK_STORAGE_KEY = "raydrop_rayamp_sink_id";
+  let audioOutputs: MediaDeviceInfo[] = [];
+  let selectedSinkId = "";
+  let canSelectSink = false;
+
+  function isVirtualCableLabel(label: string): boolean {
+    const l = (label || "").toLowerCase();
+    return (
+      l.includes("cable input") ||
+      l.includes("vb-audio") ||
+      l.includes("voicemeeter") ||
+      l.includes("blackhole") ||
+      l.includes("virtual")
+    );
+  }
+
+  async function applySinkId(sinkId = selectedSinkId) {
+    if (!mediaEl) return;
+    const el = mediaEl as HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> };
+    if (typeof el.setSinkId !== "function") return;
+    if (!sinkId) return;
+    try {
+      await el.setSinkId(sinkId);
+    } catch (err) {
+      console.warn("RayAmp setSinkId failed:", err);
+    }
+  }
+
+  async function refreshAudioOutputs() {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const outs = devices.filter((d) => d.kind === "audiooutput" && d.deviceId);
+      audioOutputs = outs;
+      canSelectSink =
+        typeof (HTMLMediaElement.prototype as any).setSinkId === "function" && outs.length > 0;
+
+      const saved =
+        typeof localStorage !== "undefined"
+          ? localStorage.getItem(RAYAMP_SINK_STORAGE_KEY) || ""
+          : "";
+      if (saved && outs.some((d) => d.deviceId === saved)) {
+        selectedSinkId = saved;
+      } else {
+        const def = outs.find((d) => d.deviceId === "default");
+        const nonVirtual = outs.find(
+          (d) => d.deviceId !== "default" && d.deviceId !== "communications" && !isVirtualCableLabel(d.label),
+        );
+        // If Windows default is a Virtual Cable (e.g. after installing VB-Cable), auto-route to physical speaker
+        if (def && isVirtualCableLabel(def.label) && nonVirtual) {
+          selectedSinkId = nonVirtual.deviceId;
+        } else {
+          selectedSinkId = def?.deviceId || nonVirtual?.deviceId || outs[0]?.deviceId || "";
+        }
+      }
+      await applySinkId(selectedSinkId);
+    } catch {
+      // Ignore enumerateDevices errors
+    }
+  }
+
+  async function handleSinkChange(e: Event) {
+    const val = (e.currentTarget as HTMLSelectElement).value;
+    selectedSinkId = val;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(RAYAMP_SINK_STORAGE_KEY, val);
+    }
+    await applySinkId(val);
+  }
 
   // Dragging state for floating Winamp window
   let posX = 48;
@@ -190,12 +262,18 @@
       }
     };
     document.addEventListener("visibilitychange", onVisChange);
+    refreshAudioOutputs();
+    const onDeviceChange = () => {
+      refreshAudioOutputs();
+    };
+    navigator.mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
     unlistenRemote = (() => {
       const prev = unlistenRemote;
       return () => {
         if (prev) prev();
         unsubVis();
         document.removeEventListener("visibilitychange", onVisChange);
+        navigator.mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
       };
     })();
     drawVisualizerFrame(get(mediaPlayerState));
@@ -324,9 +402,47 @@
     animFrameId = requestAnimationFrame(render);
   }
 
+  async function tryRemoteFallbackPlay(track: MediaTrack, wantVideo: boolean): Promise<boolean> {
+    if (!mediaEl || track.source_type === "local" || fallbackAttemptedTrackId === track.id) {
+      return false;
+    }
+    fallbackAttemptedTrackId = track.id;
+    try {
+      const retryResolved = await raydropApi.mediaResolveStream(track.uri_or_id, !wantVideo);
+      await applySinkId();
+      mediaEl.src = retryResolved.stream_url;
+      mediaEl.volume = get(mediaPlayerState).volume;
+      mediaEl.muted = get(mediaPlayerState).muted;
+      await mediaEl.play();
+      syncBackend(true);
+      return true;
+    } catch {
+      // Direct stream failed in WebView2; download guaranteed playable local cache
+    }
+    try {
+      resolvingStream = true;
+      resolvingMessage = "Caching playable stream...";
+      const fb = await raydropApi.mediaDownloadPlayableFallback(track.uri_or_id, wantVideo);
+      await applySinkId();
+      mediaEl.src = convertFileSrc(fb.stream_url);
+      mediaEl.volume = get(mediaPlayerState).volume;
+      mediaEl.muted = get(mediaPlayerState).muted;
+      await mediaEl.play();
+      playerError = "";
+      syncBackend(true);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      resolvingStream = false;
+      resolvingMessage = "Resolving stream...";
+    }
+  }
+
   async function playTrack(track: MediaTrack, indexInQueue?: number) {
     playerError = "";
     resolvingStream = false;
+    fallbackAttemptedTrackId = "";
     let srcUrl = "";
     const wantVideo = track.is_video || get(mediaPlayerState).video_mode;
 
@@ -369,6 +485,7 @@
     });
 
     if (mediaEl) {
+      await applySinkId();
       mediaEl.src = srcUrl;
       mediaEl.volume = get(mediaPlayerState).volume;
       mediaEl.muted = get(mediaPlayerState).muted;
@@ -376,15 +493,8 @@
         await mediaEl.play();
       } catch (err: any) {
         const msg = err?.message || String(err);
-        // If remote YouTube stream URL failed (e.g. format not supported in WebView2), retry once with progressive fallback
-        if (track.source_type !== "local") {
-          try {
-            const retryResolved = await raydropApi.mediaResolveStream(track.uri_or_id, !wantVideo);
-            mediaEl.src = retryResolved.stream_url;
-            await mediaEl.play();
-            syncBackend(true);
-            return;
-          } catch {}
+        if (await tryRemoteFallbackPlay(track, wantVideo)) {
+          return;
         }
         playerError = `Playback error: ${msg}`;
       }
@@ -1115,6 +1225,13 @@
           mediaPlayerState.update((s) => ({ ...s, is_playing: false }));
           syncBackend(true);
         }}
+        on:error={async () => {
+          const st = get(mediaPlayerState);
+          if (st.current_track && st.current_track.source_type !== "local") {
+            const wantVideo = st.current_track.is_video || st.video_mode;
+            await tryRemoteFallbackPlay(st.current_track, wantVideo);
+          }
+        }}
       ></video>
       <div class="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
         <button
@@ -1273,6 +1390,20 @@
             on:input={handleVolumeChange}
             class="w-16 h-1 accent-amber-400 cursor-pointer"
           />
+          {#if canSelectSink}
+            <select
+              value={selectedSinkId}
+              on:change={handleSinkChange}
+              title="Speaker Output RayAmp (hindari VB-Cable agar suara terdengar)"
+              class="max-w-[110px] bg-slate-900 border border-slate-800 rounded-lg px-1.5 py-1 text-[10px] text-slate-300 truncate cursor-pointer focus:outline-none focus:border-cyan-500/50"
+            >
+              {#each audioOutputs as dev (dev.deviceId)}
+                <option value={dev.deviceId}>
+                  {dev.label || `Speaker (${dev.deviceId.slice(0, 6)})`}
+                </option>
+              {/each}
+            </select>
+          {/if}
         </div>
       </div>
 

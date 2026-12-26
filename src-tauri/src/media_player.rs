@@ -763,14 +763,14 @@ pub async fn resolve_ytmusic_stream(
 
     let ytdlp_bin = ensure_ytdlp_installed(app).await?;
     let format_selector = if prefer_video {
-        "best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]/best[ext=mp4]/best"
+        "best[vcodec^=avc1][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]/best[acodec!=none]"
     } else {
-        "bestaudio[ext=m4a]/best[ext=mp4]/bestaudio[ext=webm]/bestaudio/best"
+        "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio[ext=webm]/bestaudio/best[acodec!=none]"
     };
     let url = format!("https://www.youtube.com/watch?v={}", vid);
 
     let attempts: Vec<Vec<&str>> = vec![
-        // Attempt 1: default client with HTML5/WebView2-friendly progressive format selector
+        // Attempt 1: default client with WebView2-compatible format selector
         vec![
             "--no-playlist",
             "--no-warnings",
@@ -779,7 +779,7 @@ pub async fn resolve_ytmusic_stream(
             "-g",
             &url,
         ],
-        // Attempt 2: ios client (reliable progressive MP4/M4A without android 403)
+        // Attempt 2: ios client (reliable progressive MP4/M4A)
         vec![
             "--no-playlist",
             "--no-warnings",
@@ -790,19 +790,28 @@ pub async fn resolve_ytmusic_stream(
             "-g",
             &url,
         ],
-        // Attempt 3: tv,web client fallback
+        // Attempt 3: tv,web_safari client fallback
         vec![
             "--no-playlist",
             "--no-warnings",
             "--extractor-args",
-            "youtube:player_client=tv,web",
+            "youtube:player_client=tv,web_safari",
             "-f",
             format_selector,
             "-g",
             &url,
         ],
-        // Attempt 4: default client without -f constraint
-        vec!["--no-playlist", "--no-warnings", "-g", &url],
+        // Attempt 4: android_vr client fallback (still enforces format_selector with audio)
+        vec![
+            "--no-playlist",
+            "--no-warnings",
+            "--extractor-args",
+            "youtube:player_client=android_vr",
+            "-f",
+            format_selector,
+            "-g",
+            &url,
+        ],
     ];
 
     let mut last_err = String::new();
@@ -837,6 +846,98 @@ pub async fn resolve_ytmusic_stream(
     }
 
     Err(format!("yt-dlp error: {}", last_err))
+}
+
+/// Download a guaranteed WebView2-playable MP4/M4A file into app cache when direct stream URL fails.
+pub async fn download_playable_fallback(
+    app: Option<&AppHandle>,
+    video_id: &str,
+    prefer_video: bool,
+) -> Result<ResolvedMediaStream, String> {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return Err("Missing video ID".to_string());
+    }
+
+    let safe_vid: String = vid
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let cache_dir = crate::db::storage::resolve_app_data_dir()?.join("rayamp_cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let ext = if prefer_video { "mp4" } else { "mp3" };
+    let target_file = cache_dir.join(format!("{}_{}.{}", safe_vid, if prefer_video { "v" } else { "a" }, ext));
+
+    if target_file.exists() {
+        if let Ok(meta) = std::fs::metadata(&target_file) {
+            if meta.len() > 1024 {
+                return Ok(ResolvedMediaStream {
+                    video_id: vid.to_string(),
+                    stream_url: target_file.to_string_lossy().to_string(),
+                    is_video: prefer_video,
+                });
+            }
+        }
+    }
+
+    let ytdlp_bin = ensure_ytdlp_installed(app).await?;
+    let ffmpeg_bin = crate::media_converter::ensure_ffmpeg_installed(app).await?;
+    let url = format!("https://www.youtube.com/watch?v={}", vid);
+    let out_str = target_file.to_string_lossy().to_string();
+
+    let mut args: Vec<String> = vec!["--no-playlist".into(), "--no-warnings".into()];
+    if let Some(parent) = std::path::Path::new(&ffmpeg_bin).parent() {
+        if !parent.as_os_str().is_empty() {
+            args.push("--ffmpeg-location".into());
+            args.push(parent.to_string_lossy().to_string());
+        }
+    }
+    if prefer_video {
+        args.extend([
+            "-f".into(),
+            "bestvideo[vcodec^=avc1][height<=720]+bestaudio[ext=m4a]/best[vcodec!=none][acodec!=none][ext=mp4]/bv*+ba/b".into(),
+            "--merge-output-format".into(),
+            "mp4".into(),
+        ]);
+    } else {
+        args.extend([
+            "-f".into(),
+            "ba/b".into(),
+            "-x".into(),
+            "--audio-format".into(),
+            "mp3".into(),
+            "--audio-quality".into(),
+            "0".into(),
+        ]);
+    }
+    args.extend(["-o".into(), out_str.clone(), url]);
+
+    let mut cmd = tokio::process::Command::new(&ytdlp_bin);
+    cmd.args(&args);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run yt-dlp fallback: {}", e))?;
+
+    if output.status.success() && target_file.exists() {
+        return Ok(ResolvedMediaStream {
+            video_id: vid.to_string(),
+            stream_url: out_str,
+            is_video: prefer_video,
+        });
+    }
+
+    let err_msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(if err_msg.is_empty() {
+        "Fallback download gagal".to_string()
+    } else {
+        format!("Fallback download gagal: {}", err_msg)
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -948,6 +948,7 @@ pub fn run() {
             commands::convert_documents,
             commands::media_search_ytmusic,
             commands::media_resolve_stream,
+            commands::media_download_playable_fallback,
             commands::media_download_ytmusic,
             commands::media_get_state,
             commands::media_sync_frontend_state,
