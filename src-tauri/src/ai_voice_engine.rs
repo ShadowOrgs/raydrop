@@ -416,7 +416,12 @@ pub async fn ai_voice_get_status() -> Result<AiVoiceEngineStatus, String> {
     let r_dir = runtime_dir();
     let m_dir = models_dir();
     let bridge_script = r_dir.join("ai_voice_bridge.py");
-    let runtime_installed = bridge_script.exists() && venv_python_path().is_file();
+    let v_dir = venv_dir();
+    let ready_marker = r_dir.join(".runtime_ready").is_file();
+    let has_site_pkgs = v_dir.join("Lib").join("site-packages").join("av").is_dir()
+        || v_dir.join("lib").join("python3.10").join("site-packages").join("av").is_dir();
+    let runtime_installed =
+        bridge_script.exists() && venv_python_path().is_file() && (ready_marker || has_site_pkgs);
 
     let mut models = curated_open_models();
     models.extend(load_custom_models());
@@ -824,6 +829,7 @@ pub async fn ai_voice_setup_runtime(
             let mut c = Command::new(&uv_clone);
             c.args([
                 "venv",
+                "--seed",
                 "--clear",
                 v_dir.to_string_lossy().as_ref(),
                 "--python",
@@ -849,10 +855,15 @@ pub async fn ai_voice_setup_runtime(
         }
     }
 
+    let ready_marker = runtime_dir().join(".runtime_ready");
+    if ready_marker.exists() {
+        let _ = std::fs::remove_file(&ready_marker);
+    }
+
     emit_setup_progress(
         #[cfg(feature = "desktop")]
         &app,
-        "Menyiapkan build tools & paket dasar (setuptools, antlr4)...",
+        "Menyiapkan build tools & paket dasar (setuptools, antlr4, omegaconf)...",
     );
     let uv_clone = uv_bin.clone();
     let py_str = v_py.to_string_lossy().to_string();
@@ -866,8 +877,10 @@ pub async fn ai_voice_setup_runtime(
             &py_str,
             "--link-mode",
             "copy",
+            "pip",
             "setuptools==69.5.1",
             "wheel",
+            "pyyaml",
         ]);
         apply_uv_env(&mut s1);
         #[cfg(target_os = "windows")]
@@ -880,16 +893,15 @@ pub async fn ai_voice_setup_runtime(
             return Ok(r1);
         }
 
-        let mut s2 = Command::new(&uv_clone);
+        // Use isolated venv's pip for omegaconf==2.0.6 because uv strictly rejects its PyYAML (>=5.1.*) metadata
+        let mut s2 = Command::new(&py_str);
         s2.args([
+            "-m",
             "pip",
             "install",
-            "--no-cache",
-            "--python",
-            &py_str,
-            "--link-mode",
-            "copy",
+            "--no-cache-dir",
             "--no-build-isolation",
+            "--no-deps",
             "antlr4-python3-runtime==4.8",
             "omegaconf==2.0.6",
             "hydra-core==1.0.7",
@@ -918,9 +930,9 @@ pub async fn ai_voice_setup_runtime(
         #[cfg(feature = "desktop")]
         &app,
         if provider == "cuda" {
-            "Menginstal PyTorch CUDA, sounddevice, rvc-python & ONNX Runtime..."
+            "Menginstal PyTorch CUDA, PyAV, sounddevice, edge-tts & ONNX Runtime..."
         } else {
-            "Menginstal sounddevice, numpy, rvc-python & ONNX Runtime..."
+            "Menginstal PyAV, sounddevice, numpy, edge-tts & ONNX Runtime..."
         },
     );
     let uv_clone = uv_bin.clone();
@@ -948,12 +960,13 @@ pub async fn ai_voice_setup_runtime(
                 "torchaudio==2.5.1+cu121".to_string(),
             ]);
         }
-        #[cfg(target_os = "windows")]
-        args.push("https://huggingface.co/Jmica/rvc/resolve/01b388e059df1218a5a7b48b91305b2e06fed030/fairseq-0.12.2-cp310-cp310-win_amd64.whl".to_string());
         args.extend([
             "sounddevice".to_string(),
+            "soundfile".to_string(),
+            "av".to_string(),
+            "edge-tts".to_string(),
+            "faster-whisper".to_string(),
             "numpy==1.23.5".to_string(),
-            "rvc-python".to_string(),
             ort_owned,
         ]);
         c.args(&args);
@@ -969,20 +982,86 @@ pub async fn ai_voice_setup_runtime(
     .map_err(|e| e.to_string())?
     .map_err(|e| format!("Gagal menginstal paket AI Voice: {}", e))?;
 
-    if cache_dir.exists() {
-        let _ = std::fs::remove_dir_all(&cache_dir);
-    }
-
     if !pkg_out.status.success() {
         let err = String::from_utf8_lossy(&pkg_out.stderr);
+        if cache_dir.exists() {
+            let _ = std::fs::remove_dir_all(&cache_dir);
+        }
         return Err(format!(
             "Gagal menginstal dependensi AI Voice: {}",
             format_uv_error(&err)
         ));
     }
 
+    emit_setup_progress(
+        #[cfg(feature = "desktop")]
+        &app,
+        "Menginstal rvc-python & fairseq...",
+    );
+    let py_str_rvc = v_py.to_string_lossy().to_string();
+    let rvc_out = tokio::task::spawn_blocking(move || {
+        let mut c = Command::new(&py_str_rvc);
+        let mut args = vec![
+            "-m".to_string(),
+            "pip".to_string(),
+            "install".to_string(),
+            "--no-cache-dir".to_string(),
+        ];
+        #[cfg(target_os = "windows")]
+        args.push("https://huggingface.co/Jmica/rvc/resolve/01b388e059df1218a5a7b48b91305b2e06fed030/fairseq-0.12.2-cp310-cp310-win_amd64.whl".to_string());
+        args.push("rvc-python".to_string());
+        c.args(&args);
+        apply_uv_env(&mut c);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x08000000);
+        }
+        c.output()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("Gagal menginstal rvc-python: {}", e))?;
+
+    if cache_dir.exists() {
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    if !rvc_out.status.success() {
+        let err = String::from_utf8_lossy(&rvc_out.stderr);
+        return Err(format!(
+            "Gagal menginstal rvc-python: {}",
+            format_uv_error(&err)
+        ));
+    }
+
+    let py_verify = v_py.to_string_lossy().to_string();
+    let verify_out = tokio::task::spawn_blocking(move || {
+        let mut c = Command::new(&py_verify);
+        c.args([
+            "-c",
+            "import av, numpy, sounddevice, soundfile, edge_tts, rvc_python",
+        ]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x08000000);
+        }
+        c.output()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("Verifikasi runtime gagal: {}", e))?;
+
+    if !verify_out.status.success() {
+        let err = String::from_utf8_lossy(&verify_out.stderr);
+        return Err(format!("Verifikasi modul AI Voice gagal: {}", err.trim()));
+    }
+
+    let _ = std::fs::write(&ready_marker, "ok");
+
     Ok(format!(
-        "AI Voice Runtime siap (Python 3.10 terisolasi + {} + rvc-python)!",
+        "AI Voice Runtime siap (Python 3.10 terisolasi + {} + rvc-python + PyAV)!",
         provider.to_uppercase()
     ))
 }

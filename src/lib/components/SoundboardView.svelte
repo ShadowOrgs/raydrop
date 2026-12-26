@@ -1503,9 +1503,44 @@
     {#if vcEngineTab === "ai"}
       <!-- AI Voices Tab -->
       <div class="space-y-4">
+        {#if !aiEngineStatus?.runtime_installed}
+          <div class="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 flex flex-wrap items-center justify-between gap-3">
+            <div class="space-y-0.5">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                  AI Runtime Belum Terinstall
+                </span>
+                <span class="text-xs font-semibold text-amber-100">
+                  Setup AI Runtime diperlukan sebelum model AI Voice bisa dijalankan.
+                </span>
+              </div>
+              <p class="text-[11px] text-amber-200/80">
+                Klik tombol <strong>Setup AI Runtime</strong> di sebelah kanan untuk mengunduh Python 3.10 terisolasi, PyTorch, PyAV &amp; rvc-python secara otomatis.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={aiEngineBusy}
+              on:click={handleSetupAiRuntime}
+              class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer shrink-0"
+            >
+              {aiEngineBusy ? "Menyiapkan Runtime..." : "Setup AI Runtime"}
+            </button>
+          </div>
+        {/if}
+
         <div class="p-3.5 rounded-2xl bg-slate-900/70 border border-white/[0.08] flex flex-wrap items-center justify-between gap-2.5">
-          <div class="text-[11px] text-slate-300">
-            Menjalankan model RVC (<code class="text-indigo-300">.pth</code>) / ONNX lokal di GPU Anda. Runtime Python terisolasi + <code class="text-indigo-300">rvc-python</code> otomatis disiapkan tanpa perlu install pip manual.
+          <div class="flex items-center gap-2 flex-wrap text-[11px] text-slate-300">
+            {#if aiEngineStatus?.runtime_installed}
+              <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-bold text-emerald-300">
+                AI Runtime Siap
+              </span>
+            {:else}
+              <span class="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-300">
+                Belum Terinstall
+              </span>
+            {/if}
+            <span>Menjalankan model RVC (<code class="text-indigo-300">.pth</code>) / ONNX lokal di GPU Anda.</span>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button

@@ -110,6 +110,31 @@
   let apiPublicUrlInput = "";
   let apiAutoTunnel = true;
   let apiBusy = false;
+  let setupRuntimeBusy = false;
+
+  async function handleSetupAiRuntime() {
+    if (setupRuntimeBusy) return;
+    setupRuntimeBusy = true;
+    errorMsg = "";
+    noticeMsg = "Menyiapkan AI Voice Runtime (Python 3.10 + rvc-python + PyAV)...";
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<string>("ai-voice-setup-progress", (ev) => {
+        if (ev.payload) {
+          noticeMsg = ev.payload;
+        }
+      });
+      const res = await invoke<string>("ai_voice_setup_runtime");
+      await refreshModelsAndApi();
+      showNotice(res || "AI Voice Runtime siap digunakan!");
+    } catch (e) {
+      showError(e);
+      await refreshModelsAndApi();
+    } finally {
+      if (unlisten) unlisten();
+      setupRuntimeBusy = false;
+    }
+  }
 
   $: activeProfile =
     $voiceProfiles.find((p) => p.id === $activeVoiceProfileId) || $voiceProfiles[0];
@@ -725,7 +750,18 @@
         <Sparkles class="w-5 h-5" />
       </div>
       <div>
-        <h1 class="text-sm sm:text-base font-bold text-white">AI Voice Studio (ElevenLabs-Style)</h1>
+        <div class="flex items-center gap-2 flex-wrap">
+          <h1 class="text-sm sm:text-base font-bold text-white">AI Voice Studio (ElevenLabs-Style)</h1>
+          {#if runtimeInstalled}
+            <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-bold text-emerald-300">
+              AI Runtime Siap
+            </span>
+          {:else}
+            <span class="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-300">
+              AI Runtime Belum Terinstall
+            </span>
+          {/if}
+        </div>
         <p class="text-[11px] text-slate-400">
           Text-to-Speech, Prompt Voice Design, Dubbing, Auto-SRT &amp; Local/Tailscale/Public API
         </p>
@@ -753,6 +789,32 @@
       {/each}
     </div>
   </div>
+
+  {#if !runtimeInstalled}
+    <div class="mx-4 sm:mx-6 mt-3 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/35 flex flex-wrap items-center justify-between gap-3">
+      <div class="space-y-0.5">
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+            AI Runtime Belum Terinstall
+          </span>
+          <span class="text-xs font-semibold text-amber-100">
+            Model suara tidak dapat di-generate / diputar sebelum AI Runtime disiapkan.
+          </span>
+        </div>
+        <p class="text-[11px] text-amber-200/80">
+          Klik <strong>Setup AI Runtime</strong> untuk mengunduh Python 3.10 terisolasi, PyTorch, PyAV &amp; rvc-python secara otomatis.
+        </p>
+      </div>
+      <button
+        type="button"
+        disabled={setupRuntimeBusy}
+        on:click={handleSetupAiRuntime}
+        class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer shrink-0"
+      >
+        {setupRuntimeBusy ? "Menyiapkan Runtime..." : "Setup AI Runtime"}
+      </button>
+    </div>
+  {/if}
 
   {#if noticeMsg}
     <div class="mx-4 sm:mx-6 mt-3 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
@@ -1000,8 +1062,16 @@
           {/if}
         </div>
         {#if !runtimeInstalled}
-          <div class="text-[11px] text-amber-300">
-            AI Voice Runtime belum disiapkan. Buka <strong>Soundboard → Voice Changer → AI Voices → Setup AI Runtime</strong>.
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2">
+            <span>AI Voice Runtime belum disiapkan. Klik <strong>Setup AI Runtime</strong> untuk mengaktifkan generate &amp; play suara.</span>
+            <button
+              type="button"
+              disabled={setupRuntimeBusy}
+              on:click={handleSetupAiRuntime}
+              class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-[11px] cursor-pointer"
+            >
+              {setupRuntimeBusy ? "Menyiapkan..." : "Setup AI Runtime"}
+            </button>
           </div>
         {/if}
       </div>
