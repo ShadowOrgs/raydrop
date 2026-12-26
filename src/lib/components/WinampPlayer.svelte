@@ -139,11 +139,16 @@
   }
 
   // Dragging state for floating Winamp window
-  let posX = 48;
-  let posY = 76;
+  let posX = 24;
+  let posY = 12;
   let dragging = false;
   let dragOffsetX = 0;
   let dragOffsetY = 0;
+
+  $: if ($winampPlayerOpen && !isMobileViewport && typeof window !== "undefined") {
+    posX = Math.max(8, Math.min(posX, Math.max(8, window.innerWidth - 428)));
+    posY = Math.max(8, Math.min(posY, Math.max(8, window.innerHeight - 200)));
+  }
 
   // Playlist creation
   let newPlaylistName = "";
@@ -456,11 +461,20 @@
         srcUrl = resolved.stream_url;
         track = { ...track, stream_url: srcUrl };
       } catch (err: any) {
-        playerError = err?.message || String(err);
-        resolvingStream = false;
-        return;
+        try {
+          resolvingMessage = "Caching playable stream...";
+          const fb = await raydropApi.mediaDownloadPlayableFallback(track.uri_or_id, wantVideo);
+          srcUrl = convertFileSrc(fb.stream_url);
+          track = { ...track, stream_url: srcUrl };
+        } catch (fbErr: any) {
+          playerError = fbErr?.message || err?.message || String(err);
+          resolvingStream = false;
+          resolvingMessage = "Resolving stream...";
+          return;
+        }
       } finally {
         resolvingStream = false;
+        resolvingMessage = "Resolving stream...";
       }
     }
 
@@ -1036,14 +1050,40 @@
       resolvingMessage = "Loading video stream...";
       playerError = "";
       try {
-        const resolved = await raydropApi.mediaResolveStream(
-          st.current_track.uri_or_id,
-          true,
-        );
-        mediaEl.src = resolved.stream_url;
+        let videoSrc = "";
+        try {
+          const resolved = await raydropApi.mediaResolveStream(
+            st.current_track.uri_or_id,
+            true,
+          );
+          videoSrc = resolved.stream_url;
+        } catch {
+          resolvingMessage = "Caching playable video...";
+          const fb = await raydropApi.mediaDownloadPlayableFallback(
+            st.current_track.uri_or_id,
+            true,
+          );
+          videoSrc = convertFileSrc(fb.stream_url);
+        }
+        await applySinkId();
+        mediaEl.src = videoSrc;
+        mediaEl.volume = get(mediaPlayerState).volume;
+        mediaEl.muted = get(mediaPlayerState).muted;
         mediaEl.currentTime = savedTime;
         if (wasPlaying) {
-          await mediaEl.play().catch(() => {});
+          await mediaEl.play().catch(async () => {
+            if (!videoSrc.startsWith("asset:")) {
+              resolvingMessage = "Caching playable video...";
+              const fb = await raydropApi.mediaDownloadPlayableFallback(
+                st.current_track!.uri_or_id,
+                true,
+              );
+              await applySinkId();
+              mediaEl.src = convertFileSrc(fb.stream_url);
+              mediaEl.currentTime = savedTime;
+              await mediaEl.play().catch(() => {});
+            }
+          });
         }
       } catch (err: any) {
         playerError = err?.message || String(err);
@@ -1135,11 +1175,11 @@
 />
 
 <div
-  style={isMobileViewport ? "" : `left: ${posX}px; top: ${posY}px;`}
+  style={isMobileViewport ? "" : `left: ${posX}px; top: ${posY}px; max-height: calc(100vh - ${posY + 12}px);`}
   class:hidden={!$winampPlayerOpen}
   class="fixed z-[75] {isMobileViewport
     ? 'left-2 right-2 top-[max(env(safe-area-inset-top),28px)] bottom-[max(env(safe-area-inset-bottom),8px)] w-auto max-w-none max-h-none'
-    : 'w-[420px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-24px)]'} flex flex-col rounded-2xl bg-slate-950/95 backdrop-blur-xl border border-cyan-500/35 shadow-2xl shadow-black/70 overflow-hidden select-none text-slate-100"
+    : 'w-[420px] max-w-[calc(100vw-16px)]'} flex flex-col rounded-2xl bg-slate-950/95 backdrop-blur-xl border border-cyan-500/35 shadow-2xl shadow-black/70 overflow-hidden select-none text-slate-100"
 >
     <!-- Winamp Title Bar (Draggable) -->
     <!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -1390,22 +1430,28 @@
             on:input={handleVolumeChange}
             class="w-16 h-1 accent-amber-400 cursor-pointer"
           />
-          {#if canSelectSink}
-            <select
-              value={selectedSinkId}
-              on:change={handleSinkChange}
-              title="Speaker Output RayAmp (hindari VB-Cable agar suara terdengar)"
-              class="max-w-[110px] bg-slate-900 border border-slate-800 rounded-lg px-1.5 py-1 text-[10px] text-slate-300 truncate cursor-pointer focus:outline-none focus:border-cyan-500/50"
-            >
-              {#each audioOutputs as dev (dev.deviceId)}
-                <option value={dev.deviceId}>
-                  {dev.label || `Speaker (${dev.deviceId.slice(0, 6)})`}
-                </option>
-              {/each}
-            </select>
-          {/if}
         </div>
       </div>
+
+      {#if canSelectSink}
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 shrink-0">
+            Output
+          </span>
+          <select
+            value={selectedSinkId}
+            on:change={handleSinkChange}
+            title="Speaker Output RayAmp (hindari VB-Cable agar suara terdengar)"
+            class="flex-1 min-w-0 w-full bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-200 truncate cursor-pointer focus:outline-none focus:border-cyan-500/50"
+          >
+            {#each audioOutputs as dev (dev.deviceId)}
+              <option value={dev.deviceId}>
+                {dev.label || `Speaker (${dev.deviceId.slice(0, 6)})`}
+              </option>
+            {/each}
+          </select>
+        </div>
+      {/if}
 
       {#if playerError}
         <div class="flex items-start gap-2 text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-2.5 py-2">

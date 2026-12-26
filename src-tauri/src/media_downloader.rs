@@ -4,7 +4,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 use tauri::{Emitter, Manager};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1428,7 +1428,7 @@ pub fn media_downloader_open_folder(file_path: String) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 fn sync_webview_cookies_to_disk(app: &tauri::AppHandle, platform_hint: Option<&str>) -> Result<MediaCookieStatus, String> {
     let win = app
         .get_webview_window("raydrop-social-login")
@@ -1549,15 +1549,15 @@ pub fn media_downloader_clear_cookies() -> Result<MediaCookieStatus, String> {
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn media_downloader_open_login(
-    #[cfg(feature = "desktop")] app: tauri::AppHandle,
+    #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))] app: tauri::AppHandle,
     platform: String,
 ) -> Result<(), String> {
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(all(feature = "desktop", not(any(target_os = "android", target_os = "ios")))))]
     {
         let _ = platform;
         return Err("Login browser hanya didukung di aplikasi Desktop.".to_string());
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
     {
         let login_url = match platform.to_lowercase().as_str() {
             "instagram" => "https://www.instagram.com/accounts/login/",
@@ -1606,15 +1606,15 @@ pub async fn media_downloader_open_login(
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn media_downloader_sync_login_cookies(
-    #[cfg(feature = "desktop")] app: tauri::AppHandle,
+    #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))] app: tauri::AppHandle,
     platform: Option<String>,
 ) -> Result<MediaCookieStatus, String> {
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(all(feature = "desktop", not(any(target_os = "android", target_os = "ios")))))]
     {
         let _ = platform;
         return Err("Login browser hanya didukung di aplikasi Desktop.".to_string());
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
     {
         sync_webview_cookies_to_disk(&app, platform.as_deref())
     }
