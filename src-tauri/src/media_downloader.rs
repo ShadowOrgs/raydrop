@@ -4,8 +4,10 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
+use tauri::Emitter;
 #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaPreviewItem {
@@ -1549,11 +1551,13 @@ pub fn media_downloader_clear_cookies() -> Result<MediaCookieStatus, String> {
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn media_downloader_open_login(
-    #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))] app: tauri::AppHandle,
+    #[cfg(feature = "desktop")] app: tauri::AppHandle,
     platform: String,
 ) -> Result<(), String> {
-    #[cfg(not(all(feature = "desktop", not(any(target_os = "android", target_os = "ios")))))]
+    #[cfg(any(not(feature = "desktop"), target_os = "android", target_os = "ios"))]
     {
+        #[cfg(feature = "desktop")]
+        let _ = app;
         let _ = platform;
         return Err("Login browser hanya didukung di aplikasi Desktop.".to_string());
     }
@@ -1606,11 +1610,13 @@ pub async fn media_downloader_open_login(
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn media_downloader_sync_login_cookies(
-    #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))] app: tauri::AppHandle,
+    #[cfg(feature = "desktop")] app: tauri::AppHandle,
     platform: Option<String>,
 ) -> Result<MediaCookieStatus, String> {
-    #[cfg(not(all(feature = "desktop", not(any(target_os = "android", target_os = "ios")))))]
+    #[cfg(any(not(feature = "desktop"), target_os = "android", target_os = "ios"))]
     {
+        #[cfg(feature = "desktop")]
+        let _ = app;
         let _ = platform;
         return Err("Login browser hanya didukung di aplikasi Desktop.".to_string());
     }

@@ -112,8 +112,8 @@ if (-not (Test-Path $msiPath)) {
 }
 
 # 4. Get GitHub Credentials
-$credInput = "protocol=https`nhost=github.com`n`n"
-$credOutput = $credInput | git credential fill
+$credOutput = python -c "import subprocess; p = subprocess.run(['git', 'credential', 'fill'], input=b'protocol=https\nhost=github.com\n\n', capture_output=True, check=True); print(p.stdout.decode('utf-8', errors='replace'))"
+$credOutput = $credOutput -split "`r?`n"
 $token = ($credOutput | Select-String "^password=(.+)$").Matches.Groups[1].Value
 
 if (-not $token) {
