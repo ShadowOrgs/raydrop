@@ -1613,11 +1613,11 @@
 <svelte:document on:visibilitychange={() => (chatPageVisible = !document.hidden)} />
 
 <div
-  class="flex h-full w-full bg-slate-900/40 border border-slate-800/80 rounded-2xl overflow-hidden backdrop-blur-xl"
+  class="liquid-card flex h-full w-full bg-white/[0.04] border border-white/[0.12] rounded-2xl overflow-hidden"
 >
   <!-- Left Column: Peer / Contacts Sidebar -->
   <aside
-    class="w-full md:w-80 border-r border-slate-800/80 flex flex-col bg-slate-950/60 shrink-0 {$activeChatPeerId
+    class="w-full md:w-80 border-r border-white/[0.1] flex flex-col bg-white/[0.02] shrink-0 {$activeChatPeerId
       ? 'hidden md:flex'
       : 'flex'}"
   >

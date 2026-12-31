@@ -393,7 +393,7 @@
 
     <div class="flex flex-wrap items-center gap-2">
       <div
-        class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 focus-within:border-cyan-500/60 w-full sm:w-56"
+        class="liquid-card flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/[0.06] border border-white/[0.12] focus-within:border-[#007AFF]/60 w-full sm:w-56"
       >
         <Search class="w-3.5 h-3.5 text-slate-500 shrink-0" />
         <input

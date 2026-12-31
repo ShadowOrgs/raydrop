@@ -967,51 +967,49 @@
 </script>
 
 <div
-  class="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 select-none overflow-hidden relative"
+  class="liquid-backdrop h-screen w-screen flex flex-col bg-slate-950 text-slate-100 select-none overflow-hidden relative"
 >
-  <!-- Ambient static radial glow (0% GPU blur overhead) -->
+  <!-- Ambient static radial glow for Liquid Glass refraction -->
   <div
-    class="ambient-blob w-[450px] h-[450px] text-cyan-400 -top-24 -left-24"
+    class="ambient-blob w-[560px] h-[560px] text-sky-400 -top-28 -left-24"
     aria-hidden="true"
   ></div>
   <div
-    class="ambient-blob w-[450px] h-[450px] text-indigo-400 top-1/2 -right-24"
+    class="ambient-blob w-[560px] h-[560px] text-violet-400 top-1/3 -right-24"
     aria-hidden="true"
   ></div>
   <div
-    class="ambient-blob w-[380px] h-[380px] text-emerald-400 -bottom-24 left-1/3"
+    class="ambient-blob w-[480px] h-[480px] text-cyan-400 -bottom-28 left-1/4"
     aria-hidden="true"
   ></div>
 
-  <Header />
-  {#if $stopRayBotVoice && $activeMainTab !== "raybot"}
-    <div class="flex items-center justify-end gap-2 px-3 pb-1 text-xs text-slate-300">
-      <span>Balasan suara RayBot</span>
-      <button
-        type="button"
-        on:click={() => $stopRayBotVoice?.()}
-        class="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-1 font-semibold text-rose-200 hover:bg-rose-500/25"
-      >
-        Stop suara
-      </button>
-    </div>
-  {/if}
+  <!-- Unified Liquid Glass Window Frame -->
+  <div class="flex-1 flex flex-col min-h-0 w-full md:p-3 overflow-hidden">
+    <div
+      class="liquid-window flex-1 flex flex-col min-h-0 w-full overflow-hidden md:rounded-2xl border border-white/[0.18] relative"
+    >
+      <Header />
+      {#if $stopRayBotVoice && $activeMainTab !== "raybot"}
+        <div class="flex items-center justify-end gap-2 px-3 pb-1 text-xs text-slate-300">
+          <span>Balasan suara RayBot</span>
+          <button
+            type="button"
+            on:click={() => $stopRayBotVoice?.()}
+            class="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-1 font-semibold text-rose-200 hover:bg-rose-500/25"
+          >
+            Stop suara
+          </button>
+        </div>
+      {/if}
 
-  <!-- Workspace: Spatial Floating Left Pill Dock + Translucent Spatial Window -->
-  <div
-    class="flex-1 flex min-h-0 w-full overflow-hidden gap-2 sm:gap-3 px-2 sm:px-3 pb-2 sm:pb-3 pt-1"
-  >
-    <FloatingRail />
+      <div class="flex-1 flex min-h-0 w-full overflow-hidden">
+        <FloatingRail />
 
-    <div class="flex-1 flex flex-col min-w-0 min-h-0">
-      <div class="relative flex-1 flex flex-col min-w-0 min-h-0">
-        <div
-          aria-hidden="true"
-          class="spatial-window pointer-events-none absolute inset-0 rounded-[26px] bg-slate-900/75 border border-white/[0.12] shadow-[0_28px_70px_-15px_rgba(0,0,0,0.6)]"
-        ></div>
-        <main
-          class="relative flex-1 w-full max-w-full p-2.5 sm:p-4 overflow-x-hidden overflow-y-hidden flex flex-col min-h-0 rounded-[26px]"
-        >
+        <div class="flex-1 flex flex-col min-w-0 min-h-0">
+          <div class="relative flex-1 flex flex-col min-w-0 min-h-0">
+            <main
+              class="relative flex-1 w-full max-w-full p-3 sm:p-5 overflow-x-hidden overflow-y-hidden flex flex-col min-h-0"
+            >
         <!-- Mobile Windows-Phone / Metro Tile Home Menu (md:hidden) -->
         {#if $activeMainTab === "home"}
           <div
@@ -1784,7 +1782,7 @@
 
       <!-- Bottom Spatial Pill Bar + Customizable Menu Picker -->
       <div
-        class="hidden md:flex flex-col items-center gap-1.5 pt-2 shrink-0 select-none relative"
+        class="hidden md:flex flex-col items-center gap-1.5 pb-2 pt-1 shrink-0 select-none relative"
       >
         {#if isBottomMenuPickerOpen}
           <!-- svelte-ignore a11y-click-events-have-key-events -->
@@ -1886,6 +1884,8 @@
         <div class="w-24 h-1 rounded-full bg-white/30"></div>
       </div>
     </div>
+  </div>
+  </div>
   </div>
 
   <!-- Fullscreen Drag & Drop Overlay Indicator -->

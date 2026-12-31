@@ -618,9 +618,15 @@
   }
 </script>
 
-<div class="spatial-card flex flex-col h-full bg-slate-900/80 border border-white/[0.12] rounded-[22px] overflow-hidden">
-  <!-- Top Hub: Spatial Pill Toolbar & Frosted Drop Zone -->
-  <div class="p-3 sm:p-4 border-b border-white/[0.1] bg-white/[0.03] flex flex-col gap-3">
+<div class="liquid-card spatial-card flex flex-col h-full bg-white/[0.04] border border-white/[0.12] rounded-2xl overflow-hidden">
+  <!-- Liquid Glass Page Header & Pill Toolbar -->
+  <div class="p-4 sm:p-5 border-b border-white/[0.1] bg-white/[0.02] flex flex-col gap-3">
+    <div class="flex flex-wrap items-end justify-between gap-2">
+      <div>
+        <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-white font-display">File Transfers</h1>
+        <p class="text-xs text-slate-400">Direct End-to-End Encrypted P2P • Zero Cloud Storage</p>
+      </div>
+    </div>
     <!-- Row 1: Unified Spatial Pill Controls -->
     <div class="flex flex-wrap items-center justify-between gap-2">
       <!-- Primary & Sharing Pills -->

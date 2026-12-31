@@ -137,10 +137,16 @@
 />
 
 <header
-  class="border-b border-slate-800/80 bg-slate-900/95 px-3 sm:px-5 pt-8 pb-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4 z-40 relative shrink-0"
+  class="liquid-header border-b border-white/[0.12] bg-transparent px-3 sm:px-5 pt-8 pb-2.5 sm:py-2.5 flex items-center justify-between gap-2 sm:gap-4 z-40 relative shrink-0"
 >
   <!-- Brand & Identity (Left) -->
   <div class="flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
+    <!-- Subtle macOS Window Traffic Lights (Visual) -->
+    <div class="hidden md:flex items-center gap-1.5 mr-1" aria-hidden="true">
+      <span class="w-2.5 h-2.5 rounded-full bg-[#FF5F57]/90"></span>
+      <span class="w-2.5 h-2.5 rounded-full bg-[#FEBC2E]/90"></span>
+      <span class="w-2.5 h-2.5 rounded-full bg-[#28C840]/90"></span>
+    </div>
     {#if $activeMainTab !== "home"}
       <button
         type="button"

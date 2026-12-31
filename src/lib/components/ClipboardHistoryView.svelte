@@ -145,9 +145,9 @@
 </script>
 
 <div class="h-full w-full flex flex-col gap-4 overflow-hidden">
-  <!-- Header -->
+  <!-- Liquid Glass Header -->
   <div
-    class="bg-slate-900/80 border border-slate-800/80 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0"
+    class="liquid-card bg-white/[0.05] border border-white/[0.12] rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0"
   >
     <div class="flex items-center gap-3">
       <div

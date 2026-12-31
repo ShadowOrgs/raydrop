@@ -187,9 +187,33 @@
   }
 </script>
 
-<div class="h-full w-full flex flex-col xl:flex-row gap-3.5 overflow-y-auto xl:overflow-hidden">
-  <!-- LEFT / CENTER SPATIAL GLASS GRID -->
-  <div class="flex-1 min-w-0 xl:overflow-y-auto space-y-3.5 pr-0.5">
+<div class="h-full w-full flex flex-col xl:flex-row gap-4 overflow-y-auto xl:overflow-hidden">
+  <!-- LEFT / CENTER LIQUID GLASS CONTENT -->
+  <div class="flex-1 min-w-0 xl:overflow-y-auto space-y-3.5 pr-1">
+    <!-- Liquid Glass Editorial Page Header (Matches Lychee OS Reference) -->
+    <div class="flex items-end justify-between gap-3 pb-1">
+      <div>
+        <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white font-display">
+          Dashboard
+        </h1>
+        <p class="text-xs sm:text-sm text-slate-400 mt-0.5">
+          Your P2P Mesh. Reimagined.
+        </p>
+      </div>
+      <button
+        type="button"
+        on:click={() => {
+          fetchTelemetry();
+          fetchAnalytics();
+        }}
+        class="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-xs font-medium text-white flex items-center gap-1.5 transition cursor-pointer shrink-0"
+        title="Refresh Telemetry"
+      >
+        <RefreshCw class="w-3.5 h-3.5 {loading ? 'animate-spin' : ''}" />
+        <span>Refresh</span>
+      </button>
+    </div>
+
     <!-- Top Row: Node Hero Card + Rounded Bar Chart -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
       <!-- Device / Node Hero Card (7 cols) -->
@@ -465,6 +489,17 @@
       {/if}
     </div>
 
+    <!-- Hardware & Storage Summary Strip (Matches Mockup) -->
+    <div class="liquid-card spatial-card rounded-[18px] bg-white/[0.08] border border-white/[0.14] px-4 py-2.5 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-white/80">
+        <Globe class="w-3.5 h-3.5 text-white/70" />
+        <span>Hardware &amp; Storage</span>
+      </div>
+      <div class="text-[11px] font-mono text-white/60 truncate">
+        {telemetry ? `${telemetry.cpu_brand} • ${telemetry.disks.length} disk(s)` : "Memuat data hardware..."}
+      </div>
+    </div>
+
     <!-- Bottom Row: 4 Interactive Spatial Quick-Tiles (with visionOS pill switches) -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 pb-2">
       <button
@@ -573,7 +608,7 @@
             cy="60"
             r="52"
             fill="none"
-            stroke="rgba(255,255,255,0.14)"
+            stroke="rgba(148,163,184,0.28)"
             stroke-width="6"
           />
           <circle
@@ -581,7 +616,7 @@
             cy="60"
             r="52"
             fill="none"
-            stroke="#38bdf8"
+            stroke="#007AFF"
             stroke-width="6"
             stroke-linecap="round"
             stroke-dasharray={dialCircumference}

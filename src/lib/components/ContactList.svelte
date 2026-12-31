@@ -515,11 +515,11 @@
 </script>
 
 <div
-  class="flex flex-col h-full bg-slate-900/40 border border-slate-800/80 rounded-2xl overflow-hidden"
+  class="liquid-card flex flex-col h-full bg-white/[0.04] border border-white/[0.12] rounded-2xl overflow-hidden"
 >
   <!-- Navigation Tabs -->
   <div
-    class="p-3 sm:p-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 sm:gap-3 bg-slate-900/60 backdrop-blur-xl"
+    class="p-3 sm:p-4 border-b border-white/[0.1] flex flex-wrap items-center justify-between gap-2 sm:gap-3 bg-white/[0.02]"
   >
     <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
       <button

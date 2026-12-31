@@ -42,10 +42,10 @@ export const RAYDROP_THEMES: ThemeOption[] = [
   },
   {
     id: 'light',
-    name: 'Porcelain Daylight',
-    description: 'Crisp porcelain white with deep ink & cobalt accents',
-    previewBg: '#f8fafc',
-    previewAccent: '#0284c7',
+    name: 'Silver Liquid Glass',
+    description: 'Bright frosted silver glass with macOS blue accents',
+    previewBg: '#d8dce2',
+    previewAccent: '#007AFF',
   },
 ];
 
@@ -59,7 +59,7 @@ function getInitialTheme(): RaydropTheme {
       return saved as RaydropTheme;
     }
   }
-  return 'azure';
+  return 'light';
 }
 
 export const currentTheme = writable<RaydropTheme>(getInitialTheme());
