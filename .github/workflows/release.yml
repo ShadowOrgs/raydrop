@@ -53,6 +53,7 @@ jobs:
             Platform assets appear as their build jobs finish.
           releaseDraft: false
           prerelease: false
+          tauriScript: 'npm run tauri'
           args: '--bundles msi'
 
   publish-tauri:
@@ -132,6 +133,7 @@ jobs:
             Platform assets appear as their build jobs finish.
           releaseDraft: false
           prerelease: false
+          tauriScript: 'npm run tauri'
           args: ${{ matrix.args }}
 
   publish-cli:
